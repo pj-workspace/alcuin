@@ -134,3 +134,18 @@ test("citation locations reject invalid metadata types and use valid page alias"
   }
   assert.equal(buildRunReceipt(run, [event(1, "citation.created", { metadata: { page: 4 } })]).citations[0].pageNumber, 4);
 });
+
+test("only submitted inputs with exact IDs provide navigation, without exporting private answers", () => {
+  const events = [
+    event(1, "input.required", { input_id: "first", question: "PRIVATE_QUESTION" }),
+    event(2, "input.answered", { input_id: "first", answer: "PRIVATE_ANSWER" }),
+    event(3, "input.answered", { input_id: "second", skip: true }),
+    event(4, "input.answered", { answer: "LEGACY_ANSWER" }),
+    event(5, "input.answered", { input_id: "foreign" }, "other"),
+  ];
+  const receipt = buildRunReceipt(run, events);
+  assert.deepEqual(receipt.items.map((item) => item.question), [
+    undefined, { inputId: "first", skipped: false }, { inputId: "second", skipped: true }, undefined,
+  ]);
+  assert.doesNotMatch(JSON.stringify(receipt) + exportRunReceiptMarkdown(run, events), /PRIVATE_|LEGACY_|foreign/);
+});

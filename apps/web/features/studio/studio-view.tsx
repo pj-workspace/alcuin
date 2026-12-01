@@ -4,6 +4,8 @@ import type { Agent, ArtifactReferenceMessagePart, ArtifactResource, ContextAsse
 import type { ProviderModelProfile, ProviderStatus, ReasoningEffort } from "@alcuin/sdk";
 import {
   ArrowUp,
+  ArrowUpRight,
+  MessageCircleQuestion,
   ArrowDown,
   Brain,
   ChevronDown,
@@ -24,6 +26,9 @@ import type { ReactNode } from "react";
 import { clsx } from "clsx";
 
 import { alcuinApi } from "@/shared/lib/api";
+import { QuestionReceiptLanding, type QuestionDestination } from "./questions/question-receipt-navigation";
+import { questionRecords } from "./questions/question-model";
+import "./questions/question-entry.css";
 import { ConversationTimeline } from "@/features/studio/conversation-timeline";
 import { StudioWelcome } from "@/features/studio/studio-welcome";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
@@ -58,6 +63,7 @@ export function StudioView({
   providerCatalogError = null,
   customizationError,
   activeThreadId,
+  questionDestination,
   activeThreadTitle,
   onThreadActivity,
   onThreadCreated,
@@ -72,6 +78,7 @@ export function StudioView({
   providerCatalogError?: string | null;
   customizationError: string | null;
   activeThreadId: string | null;
+  questionDestination?: QuestionDestination | null;
   activeThreadTitle?: string;
   onThreadActivity?: (threadId: string) => void;
   onThreadCreated: (thread: Thread) => void;
@@ -156,6 +163,12 @@ export function StudioView({
     : composerMode === "plan"
     ? (locale === "zh" ? "生成任务计划" : "Generate task plan")
     : t(blocked ? "Agent is running" : "Send message");
+  const questionThreadId = activeThreadId && state.thread?.id === activeThreadId &&
+    state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
+  const pendingQuestion = questionThreadId && !activeTask && !stopping && state.phase === "waiting_for_input"
+    && latestTurn?.runId === state.activeRunId && latestTurn?.status === "waiting_for_input"
+    ? questionRecords(latestTurn.events, latestTurn.status).find(record => record.state === "pending")
+    : undefined;
   const activeEvents = latestTurn?.events ?? [];
   const effectiveRunProfile = runProfileFromEvents(activeEvents);
   const modelProfiles = useMemo(
@@ -201,10 +214,32 @@ export function StudioView({
     })),
   ];
   const turnKey = `${state.thread?.id ?? "new"}:${latestTurn?.id ?? "empty"}`;
-  const { anchorRef, endRef, scrollRef: timelineRef, spacerPx, canJumpToLatest, jumpToLatest } = usePinnedTurnScroll(
+  const { anchorRef, endRef, scrollRef: timelineRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition } = usePinnedTurnScroll(
     turnKey,
     activeEvents.length + (running ? 1 : 0),
   );
+
+  function goToQuestion() {
+    const container = timelineRef.current;
+    if (!container || !pendingQuestion || !state.activeRunId) return;
+    const card = container.querySelector<HTMLElement>(
+      `[data-run-id="${CSS.escape(state.activeRunId)}"] .agent-question[data-question-id="${CSS.escape(pendingQuestion.id)}"][data-state="pending"]`
+    );
+    const field = card?.querySelector<HTMLTextAreaElement>("textarea:not(:disabled)");
+    const prompt = card?.querySelector<HTMLElement>(".agent-question-prompt");
+    if (!card || !field || !prompt) return;
+    const frame = container.getBoundingClientRect();
+    const target = card.getBoundingClientRect();
+    const input = field.getBoundingClientRect();
+    // A long question should open at the question itself before the user picks an answer.
+    const focusTarget = input.bottom - target.top + 24 <= frame.height ? field : prompt;
+    focusTarget.focus({ preventScroll: true });
+    if (target.top >= frame.top && target.bottom <= frame.bottom) return;
+    container.scrollTo({
+      top: container.scrollTop + target.top - frame.top - 12,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+  }
 
   const artifactEvent = useMemo(() => {
     for (const turn of [...state.turns].reverse()) {
@@ -514,12 +549,13 @@ export function StudioView({
   }, [onRunCreated, refreshThread, showToast, t]);
 
   const onAnswer = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean) => {
+    const view = viewScopeRef.current;
     try {
       await alcuinApi.answerInput(runId, inputId, answer, skip);
-      await onRunCreated(runId);
+      if (viewScopeRef.current === view) await onRunCreated(runId);
     } finally {
-      // Reconcile an uncertain network response before offering another submit.
-      await refreshThread();
+      // Reconcile an uncertain network response in the conversation where it was submitted.
+      if (viewScopeRef.current === view) await refreshThread();
     }
   }, [onRunCreated, refreshThread]);
 
@@ -535,7 +571,7 @@ export function StudioView({
   return (
     <div className={clsx("studio-layout", !canvasOpen && "canvas-closed")}>
       <div className="mobile-studio-switch" role="tablist" aria-label={t("Studio panel")}>
-        <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => setMobileSurface("conversation")}>{t("Chat")}</button>
+        <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => setMobileSurface("conversation")}>{t("Chat")}{pendingQuestion && mobileSurface === "canvas" && <span className="question-tab-label">{locale === "zh" ? "待回答" : "Needs an answer"}</span>}</button>
         <button id="mobile-canvas-tab" role="tab" aria-controls="studio-canvas-panel" aria-selected={mobileSurface === "canvas"} className={clsx(mobileSurface === "canvas" && "active")} onClick={() => { setCanvasOpen(true); setMobileSurface("canvas"); }}>{t("Canvas")}<span>{activeEvents.length + extensionBlocks.length + (taskSession.task ? 1 : 0)}</span></button>
       </div>
       <section id="studio-conversation-panel" role="tabpanel" aria-labelledby="mobile-conversation-tab" className={clsx("conversation-pane", mobileSurface !== "conversation" && "mobile-surface-hidden")}>
@@ -550,7 +586,7 @@ export function StudioView({
           </div>
         </header>
 
-        <div className="conversation-scroll" ref={timelineRef} tabIndex={0} role="region" aria-label={t("Conversation history")}>
+        <div className="conversation-scroll" data-awaiting-answer={pendingQuestion ? true : undefined} ref={timelineRef} tabIndex={0} role="region" aria-label={t("Conversation history")}>
           <ConversationTimeline
             turns={state.stop?.pending ? state.turns.map((turn) => turn.runId === state.stop?.runId ? { ...turn, status: "cancel_requested" as const } : turn) : state.turns}
             workspaceName={workspace.name}
@@ -558,6 +594,8 @@ export function StudioView({
             activeRunId={state.activeRunId}
             running={running}
             busy={approvalBusy}
+            workspaceId={workspace.id}
+            threadId={questionThreadId}
             onAnswer={onAnswer}
             anchorRef={anchorRef}
             endRef={endRef}
@@ -569,6 +607,9 @@ export function StudioView({
         </div>
 
         <div className="composer-wrap">
+          {questionDestination && <QuestionReceiptLanding key={JSON.stringify([workspace.id, questionDestination])}
+            destination={questionDestination} ready={questionThreadId === questionDestination.threadId && state.phase !== "loading" && state.phase !== "error"}
+            history={timelineRef} holdPosition={holdPosition} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
           <button
             type="button"
@@ -585,11 +626,16 @@ export function StudioView({
             onOpen={openTaskCanvas}
             onCommand={controlTask}
           />
-          <div className={clsx("composer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+          <div className={clsx("composer", pendingQuestion && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
             <ComposerAttachmentTray items={attachmentController.items} onRetry={attachmentController.retry} onRemove={attachmentController.remove} />
             {selectedReference && <ComposerArtifactReference reference={selectedReference} disabled={composerBlocked} onRemove={() => { setDocumentReference(null); setDocumentReferenceError(null); }} />}
             {selectedReference && documentReferenceError && <p className="composer-inline-notice" role="alert">{referenceCopy(documentReferenceError)}</p>}
-            <textarea ref={promptRef} rows={2} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onChange={(event) => setPrompt(event.target.value)} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); } }} placeholder={activeTask ? (locale === "zh" ? "引导当前任务…" : "Guide the current Task…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : t("Message {name}…", { name: agent.name })} />
+            {pendingQuestion && <div className="question-entry">
+              <MessageCircleQuestion size={15} aria-hidden="true"/>
+              <span id="studio-pending-question" role="status">{t("Waiting for your answer")}</span>
+              <button type="button" onClick={goToQuestion}>{locale === "zh" ? "前往回答" : "Go to question"}<ArrowUpRight size={13} aria-hidden="true"/></button>
+            </div>}
+            <textarea ref={promptRef} rows={pendingQuestion ? 1 : 2} aria-describedby={pendingQuestion ? "studio-pending-question" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onChange={(event) => setPrompt(event.target.value)} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingQuestion) goToQuestion(); else void submit(); } }} placeholder={pendingQuestion ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : activeTask ? (locale === "zh" ? "引导当前任务…" : "Guide the current Task…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : t("Message {name}…", { name: agent.name })} />
             {attachmentBlockReason && <div className="composer-inline-notice" role="status">{attachmentBlockReason}</div>}
             <div className="composer-footer">
               <div className="composer-tools">
@@ -617,7 +663,7 @@ export function StudioView({
             </div>
             {dragActive && <div className="composer-drop-overlay"><Paperclip size={18} /><span>{t("Drop files to attach")}</span></div>}
           </div>
-          <p className="composer-hint">{composerMode === "plan" && !activeTask ? (locale === "zh" ? "生成计划不会执行操作；确认后才开始。" : "Planning takes no action. You decide when to start.") : (locale === "zh" ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for a new line")}</p>
+          <p className="composer-hint">{pendingQuestion ? (locale === "zh" ? "Enter 前往回答" : "Enter to go to the question") : composerMode === "plan" && !activeTask ? (locale === "zh" ? "生成计划不会执行操作；确认后才开始。" : "Planning takes no action. You decide when to start.") : (locale === "zh" ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for a new line")}</p>
         </div>
       </section>
 

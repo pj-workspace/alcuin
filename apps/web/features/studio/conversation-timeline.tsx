@@ -19,6 +19,8 @@ export function ConversationTimeline({
   spacerPx,
   onCopy,
   onDecision,
+  workspaceId,
+  threadId,
   onAnswer,
   emptyState,
 }: {
@@ -33,6 +35,8 @@ export function ConversationTimeline({
   spacerPx: number;
   onCopy: (text: string) => void | Promise<void>;
   onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => Promise<void>;
+  workspaceId: string;
+  threadId: string | null;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   emptyState?: ReactNode;
 }) {
@@ -58,6 +62,8 @@ export function ConversationTimeline({
           agentRef={index === latestIndex ? endRef : undefined}
           onCopy={onCopy}
           onDecision={onDecision}
+          workspaceId={workspaceId}
+          threadId={threadId}
           onAnswer={onAnswer}
         />
       ))}

@@ -21,6 +21,8 @@ export const ConversationTurn = memo(function ConversationTurn({
   agentRef,
   onCopy,
   onDecision,
+  workspaceId,
+  threadId,
   onAnswer,
 }: {
   turn: ConversationTurnModel;
@@ -31,6 +33,8 @@ export const ConversationTurn = memo(function ConversationTurn({
   agentRef?: React.Ref<HTMLElement>;
   onCopy: (text: string) => void | Promise<void>;
   onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
+  workspaceId: string;
+  threadId: string | null;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -38,7 +42,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   const hasUserContent = Boolean(turn.input.trim() || turn.attachments.length > 0 || turn.artifactReferences?.length);
 
   return (
-    <section className="conversation-turn" data-entering={turn.optimistic || undefined} data-active={active || undefined}>
+    <section className="conversation-turn" data-run-id={turn.runId} data-entering={turn.optimistic || undefined} data-active={active || undefined}>
       {hasUserContent && (
         <article className="user-turn" ref={userRef} aria-label={t("You said")}>
           <div className="user-message">
@@ -57,7 +61,8 @@ export const ConversationTurn = memo(function ConversationTurn({
             running={running}
             assistantText={turn.assistantText}
             onCopy={onCopy}
-            interaction={turn.runId && questionRecords(turn.events, turn.status).map((record) => <QuestionCard key={record.id} record={record} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
+            interaction={turn.runId && questionRecords(turn.events, turn.status).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
+              draftScope={threadId ? { workspaceId, threadId, runId: turn.runId! } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
           />
           {turn.runId && approvals.map((record) => <ApprovalCard key={record.id} record={record} busy={busy} onDecision={(decision, note) => onDecision(turn.runId!, record.id, decision, note)} />)}
         </div>
