@@ -25,7 +25,7 @@ from .context_composition import (
     RunContextComposer,
     public_context_assembly,
 )
-from .security import configured_secrets, redact_sensitive, redact_text
+from .security import approval_display_arguments, configured_secrets, redact_sensitive, redact_text
 from .tools import ToolContext, ToolError, ToolExecutor
 from .artifact_stream import ArtifactStream, OUTPUT_PROTOCOL, final_answer_committed
 from .evidence import RunCitationRegistry
@@ -1302,6 +1302,9 @@ class RuntimeOrchestrator:
                     if isinstance(delta, str):
                         visible_text.append(delta)
                 if emission.type == EventType.APPROVAL_REQUIRED:
+                    arguments = payload.get("arguments")
+                    preview = approval_display_arguments(arguments, self.sensitive_values)
+                    payload.update(display_arguments=preview, arguments_partial=arguments != preview)
                     if request.interactive and emission.continuation:
                         checkpoint = prepare_continuation(emission.continuation, {
                             "effective_model": request.effective_model,
@@ -1418,12 +1421,15 @@ class RuntimeOrchestrator:
                 )
                 return
             if policy == "ask":
+                preview = approval_display_arguments(event_arguments, self.sensitive_values)
                 approval_payload = {
                     "title": "Approve extension action",
                     "description": f"The declarative UI requested {tool}.",
                     "tool": tool,
                     "call_id": call_id,
                     "arguments": event_arguments,
+                    "display_arguments": preview,
+                    "arguments_partial": preview != event_arguments,
                     "risk": "high",
                     "source": "extension.ui_block",
                     "extension_manifest_id": extension_manifest_id,
@@ -1663,6 +1669,7 @@ class RuntimeOrchestrator:
                     run_id,
                     EventType.TOOL_COMPLETED,
                     {
+                        **({"approval_id": approval_id} if approval_id else {}),
                         "tool": tool,
                         "call_id": call_id,
                         "status": "failed",
@@ -1689,6 +1696,7 @@ class RuntimeOrchestrator:
                     run_id,
                     EventType.TOOL_COMPLETED,
                     {
+                        **({"approval_id": approval_id} if approval_id else {}),
                         "tool": tool,
                         "call_id": call_id,
                         "status": "failed",
@@ -1717,6 +1725,7 @@ class RuntimeOrchestrator:
                 run_id,
                 EventType.TOOL_COMPLETED,
                 {
+                    **({"approval_id": approval_id} if approval_id else {}),
                     "tool": tool,
                     "call_id": call_id,
                     "status": "succeeded",
@@ -1771,6 +1780,7 @@ class RuntimeOrchestrator:
                 run_id,
                 EventType.TOOL_COMPLETED,
                 {
+                    **({"approval_id": approval_id} if approval_id else {}),
                     "tool": tool,
                     "call_id": str(request_payload.get("call_id") or f"approved_{run_id}"),
                     "status": "denied",

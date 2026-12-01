@@ -185,6 +185,7 @@ export function taskHasPendingCommand(
 
 function hasStepReference(task: Task | null, stepId: string): boolean {
   return Boolean(task && (task.plan.steps.some(step => step.id === stepId)
+    || task.approvals?.some(action => action.step_id === stepId)
     || task.clarifications?.some(input => input.step_id === stepId)));
 }
 

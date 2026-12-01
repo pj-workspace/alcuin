@@ -87,7 +87,7 @@ def create_task_router(service: TaskService) -> APIRouter:
         except (TaskNotFound, TaskStateConflict) as exc:
             raise _task_error(exc) from exc
 
-    @router.get("/v1/tasks", response_model=list[Task])
+    @router.get("/v1/tasks", response_model=list[Task], response_model_exclude={"__all__": {"approvals"}})
     async def list_tasks(
         scope: ScopeDependency,
         thread_id: str | None = None,
@@ -148,10 +148,8 @@ def create_task_router(service: TaskService) -> APIRouter:
     ) -> StreamingResponse:
         _ensure_operator(scope)
         scope.require("run:read")
-        try:
-            service.get(scope.workspace_id, task_id)
-        except TaskNotFound as exc:
-            raise _task_error(exc) from exc
+        if service.repository.get_task_status(scope.workspace_id, task_id) is None:
+            raise _task_error(TaskNotFound("Task not found"))
         cursor = _event_cursor(after, last_event_id)
 
         async def event_stream():

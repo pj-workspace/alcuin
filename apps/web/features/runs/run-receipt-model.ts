@@ -1,6 +1,6 @@
 import type { ExecutionEvent, Run } from "@alcuin/contracts";
 
-import { approvalRecords } from "../studio/approvals/approval-model.ts";
+import { approvalPreviewTitle, approvalRecords } from "../studio/approvals/approval-model.ts";
 import { questionRecords } from "../studio/questions/question-model.ts";
 
 export const RUN_FILTERS = ["all", "active", "needs_attention", "completed", "failed", "cancelled"] as const;
@@ -51,6 +51,7 @@ export interface ReceiptItem {
   status: ReceiptStatus;
   name?: string;
   approvalId?: string;
+  approvalTaskId?: string;
   question?: { inputId: string; skipped: boolean; taskId?: string };
 }
 export interface ToolReceipt {
@@ -97,14 +98,6 @@ export function shouldPollRecord(snapshot: RecordSnapshot, following: boolean): 
 
 export type PendingRequest = { kind: "question" | "approval"; id: string; title?: string; taskId?: string };
 
-function approvalPreviewTitle(title: string, tool: string): string | undefined {
-  const customTitle = text(title);
-  if (customTitle && !["Approve tool execution", "Approve extension action"].includes(customTitle)) return customTitle;
-  const leaf = text(tool)?.split(/[./]/).at(-1);
-  const words = leaf?.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : undefined;
-}
-
 /** In-app request preview. Keep user-provided questions outside the portable receipt. */
 export function pendingRequests(run: Run, events: readonly ExecutionEvent[]): PendingRequest[] {
   if (run.status !== "waiting_for_input" && run.status !== "waiting_for_approval") return [];
@@ -114,8 +107,11 @@ export function pendingRequests(run: Run, events: readonly ExecutionEvent[]): Pe
     return questionRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
       .map((record) => ({ kind: "question", id: record.id, title: text(record.question), ...(record.taskId ? { taskId: record.taskId } : {}) }));
   }
+  const taskIds = new Map(owned.filter(event => event.type === "approval.required").map(event =>
+    [id(event.payload.approval_id), id(event.payload.task_id)]));
   return approvalRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
-    .map((record) => ({ kind: "approval", id: record.id, title: approvalPreviewTitle(record.title, record.tool) }));
+    .map((record) => ({ kind: "approval", id: record.id, title: approvalPreviewTitle(record.title, record.tool),
+      ...(taskIds.get(record.id) ? { taskId: taskIds.get(record.id) } : {}) }));
 }
 
 function ownedArtifact(run: Run, event: ExecutionEvent): Record<string, unknown> | null {
@@ -162,6 +158,7 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
   const items: ReceiptItem[] = [];
   const tools = new Map<string, ToolReceipt>();
   const approvals = new Map<string, string>();
+  const approvalTasks = new Map<string, string>();
   const citations: ReceiptCitation[] = [];
   const citationIds = new Set<string>();
   const lifecycle: Record<string, [string, ReceiptStatus]> = {
@@ -186,6 +183,8 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
       items.push({ ...base, kind: "tool", label: event.type === "tool.requested" ? "Tool requested" : "Tool outcome recorded", status, name });
     } else if (event.type === "approval.required") {
       const approvalId = id(p.approval_id);
+      const taskId = id(p.task_id);
+      if (approvalId && taskId) approvalTasks.set(approvalId, taskId);
       if (callId) {
         if (approvalId) approvals.set(approvalId, callId);
         const previous = tools.get(callId);
@@ -193,10 +192,12 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
       }
       items.push({ ...base, kind: "approval", label: "Permission requested", status: "pending", name });
     } else if (event.type === "approval.decided" && (p.decision === "approved" || p.decision === "denied")) {
-      const approvedCall = approvals.get(id(p.approval_id) ?? "");
+      const approvalId = id(p.approval_id);
+      const approvedCall = approvals.get(approvalId ?? "");
+      const approvalTaskId = approvalTasks.get(approvalId ?? "") ?? id(p.task_id);
       const tool = approvedCall ? tools.get(approvedCall) : undefined;
       if (tool) tool.permission = p.decision;
-      items.push({ ...base, kind: "approval", label: p.decision === "approved" ? "Permission granted" : "Permission denied", status: p.decision, name: tool?.name, approvalId: id(p.approval_id) });
+      items.push({ ...base, kind: "approval", label: p.decision === "approved" ? "Permission granted" : "Permission denied", status: p.decision, name: tool?.name, approvalId, ...(approvalTaskId ? { approvalTaskId } : {}) });
     } else if (event.type === "input.required" || event.type === "input.answered") {
       const requested = event.type === "input.required";
       const skipped = p.skip === true;

@@ -10,7 +10,7 @@ export const PositionedMessageContext = createContext<string | null>(null);
 
 export type StudioLocation = { threadId: string; runId: string } & (
   { kind: "question"; inputId: string; taskId?: string } |
-  { kind: "approval"; approvalId: string } |
+  { kind: "approval"; approvalId: string; taskId?: string } |
   { kind: "message"; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
 );
 
@@ -38,7 +38,7 @@ export function StudioRouteReader({ onRoute }: {
     if (thread && question !== null) {
       onRoute(thread, { kind: "question", threadId: thread, runId: run ?? "", inputId: question, ...(task ? { taskId: task } : {}) });
     } else if (thread && approval !== null) {
-      onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval });
+      onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval, ...(task ? { taskId: task } : {}) });
     } else if (thread && run && (speaker === "assistant" || speaker === "user")) {
       const validRange = start !== null && end !== null && /^\d{1,10}$/.test(start) && /^\d{1,10}$/.test(end)
         && Number(end) > Number(start) && Number(end) - Number(start) <= 1200;

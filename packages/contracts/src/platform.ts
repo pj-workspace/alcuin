@@ -146,6 +146,23 @@ export interface TaskPlanUpdate {
   steps: TaskStepDraft[];
 }
 
+export interface TaskApproval {
+  id: string;
+  run_id: string;
+  step_id: string;
+  attempt_id: string;
+  step_title: string;
+  tool: string;
+  title: string;
+  description: string;
+  arguments: Record<string, unknown>;
+  arguments_partial?: boolean;
+  state: "pending" | "approved" | "denied" | "succeeded" | "failed" | "unavailable";
+  decision?: "approved" | "denied" | null;
+  note?: string | null;
+  decided_at?: string | null;
+}
+
 export interface TaskClarification {
   id: string;
   step_title?: string | null;
@@ -252,6 +269,7 @@ export interface Task {
   result?: Record<string, unknown> | null;
   latest_checkpoint?: TaskCheckpoint | null;
   clarifications?: TaskClarification[];
+  approvals?: TaskApproval[];
   pending_intervention?: TaskIntervention | null;
   /** Internal compare-and-swap guard, not a product version. */
   revision: number;

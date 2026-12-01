@@ -8,7 +8,7 @@ import type {
   TaskStatus,
   Thread,
 } from "@alcuin/contracts";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
 import { isTaskTerminal } from "./task-projection";
@@ -40,6 +40,8 @@ export function useTaskSession({
   const mountedRef = useRef(false);
   const scopeRef = useRef({ threadId, revision: 0 });
   const creatingRef = useRef(false);
+  const decisionRef = useRef<{ taskId: string; approvalId: string } | null>(null);
+  const [decidingTaskId, setDecidingTaskId] = useState<string | null>(null);
   const streamRef = useRef<{ taskId: string; controller: AbortController } | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const connectRef = useRef<(task: Task, after?: number) => void>(() => undefined);
@@ -72,7 +74,7 @@ export function useTaskSession({
     streamRef.current = { taskId: task.id, controller };
     let detailRequest = 0;
     let retryDetail: number | undefined;
-    const refreshClarifications = async () => {
+    const refreshInteractions = async () => {
       const request = ++detailRequest;
       window.clearTimeout(retryDetail);
       const current = () => request === detailRequest && mountedRef.current && generation === generationRef.current && !controller.signal.aborted;
@@ -80,7 +82,7 @@ export function useTaskSession({
         const snapshot = await alcuinApi.getTask(task.id);
         if (current()) commit({ type: "snapshot.received", task: snapshot });
       } catch {
-        if (current()) retryDetail = window.setTimeout(() => void refreshClarifications(), TASK_RECONNECT_MS);
+        if (current()) retryDetail = window.setTimeout(() => void refreshInteractions(), TASK_RECONNECT_MS);
       }
     };
 
@@ -91,8 +93,12 @@ export function useTaskSession({
           (event: TaskEvent) => {
             if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted) return;
             commit({ type: "events.received", events: [event] });
-            if (typeof event.payload.input_id === "string" &&
-              (event.type === "task.waiting_for_user" || event.type === "task.resumed")) void refreshClarifications();
+            const approvalStepSettled = (event.type === "task.step.completed" || event.type === "task.step.failed")
+              && stateRef.current.projection.task?.approvals?.some(item => item.step_id === event.step_id
+                && (item.state === "pending" || item.state === "approved"));
+            if (event.type === "task.waiting_for_approval" || approvalStepSettled
+              || (event.type === "task.waiting_for_user" && typeof event.payload.input_id === "string")
+              || (event.type === "task.resumed" && (event.payload.input_id || event.payload.approval_id))) void refreshInteractions();
           },
           after,
           controller.signal,
@@ -189,6 +195,37 @@ export function useTaskSession({
           if (isCurrent()) syncTask(snapshot);
         } catch {
           // The Task stream also reconciles this receipt and its step status.
+        }
+      }
+    }
+  }, [syncTask]);
+
+  const decideApproval = useCallback(async (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => {
+    const task = stateRef.current.projection.task;
+    const action = task?.approvals?.find(item => item.id === approvalId && item.run_id === runId);
+    if (!task || task.status !== "waiting_for_approval" || action?.state !== "pending" || action.step_id !== task.current_step_id) {
+      throw new Error("This action is no longer waiting for permission");
+    }
+    if (decisionRef.current?.taskId === task.id) return;
+    const request = { taskId: task.id, approvalId };
+    decisionRef.current = request;
+    setDecidingTaskId(task.id);
+    const generation = generationRef.current;
+    const isCurrent = () => generationRef.current === generation && mountedRef.current && stateRef.current.projection.task?.id === task.id;
+    try {
+      await alcuinApi.decideApproval(runId, approvalId, decision, note);
+    } finally {
+      try {
+        if (isCurrent()) {
+          const snapshot = await alcuinApi.getTask(task.id);
+          if (isCurrent()) syncTask(snapshot);
+        }
+      } catch {
+        // A committed decision and its execution receipt are also reconciled by the Task stream.
+      } finally {
+        if (decisionRef.current === request) {
+          decisionRef.current = null;
+          if (mountedRef.current) setDecidingTaskId(null);
         }
       }
     }
@@ -400,6 +437,8 @@ export function useTaskSession({
     refresh,
     syncTask,
     answerClarification,
+    decideApproval,
+    decidingApproval: decidingTaskId !== null && decidingTaskId === task?.id,
   };
 }
 

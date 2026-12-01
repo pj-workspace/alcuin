@@ -231,3 +231,13 @@ test("incremental snapshots advance only on accepted events and retain the full 
   const fresh = mergeRecordSnapshot(run, undefined, { ...waiting, events: [started] });
   assert.deepEqual(fresh.events, [started]);
 });
+
+
+test("approval links keep their own Task after a second action in the same Run", () => {
+  const first = event(1, "approval.required", { approval_id: "a1", call_id: "c1", tool: "write", task_id: "t1" });
+  const second = event(2, "approval.required", { approval_id: "a2", call_id: "c2", tool: "write", task_id: "t2" });
+  const decided = event(3, "approval.decided", { approval_id: "a1", decision: "approved" });
+  const trace = [first, second, decided];
+  assert.equal(buildRunReceipt(run, trace).items.at(-1)?.approvalTaskId, "t1");
+  assert.equal(pendingRequests({ ...run, status: "waiting_for_approval" }, trace)[0]?.taskId, "t2");
+});

@@ -4,7 +4,7 @@ import { CitationThreadContext } from "@/features/studio/citations/citation-docu
 import type { ExecutionEvent, Run } from "@alcuin/contracts";
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Check, Clock3, FileText, MessageCircle, RefreshCw, Search, ShieldCheck, Wrench } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { gsap } from "gsap";
 import { useGSAP } from "@gsap/react";
 import { alcuinApi } from "@/shared/lib/api";
@@ -39,6 +39,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
   const refreshRef = useRef<AbortController | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const returnToRecord = useRef<string | null>(null);
   const needsAttention = filter === "needs_attention";
   const listRows = needsAttention ? attentionRows : records;
   const visible = useMemo(() => filterRuns(listRows, query, filter), [listRows, query, filter]);
@@ -102,14 +103,18 @@ export function RunsView({ runs }: { runs: Run[] }) {
     if (!ready) return;
     const mm = gsap.matchMedia();
     mm.add("(prefers-reduced-motion: no-preference)", () => {
-      gsap.fromTo(".activity-detail-content", { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: .18, ease: "power2.out", clearProps: "opacity,visibility,transform" });
+      gsap.fromTo(".activity-detail-content", { opacity: .65, y: 4 }, { opacity: 1, y: 0, duration: .18, ease: "power2.out", clearProps: "opacity,transform" });
     }, rootRef);
     return () => mm.revert();
   }, { scope: rootRef, dependencies: [runId, ready, mobileDetail], revertOnUpdate: true });
-  useEffect(() => {
-    if (!mobileDetail || !window.matchMedia("(max-width: 900px)").matches) return;
-    const frame = requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(frame);
+  useLayoutEffect(() => {
+    if (mobileDetail && window.matchMedia("(max-width: 900px)").matches) {
+      headingRef.current?.focus({ preventScroll: true });
+    } else if (returnToRecord.current) {
+      const selector = `.activity-record[data-run-id="${CSS.escape(returnToRecord.current)}"]`;
+      rootRef.current?.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
+      returnToRecord.current = null;
+    }
   }, [mobileDetail, runId]);
 
   const loadList = async (attention: boolean, before?: string, preserveDetail = false, preferredId?: string | null) => {
@@ -184,12 +189,12 @@ export function RunsView({ runs }: { runs: Run[] }) {
   };
   const select = (id: string) => {
     setSelected(id);
-    setMobileDetail(true);
+    setMobileDetail(window.matchMedia("(max-width: 900px)").matches);
     setDownloadError(false);
   };
   const back = () => {
+    returnToRecord.current = selected;
     setMobileDetail(false);
-    requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>(`.activity-record[data-run-id="${CSS.escape(selected ?? "")}"]`)?.focus({ preventScroll: true }));
   };
   const download = () => {
     if (!active || !ready) return;
@@ -253,7 +258,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
             {Boolean(receipt?.tools.length) && <section className="activity-section"><h3>{copy("Action outcomes")}</h3><p className="activity-muted">{copy("Permission to act and the result of an action are different records.")}</p><ul className="activity-outcomes">{receipt?.tools.map((tool) => <li key={tool.callId}><Wrench size={15} /><span><strong>{tool.name}</strong><small>{copy(tool.status)}{tool.permission && <> · {copy("permission")}: {copy(tool.permission)}</>}</small></span></li>)}</ul></section>}
             <section className="activity-section"><h3>{copy("What happened")}</h3><ol className="activity-timeline">{receipt?.items.map((item) => <li key={item.id} data-kind={item.kind}><span className="activity-step-icon">{item.kind === "approval" ? <ShieldCheck size={14} /> : item.kind === "tool" ? <Wrench size={14} /> : item.kind === "input" ? <MessageCircle size={14} /> : item.status === "succeeded" ? <Check size={14} /> : <Clock3 size={14} />}</span><div><strong>{copy(item.label)}</strong>{item.name && <p>{item.name}</p>}<small>{copy(item.status)} · {dateText(item.timestamp, locale, true)}</small>
               {item.approvalId && <Link className="activity-text-link activity-question-link"
-                href={{ pathname: "/studio", query: { thread: active.thread_id, run: active.id, approval: item.approvalId } }}>
+                href={{ pathname: "/studio", query: { thread: active.thread_id, run: active.id, approval: item.approvalId, ...(item.approvalTaskId ? { task: item.approvalTaskId } : {}) } }}>
                 {copy("View approval decision")}<ArrowUpRight size={14} aria-hidden />
               </Link>}
               {item.question && <Link className="activity-text-link activity-question-link"

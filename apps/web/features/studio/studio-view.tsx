@@ -70,6 +70,7 @@ import { isManualRuleAvailable, isSkillManuallySelectable } from "@/features/stu
 import { modelsForAgent, runProfileFromEvents, tierLabelKey } from "@/features/studio/run-profile-model";
 import { usePinnedTurnScroll } from "@/features/studio/use-pinned-turn-scroll";
 import { useThreadSession } from "@/features/studio/use-thread-session";
+import { findTaskInteraction, requestsByRun } from "./tasks/task-interaction-location";
 import { useTaskDocumentNavigation } from "./tasks/use-task-document-navigation";
 import { TaskCanvas, type TaskCanvasLanding, TaskInlineStatus, interventionCommandForStatus, useTaskSession } from "@/features/studio/tasks";
 import { resolveExtensionUIBlocks, type ResolvedExtensionUIBlock } from "@/features/extensions";
@@ -205,7 +206,7 @@ export function StudioView({
   });
   const activeTask = taskSession.activeTask;
   const [dismissedLocation, setDismissedLocation] = useState<StudioLocation | null>(null);
-  const linkedId = destination?.kind === "question" && destination.threadId === activeThreadId
+  const linkedId = destination && destination.kind !== "message" && destination.threadId === activeThreadId
     && dismissedLocation !== destination ? destination.taskId : undefined;
   const linkedSession = useTaskSession({
     threadId: linkedId && taskSession.state.phase === "ready" && linkedId !== taskSession.task?.id ? activeThreadId : null,
@@ -214,34 +215,29 @@ export function StudioView({
     ensureThread: session.ensureThread,
   });
   const linkedTask = linkedId && linkedSession.task?.id === linkedId && linkedSession.task.thread_id === activeThreadId
-    && linkedSession.task.workspace_id === workspace.id && destination?.kind === "question"
-    && linkedSession.task.clarifications?.some(item => item.run_id === destination.runId && item.id === destination.inputId);
+    && linkedSession.task.workspace_id === workspace.id && findTaskInteraction(linkedSession.task, destination);
   const canvasSession = linkedTask ? linkedSession : taskSession;
   const taskQuestions = canvasSession.task?.clarifications;
-  const canvasQuestions = useMemo(() => {
-    const result = new Map<string, string[]>();
-    for (const item of taskQuestions ?? []) {
-      const ids = result.get(item.run_id) ?? [];
-      ids.push(item.id);
-      result.set(item.run_id, ids);
-    }
-    return result;
-  }, [taskQuestions]);
-  const taskDestination = destination?.kind === "question" && dismissedLocation !== destination && destination.threadId === canvasSession.task?.thread_id && (!destination.taskId || destination.taskId === canvasSession.task?.id)
-    ? taskQuestions?.find(item => item.id === destination.inputId && item.run_id === destination.runId) : undefined;
+  const taskApprovals = canvasSession.task?.approvals;
+  const canvasQuestions = useMemo(() => requestsByRun(taskQuestions), [taskQuestions]);
+  const canvasApprovals = useMemo(() => requestsByRun(taskApprovals), [taskApprovals]);
+  const taskDestination = destination !== dismissedLocation && canvasSession.task?.workspace_id === workspace.id
+    ? findTaskInteraction(canvasSession.task, destination) : undefined;
   const [taskLanding, setTaskLanding] = useState<TaskCanvasLanding | null>(null);
   const selectTaskStep = canvasSession.selectStep;
-  const targetInputId = taskDestination?.id;
+  const targetRequestId = taskDestination?.id;
   const targetStepId = taskDestination?.step_id;
   useEffect(() => {
-    if (!targetInputId || !targetStepId) return;
+    if (!targetRequestId || !targetStepId) return;
     userSelectedCanvasRef.current = true;
     setCanvasTab("task");
     setCanvasOpen(true);
     setMobileSurface("canvas");
     selectTaskStep(targetStepId);
-    setTaskLanding({ inputId: targetInputId, stepId: targetStepId });
-  }, [destination, targetInputId, targetStepId, selectTaskStep]);
+    setTaskLanding(destination?.kind === "approval"
+      ? { approvalId: targetRequestId, stepId: targetStepId }
+      : { inputId: targetRequestId, stepId: targetStepId });
+  }, [destination, targetRequestId, targetStepId, selectTaskStep]);
   const threadWithInput = state.turns.length > 0 ? state.thread?.id : undefined;
   const taskThreadId = taskSession.task?.thread_id;
   const taskId = taskSession.task?.id;
@@ -526,7 +522,11 @@ export function StudioView({
   const openTaskCanvas = () => {
     setDismissedLocation(destination ?? null);
     const pending = taskSession.task?.clarifications?.find(item => item.status === "pending");
-    if (pending) {
+    const approval = taskSession.task?.approvals?.find(item => item.state === "pending");
+    if (approval) {
+      taskSession.selectStep(approval.step_id);
+      setTaskLanding({ approvalId: approval.id, stepId: approval.step_id });
+    } else if (pending) {
       taskSession.selectStep(pending.step_id);
       setTaskLanding({ inputId: pending.id, stepId: pending.step_id });
     }
@@ -915,6 +915,7 @@ export function StudioView({
             busy={approvalBusy}
             workspaceId={workspace.id}
             threadId={questionThreadId}
+            canvasApprovals={hasProposal && !taskDestination ? undefined : canvasApprovals}
             canvasQuestions={hasProposal && !taskDestination ? undefined : canvasQuestions}
             onAnswer={onAnswer}
             anchorRef={anchorRef}
@@ -935,8 +936,10 @@ export function StudioView({
           {linkedId && !taskDestination && (linkedSession.state.phase === "error" ||
             linkedSession.state.phase === "ready" ||
             (taskSession.task?.id === linkedId && taskSession.state.phase === "ready")) &&
-            <p role="status" className="question-location-note">{locale === "zh" ? "找不到这条任务提问记录。" : "This task question could not be found."}</p>}
-          {destination && !linkedId && !taskDestination && dismissedLocation !== destination && (destination.kind !== "question" || !taskHydrating) && <StudioLocationLanding key={JSON.stringify([workspace.id, destination])}
+            <p role="status" className="question-location-note">{destination?.kind === "approval"
+              ? (locale === "zh" ? "找不到这条任务操作确认记录。" : "This task approval could not be found.")
+              : (locale === "zh" ? "找不到这条任务提问记录。" : "This task question could not be found.")}</p>}
+          {destination && !linkedId && !taskDestination && dismissedLocation !== destination && (destination.kind === "message" || !taskHydrating) && <StudioLocationLanding key={JSON.stringify([workspace.id, destination])}
             destination={destination} rawText={quoteText} ready={questionThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
             history={timelineRef} holdPosition={holdPosition} showConversation={showConversation} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
@@ -1085,6 +1088,8 @@ export function StudioView({
               landing={taskLanding}
               onOpenArtifact={taskReader.open}
               openingArtifactId={taskReader.openingId}
+              approvalBusy={canvasSession.decidingApproval}
+              onDecision={canvasSession.decideApproval}
               onAnswer={canvasSession.answerClarification}
               onSelectStep={canvasSession.selectStep}
               onBeginPlanEdit={canvasSession.beginPlanEdit}
