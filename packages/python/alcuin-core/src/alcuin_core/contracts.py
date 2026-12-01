@@ -118,6 +118,19 @@ class AgentVersionCreate(StrictModel):
     definition: AgentDefinition
 
 
+class MessageSearchRequest(StrictModel):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class MessageSearchResult(StrictModel):
+    thread_id: str
+    thread_title: str
+    run_id: str
+    role: Literal["user", "assistant"]
+    excerpt: str
+    created_at: str
+
+
 class ThreadCreate(StrictModel):
     agent_id: str
     agent_version_id: str | None = None

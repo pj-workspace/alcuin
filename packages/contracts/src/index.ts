@@ -548,6 +548,15 @@ export interface ToolCatalogEntry {
   status: "available" | "disabled" | "unchecked" | "unhealthy" | "adapter_missing";
 }
 
+export interface MessageSearchHit {
+  created_at: string;
+  thread_id: string;
+  thread_title: string;
+  run_id: string;
+  role: "user" | "assistant";
+  excerpt: string;
+}
+
 export interface Thread {
   id: string;
   workspace_id: string;

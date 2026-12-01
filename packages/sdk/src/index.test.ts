@@ -1032,3 +1032,22 @@ test("staged recovery requests metadata once, forwards an optional digest and pr
     assert.equal(request.headers.get("X-Alcuin-Expected-SHA256"), index > 0 ? digest : null);
   }
 });
+
+test("message search sends literal text in a private workspace-scoped request", async () => {
+  const signal = new AbortController().signal;
+  const query = "交接 + 100% #draft?";
+  const hit = { created_at: "2026-12-02T05:00:00Z", thread_id: "thr", thread_title: "Meeting", run_id: "run", role: "user", excerpt: query };
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_find",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/search/messages");
+      assert.equal(init?.method, "POST");
+      assert.deepEqual(JSON.parse(String(init?.body)), { query });
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "ws_find");
+      return Response.json([hit]);
+    },
+  });
+  assert.deepEqual(await client.searchMessages(query, signal), [hit]);
+});

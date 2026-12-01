@@ -94,6 +94,8 @@ from alcuin_core.contracts import (
     ReasoningEffort,
     RequestedToolCall,
     RunCreate,
+    MessageSearchRequest,
+    MessageSearchResult,
     ThreadCreate,
     ThreadDetail,
 )
@@ -1210,6 +1212,17 @@ def create_app(
             agent_id,
             str(version_id),
         )
+
+    @app.post("/v1/search/messages", response_model=list[MessageSearchResult])
+    def search_messages(
+        payload: MessageSearchRequest, scope: ScopeDependency, response: Response
+    ) -> list[dict]:
+        require_workspace_operator(scope)
+        response.headers["Cache-Control"] = "private, no-store"
+        query = payload.query.strip()
+        if not query or "\x00" in query:
+            return []
+        return repository.search_messages(scope.workspace_id, query)
 
     @app.get("/v1/threads")
     async def list_threads(scope: ScopeDependency) -> list[dict]:

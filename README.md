@@ -126,6 +126,10 @@ The preview shows the 1024 × 1024 JPEG, its original description and model. Cho
 
 To change a picture you already sent, open it in its conversation and choose **Edit this image**. Enter a change such as “make the cup white” and choose **Generate edit**. Switch between **Original** and **Edited** to compare. You can download the edit or attach it to your draft. When you reopen a sent edit, **View original** takes you back to the exact picture it used.
 
+### Find an earlier message
+
+Open **Search or jump to** in the top bar, or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. Enter a few words from a conversation. Each matching message shows the speaker, the thread title and the surrounding words. Choose a result to read it in the original conversation. You can keep typing in your draft after closing search.
+
 ### Talk to your agent
 
 In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.

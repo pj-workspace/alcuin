@@ -21,6 +21,7 @@ import type {
   ExtensionInspection,
   KnowledgeDocument,
   KnowledgeSource,
+  MessageSearchHit,
   PluginInspection,
   PluginInstallResult,
   Rule,
@@ -53,6 +54,8 @@ export class AlcuinApiError extends Error {
     this.detail = detail;
   }
 }
+
+export type { MessageSearchHit } from "@alcuin/contracts";
 
 export interface AlcuinClientOptions {
   baseUrl: string;
@@ -159,6 +162,8 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
 
   return {
   bootstrap: () => request<BootstrapPayload>("/v1/bootstrap"),
+  searchMessages: (query: string, signal?: AbortSignal) =>
+    request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify({ query }), signal, cache: "no-store" }),
   listRuns: (signal?: AbortSignal) => request<Run[]>("/v1/runs", { signal }),
   startRealtimeVoice: (threadId: string, sdp: string, signal?: AbortSignal) =>
     request<{ sdp: string; model: string }>("/v1/media/realtime/sessions", {

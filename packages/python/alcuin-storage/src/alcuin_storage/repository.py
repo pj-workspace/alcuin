@@ -899,6 +899,34 @@ class SqlRepository(HumanInputStorage):
         )
         return [self._thread(row) for row in rows]
 
+    def search_messages(self, workspace_id: str, query: str) -> list[dict[str, Any]]:
+        """Search the same ordered text parts rendered by the conversation view."""
+        return [dict(row) for row in self._all(
+            """SELECT m.thread_id, t.title AS thread_title, m.run_id, m.role, m.created_at,
+                      (CASE WHEN bounds.first_char > 1 THEN '…' ELSE '' END)
+                      || substring(body.content FROM bounds.first_char
+                                   FOR bounds.last_char - bounds.first_char + 1)
+                      || (CASE WHEN bounds.last_char < char_length(body.content) THEN '…' ELSE '' END) AS excerpt
+               FROM messages m
+               JOIN threads t ON t.workspace_id = m.workspace_id AND t.id = m.thread_id
+               JOIN runs r ON r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id
+                          AND r.id = m.run_id
+               CROSS JOIN LATERAL (
+                   SELECT string_agg(part->>'text', '' ORDER BY ordinal) AS content
+                   FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
+                   WHERE part->>'type' = 'text'
+               ) body
+               CROSS JOIN LATERAL (SELECT strpos(lower(body.content), lower(?::text)) AS pos) hit
+               CROSS JOIN LATERAL (
+                   SELECT greatest(1, hit.pos - 64) AS first_char,
+                          hit.pos + char_length(?::text) - 1 + 64 AS last_char
+               ) bounds
+               WHERE m.workspace_id = ? AND m.role IN ('user', 'assistant') AND hit.pos > 0
+               ORDER BY m.created_at DESC, m.thread_id, m.sequence DESC
+               LIMIT 30""",
+            (query, query, workspace_id),
+        )]
+
     def thread_title_candidates(self, workspace_id: str, thread_id: str) -> list[dict[str, Any]]:
         """Read only accepted user text parts and confirmed Task goals, oldest first."""
         if self.get_thread(workspace_id, thread_id) is None:
