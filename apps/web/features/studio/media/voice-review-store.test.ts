@@ -14,6 +14,15 @@ test("parked reviews retain their own selection and never appear in another conv
   const [first, second] = store.read("thread-a");
   assert.deepEqual(store.read("thread-b"), []);
   assert.notEqual(first.id, second.id);
+  store.correct("thread-b", first.id, 1, "wrong thread");
+  store.correct("thread-a", first.id, 1, "Confirmed.");
+  assert.equal(store.read("thread-a")[0].turns[0].correction, "Confirmed.");
+  assert.deepEqual(store.read("thread-a")[0].excludedPositions, [1]);
+  assert.equal(store.read("thread-a")[0].turns[0].text, "Agreed.");
+  assert.equal(store.read("thread-a")[1].turns[0].correction, undefined);
+  store.correct("thread-a", first.id, 1, undefined);
+  assert.equal(store.read("thread-a")[0].turns[0].correction, undefined);
+  assert.deepEqual(store.read("thread-b"), []);
   store.select("thread-a", second.id, [1]);
   store.remove("thread-a", first.id);
   assert.deepEqual(store.read("thread-a"), [{ ...second, excludedPositions: [1] }]);

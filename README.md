@@ -130,7 +130,9 @@ To change a picture you already sent, open it in its conversation and choose **E
 
 In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.
 
-After hanging up, select the completed turns to keep. **Add transcript to draft** appends them to your message. **Attach as a source** keeps the speakers, turn numbers, call time and model in a text attachment. Send the message when ready. Closing the panel releases the microphone and leaves completed turns under **Review voice transcript** in the same conversation until you refresh or close the tab.
+After hanging up, select the completed turns to keep. If a name or time was misheard, choose **Edit transcript** on that turn. You can compare your edit with the original transcription, save it, or restore the original. Closing the panel releases the microphone. To pick up where you left off, open **Review voice transcript** in the same conversation and tab before refreshing.
+
+**Add transcript to draft** appends your selection to your message. **Attach as a source** creates a text attachment with the speakers, turn numbers, call time and model. Both use the selected wording and mark changed turns with **Edited by you**. You can send the message when ready.
 
 For local development, set `ALCUIN_OPENAI_API_KEY` and use the official OpenAI endpoint. Alternatively, put the absolute path of a key-only text file in the ignored `.data/openai-key-file`. On macOS the referenced file can also be RTF. Restart `pnpm dev` after changing the configuration. The chat model can use a different provider.
 

@@ -77,3 +77,5 @@
   @keyframes dismiss { to { opacity: 0; transform: translateY(6px); } }
   @keyframes fadeBackdrop { to { opacity: 0; } }
 }
+
+.transcript ol[data-review="true"] li > div { flex: 1; }

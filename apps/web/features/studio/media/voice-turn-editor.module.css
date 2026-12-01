@@ -1,0 +1,37 @@
+.editor { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.editor p { margin: 0; white-space: pre-wrap; }
+.editor p label { font: inherit; cursor: pointer; }
+.fieldLabel, .actions, .editor summary { font-size: 13px; }
+.fieldLabel, .editor small { color: var(--muted); }
+.editor textarea {
+  box-sizing: border-box; width: 100%; min-width: 0; resize: vertical;
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px;
+  background: var(--surface-strong); color: var(--ink); font: inherit; line-height: 1.55;
+}
+.actions, .reviewed, .editor .actions button, .editor summary { display: flex; align-items: center; }
+.actions { flex-wrap: wrap; gap: 2px 8px; }
+.reviewed { gap: 3px; color: var(--muted); }
+.editor .actions button, .editor summary {
+  gap: 5px; min-height: 32px; padding: 3px 5px; border: 0;
+  border-radius: 5px; background: transparent; color: var(--muted); font: inherit; cursor: pointer;
+}
+.editor .actions button:hover:enabled, .editor summary:hover { background: var(--panel-hover); color: var(--ink); }
+.editor .actions .save { padding-inline: 12px; background: var(--ultramarine-soft); color: var(--ultramarine); }
+.editor button:disabled { opacity: .5; cursor: default; }
+.editor details { color: var(--muted); }
+.editor summary { width: fit-content; font-size: 13px; list-style: none; }
+.editor summary::-webkit-details-marker { display: none; }
+.editor details[open] summary svg { transform: rotate(180deg); }
+.editor details p { border-inline-start: 2px solid var(--line); padding-inline-start: 10px; }
+.editor :is(textarea, button, summary):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .editor .actions button, .editor summary { min-width: 44px; min-height: 44px; }
+  .editor p label { display: flex; align-items: center; min-width: 44px; min-height: 44px; }
+  .editor textarea { font-size: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .editor[data-editing] textarea { animation: field-in 160ms var(--ease-out); }
+  .reviewed { animation: field-in 160ms var(--ease-out); }
+  .editor summary svg { transition: transform 160ms var(--ease-out); }
+  @keyframes field-in { from { opacity: .65; transform: translateY(2px); } }
+}
