@@ -1,4 +1,4 @@
-import type { ParkedVoiceTranscript, VoiceCallReview } from "./voice-excerpt";
+import { toggleVoiceHighlight, type ParkedVoiceTranscript, type VoiceCallReview } from "./voice-excerpt.ts";
 
 // Reviews live only in this tab and remain attached to their original conversation.
 export function createVoiceReviewStore() {
@@ -28,6 +28,13 @@ export function createVoiceReviewStore() {
       const turns = review.turns.map(item => item === turn ? { ...item, correction } : item);
       const voiceReviews = reviews.map(item => item === review ? { ...item, turns } : item);
       write(key, voiceReviews);
+    },
+    toggleHighlight(key: string, id: string, position: number) {
+      const reviews = read(key);
+      const review = reviews.find(item => item.id === id);
+      if (!review) return;
+      const next = toggleVoiceHighlight(review, position);
+      if (next !== review) write(key, reviews.map(item => item === review ? next : item));
     },
     select(key: string, id: string, excludedPositions: number[]) {
       write(key, read(key).map(review => review.id === id ? { ...review, excludedPositions } : review));
