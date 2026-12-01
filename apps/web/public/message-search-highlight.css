@@ -1,0 +1,4 @@
+::highlight(alcuin-message-match) {
+  color: var(--ink);
+  background-color: color-mix(in srgb, var(--ultramarine) 25%, var(--surface-strong));
+}

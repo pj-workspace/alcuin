@@ -30,7 +30,7 @@ import type { ReactNode } from "react";
 import { clsx } from "clsx";
 
 import { alcuinApi } from "@/shared/lib/api";
-import { QuestionReceiptLanding, type QuestionDestination } from "./questions/question-receipt-navigation";
+import { StudioLocationLanding, type StudioLocation } from "./studio-location";
 import { questionRecords } from "./questions/question-model";
 import "./questions/question-entry.css";
 import { imageGenerationScope } from "./media/image-generation-store";
@@ -85,7 +85,7 @@ export function StudioView({
   providerCatalogError = null,
   customizationError,
   activeThreadId,
-  questionDestination,
+  destination,
   activeThreadTitle,
   onThreadActivity,
   onThreadCreated,
@@ -100,7 +100,7 @@ export function StudioView({
   providerCatalogError?: string | null;
   customizationError: string | null;
   activeThreadId: string | null;
-  questionDestination?: QuestionDestination | null;
+  destination?: StudioLocation | null;
   activeThreadTitle?: string;
   onThreadActivity?: (threadId: string) => void;
   onThreadCreated: (thread: Thread) => void;
@@ -119,6 +119,7 @@ export function StudioView({
   const [canvasTab, setCanvasTab] = useState<CanvasTab>("artifact");
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [mobileSurface, setMobileSurface] = useState<MobileSurface>("conversation");
+  const showConversation = useCallback(() => setMobileSurface("conversation"), []);
   const draftKey = composerDraftKey(workspace.id, agent?.id ?? "", activeThreadId);
   const imageKey = imageGenerationScope(workspace.id, agent?.id ?? "", activeThreadId);
   const imagePhase = useImageGenerationPhase(imageKey);
@@ -824,9 +825,9 @@ export function StudioView({
         </div>
 
         <div className="composer-wrap">
-          {questionDestination && <QuestionReceiptLanding key={JSON.stringify([workspace.id, questionDestination])}
-            destination={questionDestination} ready={questionThreadId === questionDestination.threadId && state.phase !== "loading" && state.phase !== "error"}
-            history={timelineRef} holdPosition={holdPosition} zh={locale === "zh"} />}
+          {destination && <StudioLocationLanding key={JSON.stringify([workspace.id, destination])}
+            destination={destination} ready={questionThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
+            history={timelineRef} holdPosition={holdPosition} showConversation={showConversation} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
           {origin.targetRun ? <button type="button" className="jump-to-latest visible citation-return" aria-keyshortcuts="Escape" onClick={origin.goBack}>
             <Undo2 size={14} aria-hidden="true"/>{locale === "zh" ? "返回刚才的位置" : "Back to previous position"}

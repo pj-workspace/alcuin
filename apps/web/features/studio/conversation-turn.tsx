@@ -62,7 +62,7 @@ export const ConversationTurn = memo(function ConversationTurn({
       tabIndex={atOrigin ? -1 : undefined} aria-label={atOrigin ? (locale === "zh" ? "首次检索时的对话" : "Original conversation turn") : undefined} data-entering={turn.optimistic || undefined} data-active={active || undefined}>
       {atOrigin && <div className="citation-origin-caption">{locale === "zh" ? "首次检索时的提问" : "Question that led to this source"}</div>}
       {hasUserContent && (
-        <article className="user-turn" ref={userRef} aria-label={t("You said")}>
+        <article className="user-turn" tabIndex={-1} ref={userRef} aria-label={t("You said")}>
           <div className="user-message">
             {turn.passageReference && <PassageReferenceButton allowFollowup reference={turn.passageReference} />}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
@@ -72,7 +72,7 @@ export const ConversationTurn = memo(function ConversationTurn({
           </div>
         </article>
       )}
-      <article className="agent-turn" ref={agentRef} aria-label={t("Agent response")}>
+      <article className="agent-turn" tabIndex={-1} ref={agentRef} aria-label={t("Agent response")}>
         <div className="agent-turn-content">
           <RunOutput
             events={turn.events}

@@ -8,7 +8,7 @@ import type {
   Thread,
   WorkspacePreferences,
 } from "@alcuin/contracts";
-import type { ProviderStatus } from "@alcuin/sdk";
+import { AlcuinApiError, type ProviderStatus } from "@alcuin/sdk";
 import {
   Blocks,
   Bot,
@@ -35,10 +35,12 @@ import { AlcuinMark } from "@/shared/components/alcuin-mark";
 import { EmbedView } from "@/features/embed";
 import { ExtensionsView } from "@/features/extensions";
 import { RunsView } from "@/features/runs";
-import { StudioRouteReader, type QuestionDestination } from "@/features/studio/questions/question-receipt-navigation";
+import { StudioRouteReader, type StudioLocation } from "@/features/studio/studio-location";
 import { StudioView } from "@/features/studio";
 import { alcuinApi } from "@/shared/lib/api";
 import { statusLabel, useI18n, type MessageKey } from "@/shared/lib/i18n";
+import { rememberMessageMatch } from "@/features/studio/message-search-location";
+import { WorkspaceSearch } from "./workspace-search";
 import { ThreadTitle } from "./thread-title";
 import { mergeThreadTitle, threadTitleStatus, threadTitleText } from "./thread-title-model";
 import { useThreadTitle } from "./use-thread-title";
@@ -93,14 +95,15 @@ export function Workbench({ surface }: { surface: Surface }) {
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [commandKey, setCommandKey] = useState("Ctrl");
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [requestedThread, setRequestedThread] = useState<string | null>();
-  const [questionDestination, setQuestionDestination] = useState<QuestionDestination | null>(null);
-  const readStudioRoute = useCallback((thread: string | null, question: QuestionDestination | null) => {
+  const [studioLocation, setStudioLocation] = useState<StudioLocation | null>(null);
+  const readStudioRoute = useCallback((thread: string | null, location: StudioLocation | null) => {
     setRequestedThread(thread);
-    setQuestionDestination(question);
+    setStudioLocation(location);
   }, []);
   const [createAgentOpen, setCreateAgentOpen] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
@@ -136,6 +139,27 @@ export function Workbench({ surface }: { surface: Surface }) {
     });
   }, []);
   const activeThread = data?.threads.find((thread) => thread.id === activeThreadId);
+  const unlistedThreadId = surface === "studio" && data && studioLocation?.threadId === requestedThread
+    && requestedThread && !data.threads.some(thread => thread.id === requestedThread) ? requestedThread : null;
+  const [lookupFailure, setLookupFailure] = useState<{ id: string; missing: boolean } | null>(null);
+  const [lookupAttempt, setLookupAttempt] = useState(0);
+
+  // A search can find a conversation created in another tab since bootstrap.
+  // Read its lightweight thread record before declaring the destination missing.
+  useEffect(() => {
+    setLookupFailure(null);
+    if (!unlistedThreadId) return;
+    const controller = new AbortController();
+    alcuinApi.getThreadTitle(unlistedThreadId, controller.signal).then(thread => {
+      if (controller.signal.aborted) return;
+      setData(current => current && thread.workspace_id === current.workspace.id && !current.threads.some(item => item.id === thread.id)
+        ? { ...current, threads: [thread, ...current.threads] } : current);
+    }).catch(error => {
+      if (!controller.signal.aborted) setLookupFailure({ id: unlistedThreadId, missing: error instanceof AlcuinApiError && (error.status === 403 || error.status === 404) });
+    });
+    return () => controller.abort();
+  }, [unlistedThreadId, lookupAttempt]);
+
   const refreshThreadTitle = useThreadTitle({
     workspaceId: data?.workspace.id,
     threadId: surface === "studio" ? activeThreadId : null,
@@ -200,7 +224,7 @@ export function Workbench({ surface }: { surface: Surface }) {
   useEffect(() => {
     if (!data || surface !== "studio" || requestedThread === undefined) return;
     const requested = requestedThread;
-    if (questionDestination && questionDestination.threadId === requested && !data.threads.some(item => item.id === requested)) {
+    if (studioLocation && studioLocation.threadId === requested && !data.threads.some(item => item.id === requested)) {
       setActiveThreadId(null);
       return;
     }
@@ -229,8 +253,9 @@ export function Workbench({ surface }: { surface: Surface }) {
       ?? data.threads.find((item) => item.agent_id === agentId);
     setActiveThreadId(thread?.id ?? null);
     if (thread && !requested) router.replace(`/studio?thread=${encodeURIComponent(thread.id)}`, { scroll: false });
-  }, [data, questionDestination, requestedThread, router, selectedAgentId, surface]);
+  }, [data, studioLocation, requestedThread, router, selectedAgentId, surface]);
   useEffect(() => {
+    setCommandKey(/Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "⌘" : "Ctrl");
     const saved = window.localStorage.getItem("alcuin-theme");
     const nextTheme = saved === "dark" ? "dark" : "light";
     setTheme(nextTheme);
@@ -249,7 +274,11 @@ export function Workbench({ surface }: { surface: Surface }) {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setCommandOpen((open) => !open);
+        const otherDialog = !commandOpen && document.querySelector(
+          'dialog[open], [role="dialog"]:not([aria-hidden="true"]):not([inert]), .sheet-backdrop',
+        );
+        if (event.repeat || otherDialog) return;
+        setCommandOpen(!commandOpen);
       }
       if (event.key === "Escape") {
         setCommandOpen(false);
@@ -260,7 +289,7 @@ export function Workbench({ surface }: { surface: Surface }) {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [commandOpen]);
 
   const openSettings = useCallback(async () => {
     setSettingsOpen(true);
@@ -370,10 +399,14 @@ export function Workbench({ surface }: { surface: Surface }) {
   };
   const view = useMemo(() => {
     if (!data) return null;
-    if (surface === "studio" && questionDestination && questionDestination.threadId === requestedThread &&
-      !data.threads.some(thread => thread.id === questionDestination.threadId)) {
-      return <div className="panel-empty"><p role="status">{locale === "zh" ? "无法在当前工作区打开这段对话。" : "This conversation is unavailable in this workspace."}</p>
-        <Link className="button secondary" href="/runs">{t("Runs")}</Link></div>;
+    if (unlistedThreadId) {
+      const failure = lookupFailure?.id === unlistedThreadId ? lookupFailure : null;
+      return <div className="panel-empty"><p role="status">{failure?.missing
+        ? (locale === "zh" ? "无法在当前工作区打开这段对话。" : "This conversation is unavailable in this workspace.")
+        : failure ? (locale === "zh" ? "暂时无法打开这段对话。" : "We couldn’t load this conversation.")
+        : (locale === "zh" ? "正在打开对话…" : "Opening conversation…")}</p>
+        {failure && (failure.missing ? <Link className="button secondary" href="/studio">{t("Studio")}</Link>
+          : <button className="button secondary" onClick={() => setLookupAttempt(n => n + 1)}>{t("Try again")}</button>)}</div>;
     }
     switch (surface) {
       case "agents": return (
@@ -404,7 +437,7 @@ export function Workbench({ surface }: { surface: Surface }) {
           providers={providers}
           providerCatalogError={providerCatalogError}
           customizationError={customizationError}
-          questionDestination={questionDestination?.threadId === activeThreadId ? questionDestination : null}
+          destination={studioLocation?.threadId === activeThreadId ? studioLocation : null}
           activeThreadId={activeThreadId}
           activeThreadTitle={activeThread ? threadTitleText(activeThread, locale) : undefined}
           onThreadActivity={refreshThreadTitle}
@@ -413,7 +446,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         />
       );
     }
-  }, [acceptCreatedThread, activeAgent, activeThread, activeThreadId, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, questionDestination, requestedThread, t, refresh, refreshCustomization, refreshThreadTitle, rules, selectAgent, skills, surface]);
+  }, [acceptCreatedThread, activeAgent, activeThread, activeThreadId, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, rules, selectAgent, skills, surface]);
 
   return (
     <main className="app-frame">
@@ -428,7 +461,7 @@ export function Workbench({ surface }: { surface: Surface }) {
           <span className="workspace-name">{data?.workspace.name ?? t("Workspace")}</span>
         </div>
         <div className="topbar-actions">
-          <button className="command-trigger" onClick={() => setCommandOpen(true)}><Search size={14} /><span>{t("Search or jump to")}</span><kbd>⌘ K</kbd></button>
+          <button className="command-trigger" aria-label={t("Search or jump to")} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-expanded={commandOpen} onClick={event => { event.currentTarget.focus(); setCommandOpen(true); }}><Search size={14} /><span>{t("Search or jump to")}</span><kbd>{commandKey} K</kbd></button>
           <button className="language-switch" onClick={toggleLocale} aria-label={t(locale === "en" ? "Switch to Chinese" : "Switch to English")} title={t(locale === "en" ? "Switch to Chinese" : "Switch to English")}><Languages size={14} /><span>{locale === "en" ? "中文" : "EN"}</span></button>
           <button className="icon-button quiet" onClick={switchTheme} aria-label={t("Toggle theme")}>{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}</button>
           <button className="icon-button quiet settings-button" aria-label={t("Settings")} onClick={() => void openSettings()}><Settings2 size={16} /></button>
@@ -503,15 +536,22 @@ export function Workbench({ surface }: { surface: Surface }) {
         </div>
       )}
 
-      {commandOpen && (
-        <div className="command-backdrop" onMouseDown={() => setCommandOpen(false)}>
-          <div className="command-menu" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="command-input"><Search size={17} /><input autoFocus placeholder={t("Search agents, extensions, runs…")} /><button onClick={() => setCommandOpen(false)}><X size={16} /></button></div>
-            <p className="command-label">{t("Go to")}</p>
-            {nav.map((item) => <button key={item.id} className="command-item" onClick={() => navigate(item.id)}><item.icon size={16} /><span>{t(item.label)}</span><small>{t("Open {label}", { label: t(item.label) })}</small></button>)}
-          </div>
-        </div>
-      )}
+      {commandOpen && <WorkspaceSearch pages={nav} threads={data?.threads ?? []}
+        onClose={() => setCommandOpen(false)} onPage={navigate} onThread={selectThread}
+        onMessage={(hit, query) => {
+          rememberMessageMatch(hit, query);
+          if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
+          const params = new URLSearchParams({ thread: hit.thread_id, run: hit.run_id, speaker: hit.role });
+          const href = `/studio?${params}`;
+          const current = new URL(window.location.href);
+          if (current.pathname === "/studio" && !current.searchParams.has("question") &&
+              [...params].every(([key, value]) => current.searchParams.get(key) === value)) {
+            window.dispatchEvent(new Event("alcuin:reveal-message"));
+          } else {
+            router.push(href, { scroll: false });
+          }
+        }}
+      />}
 
       {settingsOpen && (
         <div className="sheet-backdrop" onMouseDown={() => setSettingsOpen(false)}>

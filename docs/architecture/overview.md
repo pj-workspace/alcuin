@@ -2,6 +2,8 @@
 
 Alcuin's current product center is the **Agent Foundation**: Studio, durable conversations and Tasks, Skills/Rules, deterministic context assembly, governed capabilities, source inspection, independent Artifacts, and persisted execution events. Agent snapshots and internal revisions support correctness; version-management product flows and quick embedding remain frozen.
 
+Studio’s workspace search reads persisted conversation text through `POST /v1/search/messages` with a JSON `query`. It returns up to 30 recent matches with the thread, run, speaker and an excerpt. The search term stays out of the URL and HTTP access-log path. Studio opens a result by thread, run and speaker. An in-memory phrase lets the reader highlight visible words on arrival. A direct link also works independently of that phrase.
+
 ## Canvas draft recovery
 
 Canvas editor drafts are tab-local, not server document revisions. A scoped store

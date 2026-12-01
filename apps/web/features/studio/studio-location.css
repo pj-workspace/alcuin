@@ -1,0 +1,12 @@
+.user-turn[data-search-target]:not([data-phrase-highlight]) .user-message,
+.agent-turn[data-search-target]:not([data-phrase-highlight]) .citation-response > .markdown-content {
+  border-radius: 6px;
+  box-shadow: 0 0 0 3px var(--ultramarine-soft);
+}
+.conversation-turn article[data-search-target]:focus { outline: none; }
+@media (prefers-reduced-motion: no-preference) {
+  article[data-search-target]:not([data-phrase-highlight]) :is(.user-message, .citation-response > .markdown-content) {
+    animation: message-arrival 200ms var(--ease-out);
+  }
+  @keyframes message-arrival { from { box-shadow: 0 0 0 0 transparent; } }
+}
