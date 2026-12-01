@@ -13,6 +13,7 @@ type Position = {
   offset: number | null;
   top: number;
   canvas: CanvasCitationPosition | null;
+  fromTask: boolean;
 };
 type Navigation = {
   threadId: string;
@@ -44,7 +45,7 @@ function findTurn(container: HTMLElement | null, runId: string) {
 
 export function useCitationNavigation(scope: string, threadId: string | null,
   scroll: RefObject<HTMLDivElement | null>, readingOriginRef: RefObject<boolean>, setSurface: (surface: Surface) => void,
-  returnToCanvas: (position: CanvasCitationPosition, anchor: HTMLElement) => boolean) {
+  returnToCanvas: (position: CanvasCitationPosition, anchor: HTMLElement) => boolean, returnToTask: () => void) {
   const [position, setPosition] = useState<Position | null>(null);
   const frame = useRef<number>(0);
   const current = position?.scope === scope ? position : null;
@@ -58,6 +59,7 @@ export function useCitationNavigation(scope: string, threadId: string | null,
       // Preserve where the reader started even if they follow a second source before going back.
       const departure = {
         scope, anchor, canvas: captureCanvasPosition(anchor), top: container.scrollTop,
+        fromTask: Boolean(anchor.closest("#canvas-panel-task")),
         offset: container.contains(anchor) ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top : null,
       };
       setPosition(previous => ({
@@ -95,7 +97,9 @@ export function useCitationNavigation(scope: string, threadId: string | null,
       setPosition(null);
       return;
     }
-    setSurface("conversation");
+    const restoreTask = current.fromTask && current.anchor.isConnected;
+    if (restoreTask) returnToTask();
+    else setSurface("conversation");
     setPosition(null);
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
@@ -108,6 +112,7 @@ export function useCitationNavigation(scope: string, threadId: string | null,
         ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - offset
         : current.top;
       container.scrollTo({ top, behavior: "instant" });
+      if (restoreTask) anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
       (anchor.isConnected ? anchor : container).focus({ preventScroll: true });
     });
   }

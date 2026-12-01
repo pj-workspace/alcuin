@@ -29,7 +29,7 @@ const citationPlugins = [remarkCitationMarkers];
 const noEvents: ExecutionEvent[] = [];
 const citationUrlTransform = (url: string) => citationIdFromHref(url) || isInternalCitationUrl(url) ? url : defaultUrlTransform(url);
 
-export const CitationResponse = memo(function CitationResponse({ content, afterContent, events, runId, running = false, variant = "answer", withSourcePositions = false, onCopy }: { content: string; afterContent?: ReactNode; events: ExecutionEvent[]; runId?: string | null; running?: boolean; variant?: "answer" | "thinking" | "artifact"; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void> }) {
+export const CitationResponse = memo(function CitationResponse({ content, afterContent, events, runId, running = false, preloadSources = false, variant = "answer", withSourcePositions = false, onCopy }: { content: string; afterContent?: ReactNode; events: ExecutionEvent[]; runId?: string | null; running?: boolean; preloadSources?: boolean; variant?: "answer" | "thinking" | "artifact"; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void> }) {
   const { locale, t } = useI18n();
   const copy = useMemo(() => citationCopy(locale), [locale]);
   const returning = useContext(CanvasCitationReturnContext);
@@ -66,6 +66,13 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       () => setHistory({ runId, status: "error", events: [] }),
     );
   }, [runId, running, historyStatus]);
+
+  useEffect(() => {
+    if (!preloadSources || !runId || running || historyStatus !== "idle") return;
+    let active = true;
+    queueMicrotask(() => { if (active) loadHistory(); });
+    return () => { active = false; };
+  }, [preloadSources, runId, running, historyStatus, loadHistory]);
 
   useLayoutEffect(() => {
     if (!returning) return;
@@ -126,8 +133,8 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       renderLink={renderLink}
     />}
     {afterContent}
-    {sources.length > 0 && <CitationSourceList sources={sources} copy={copy} locale={locale} defaultExpanded={historyStatus === "ready"} />}
-    {sources.length === 0 && runId && !running && hasCitationReferences(content) && <div className="citation-history">
+    {sources.length > 0 && <CitationSourceList sources={sources} copy={copy} locale={locale} defaultExpanded={!preloadSources && historyStatus === "ready"} />}
+    {sources.length === 0 && runId && !running && (preloadSources || hasCitationReferences(content)) && <div className="citation-history">
       {historyStatus !== "ready" && <button className="citation-sources-toggle" disabled={historyStatus === "loading"} onClick={loadHistory}><BookOpen size={13} />{historyStatus === "loading" ? copy.loadingSources : historyStatus === "error" ? copy.retry : copy.loadSources}</button>}
       {historyStatus === "ready" && <p>{copy.noSources}</p>}
       {historyStatus === "error" && <p role="status">{copy.sourcesError}</p>}

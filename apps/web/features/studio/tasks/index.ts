@@ -1,4 +1,4 @@
-export { TaskCanvas } from "./task-canvas";
+export { TaskCanvas, type TaskCanvasLanding } from "./task-canvas";
 export { TaskControls, type TaskControlHandlers } from "./task-controls";
 export { TaskEvidenceList } from "./task-evidence-list";
 export { TaskInlineStatus } from "./task-inline-status";

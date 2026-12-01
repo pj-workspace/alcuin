@@ -43,7 +43,10 @@ function OriginDetails({ origin, zh, threadId, pointer }: { origin: Origin; zh: 
   const time = new Date(reference.retrieved_at);
   const unknown = zh ? "未记录" : "Not recorded";
   return <dl className="citation-origin-details">
-    <div className="citation-origin-question"><dt>{zh ? "原始问题" : "Original question"}</dt><dd>{question || unknown}</dd></div>
+    <div className="citation-origin-question">
+      <dt>{origin.task_step ? (zh ? "任务步骤" : "Task step") : (zh ? "原始问题" : "Original question")}</dt>
+      <dd>{origin.task_step ? <><strong>{origin.task_step.title}</strong><small>{origin.task_step.goal}</small></> : question || unknown}</dd>
+    </div>
     <div><dt>{zh ? "出处" : "Source"}</dt><dd>{location || unknown}
       {url && <a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13}/>{zh ? "打开原文" : "Open original"}</a>}
     </dd></div>
@@ -55,7 +58,7 @@ function OriginDetails({ origin, zh, threadId, pointer }: { origin: Origin; zh: 
   </dl>;
 }
 
-function OriginDialog({ threadId, pointer, direct, attachment, onTravel, canTravel, trigger, onClose }: Props & {
+export function CitationOriginDialog({ threadId, pointer, direct, attachment, onTravel, canTravel, trigger, onClose }: Props & {
   trigger: HTMLButtonElement; onClose(): void;
 }) {
   const { locale } = useI18n();
@@ -127,7 +130,7 @@ export function CitationOriginButton(props: Props) {
         ? (locale === "zh" ? "查看检索记录" : "View retrieval record")
         : (locale === "zh" ? "查看首次检索" : "View original retrieval")}
     </button>
-    {trigger && <OriginDialog key={JSON.stringify([props.threadId, props.pointer.run_id, props.pointer.event_id])}
+    {trigger && <CitationOriginDialog key={JSON.stringify([props.threadId, props.pointer.run_id, props.pointer.event_id])}
       {...props} trigger={trigger} onClose={() => setTrigger(null)}/>}
   </>;
 }

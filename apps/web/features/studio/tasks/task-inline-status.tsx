@@ -40,6 +40,8 @@ export function TaskInlineStatus({
   const working = isTaskWorking(task.status) && !waiting;
   const label = phase === "reconnecting" ? copy.reconnecting : statusLabel(task.status, copy);
 
+  const opensResult = task.status === "completed" && Boolean(task.result);
+  const action = opensResult ? (locale === "zh" ? "查看任务结果" : "View task result") : pendingInput ? copy.answerQuestion : label;
   return (
     <section
       className="task-inline-status"
@@ -53,14 +55,14 @@ export function TaskInlineStatus({
         className="task-inline-summary"
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={`${copy.taskActivity}: ${pendingInput ? copy.answerQuestion : label}` }
+        aria-label={opensResult ? action : `${copy.taskActivity}: ${action}`}
       >
         <AgentPresenceOrb state={orbState(task.status)} active={working} size={22} />
         <span className="task-inline-copy">
           <span className="task-inline-kicker" aria-live="polite">
             {pendingInput ? copy.answerQuestion : label}<i aria-hidden>·</i>{projection.progress.completed}/{projection.progress.total}
           </span>
-          <strong>{currentStep?.title ?? (task.status === "completed" ? copy.result : copy.noCurrentStep)}</strong>
+          <strong>{opensResult ? action : currentStep?.title ?? (task.status === "completed" ? copy.result : copy.noCurrentStep)}</strong>
         </span>
         <span className="task-inline-progress" aria-label={`${copy.progress}: ${projection.progress.percent}%`}>
           <span style={{ "--task-progress": `${projection.progress.percent}%` } as React.CSSProperties} />

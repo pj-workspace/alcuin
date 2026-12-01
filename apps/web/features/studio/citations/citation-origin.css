@@ -92,3 +92,5 @@
   pointer-events: none;
   animation: none;
 }
+
+.citation-origin-question dd small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }

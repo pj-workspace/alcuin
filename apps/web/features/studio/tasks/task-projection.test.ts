@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Task, TaskEvent } from "@alcuin/contracts";
+import type { Task, TaskEvidence, TaskEvent } from "@alcuin/contracts";
 
+import { taskResultModel } from "./task-result-model.ts";
+import { taskCitationPointer } from "./task-citation-pointer.ts";
 import { initialTaskProjection, projectTaskEvents } from "./task-projection.ts";
 import { initialTaskSessionState, taskSessionReducer } from "./task-session-reducer.ts";
 
@@ -227,4 +229,40 @@ test("an archived clarification can be selected without adding its step to the a
   assert.equal(session.selectedStepId, "retired");
   assert.equal(session.projection.task?.current_step_id, "step_2");
   assert.deepEqual(session.projection.task?.plan.steps.map(step => step.id), ["step_1", "step_2"]);
+});
+
+test("citation evidence uses its own step attempt across retries", () => {
+  const record = task();
+  const step = record.plan.steps[0];
+  step.attempts = ["old", "new"].map((id, index) => ({
+    id, task_id: record.id, step_id: step.id, number: index + 1, status: "completed", run_id: `run_${id}`,
+  }));
+  const citation: TaskEvidence = { id: "evidence", task_id: record.id, step_id: step.id, attempt_id: "old",
+    kind: "citation", resource_id: "retrieval_event", label: "Source", summary: "", created_at: timestamp };
+  assert.deepEqual(taskCitationPointer(record, citation), { event_id: "retrieval_event", run_id: "run_old" });
+  for (const missing of [{ attempt_id: null }, { step_id: "step_2" }, { task_id: "other" }, { resource_id: null }]) {
+    assert.equal(taskCitationPointer(record, { ...citation, ...missing }), null);
+  }
+  step.attempts[0].run_id = null;
+  assert.equal(taskCitationPointer(record, citation), null);
+});
+
+test("a Task summary resolves citations in the exact originating step", () => {
+  const record = task();
+  const steps = record.plan.steps.map(step => {
+    const runId = "run_" + step.id;
+    step.attempts = [{ id: "attempt_" + step.id, task_id: record.id, step_id: step.id, run_id: runId, number: 1, status: "completed" }];
+    return { step_id: step.id, run_id: runId, summary: "Report [[cite:s1]]" };
+  });
+  record.result = { summary: steps[1].summary, steps, summary_run_id: steps[1].run_id };
+  assert.equal(taskResultModel(record)?.source?.runId, steps[1].run_id);
+  assert.deepEqual(taskResultModel(record)?.steps.map(s => s.runId), [steps[0].run_id]);
+  delete record.result.summary_run_id;
+  assert.equal(taskResultModel(record)?.source, undefined, "identical legacy summaries cannot identify an originating run");
+  steps[0].summary = "Earlier inspection";
+  assert.equal(taskResultModel(record)?.source?.runId, steps[1].run_id);
+  steps[1].run_id = steps[0].run_id;
+  assert.equal(taskResultModel(record)?.source?.runId, null, "a saved summary cannot borrow a sibling's run");
+  record.result.content = "Independent document";
+  assert.equal(taskResultModel(record)?.source, undefined);
 });

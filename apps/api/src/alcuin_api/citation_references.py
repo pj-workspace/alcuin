@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from alcuin_core.contracts import (
     CONTIGUOUS_CHUNK_SCHEME,
     CitationOrigin,
+    CitationOriginTaskStep,
     CitationPassage,
     CitationReference,
     CitationReferenceInput,
@@ -81,6 +82,14 @@ def resolve_citation_origin(
     secrets: tuple[str | None, ...],
 ) -> CitationOrigin:
     reference, hops = _origin_reference(repository, workspace_id, thread_id, pointer, secrets)
+    step = repository.get_thread_run_task_step(workspace_id, thread_id, reference.run_id)
+    if step:
+        return CitationOrigin(
+            reference=reference, question="", hops=hops,
+            task_step=CitationOriginTaskStep(
+                title=redact_text(step["title"], secrets), goal=redact_text(step["goal"], secrets),
+            ),
+        )
     question = repository.get_thread_run_question(workspace_id, thread_id, reference.run_id)
     if question is None:
         raise _unavailable()

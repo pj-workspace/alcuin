@@ -362,9 +362,15 @@ class CitationPassage(StrictModel):
     after: str = Field(max_length=400)
 
 
+class CitationOriginTaskStep(StrictModel):
+    title: str
+    goal: str
+
+
 class CitationOrigin(StrictModel):
     reference: CitationReference
     question: str
+    task_step: CitationOriginTaskStep | None = None
     hops: int = Field(ge=0)
 
 

@@ -1,17 +1,22 @@
 "use client";
 
 import { ChevronRight, ExternalLink, FileText, Flag, Hammer, Link2, MessageCircleQuestion, StickyNote } from "lucide-react";
-import type { TaskClarification, TaskEvidence } from "@alcuin/contracts";
+import { useState } from "react";
+import type { CitationReferencePointer, Task, TaskClarification, TaskEvidence } from "@alcuin/contracts";
 
 import { useI18n } from "@/shared/lib/i18n";
+import { CitationOriginDialog } from "../citations/citation-origin";
+import { taskCitationPointer } from "./task-citation-pointer";
 import { taskCopy } from "./task-copy";
 
 export function TaskEvidenceList({
+  task,
   evidence,
   empty = true,
   clarifications,
   onOpenClarification,
 }: {
+  task: Task;
   evidence: TaskEvidence[];
   clarifications?: readonly TaskClarification[];
   onOpenClarification?: (inputId: string, stepId: string) => void;
@@ -24,10 +29,16 @@ export function TaskEvidenceList({
     return empty ? <p className="task-evidence-empty">{copy.noEvidence}</p> : null;
   }
 
+  const priority = (item: TaskEvidence) => {
+    if (item.kind === "citation" || (item.kind === "tool_result" && clarifications?.some(input => input.id === item.resource_id && input.step_id === item.step_id))) return 0;
+    return item.kind === "tool_result" ? 2 : 1;
+  };
   return (
     <ol className="task-evidence-list" aria-label={copy.evidence}>
-      {evidence.map((item) => {
-        const input = clarifications?.find(candidate => candidate.id === item.resource_id && candidate.step_id === item.step_id);
+      {[...evidence].sort((left, right) => priority(left) - priority(right)).map((item) => {
+        const pointer = taskCitationPointer(task, item);
+        if (pointer) return <CitationEvidence key={JSON.stringify([task.thread_id, item.id, pointer])} item={item} pointer={pointer} threadId={task.thread_id} />;
+        const input = item.kind === "tool_result" && clarifications?.find(candidate => candidate.id === item.resource_id && candidate.step_id === item.step_id);
         if (input && onOpenClarification) {
           return <li className="task-question-source" data-resource-id={item.resource_id} key={item.id}>
             <button type="button" className="task-evidence-open" onClick={() => onOpenClarification(input.id, input.step_id)}>
@@ -46,7 +57,6 @@ export function TaskEvidenceList({
             <span className="task-evidence-copy">
               <strong>{item.label}</strong>
               {item.summary && <span>{item.summary}</span>}
-              {!href && item.resource_id && <code>{item.resource_id}</code>}
             </span>
             {href && (
               <a href={href} target="_blank" rel="noreferrer" aria-label={`${copy.source}: ${item.label}`}>
@@ -58,6 +68,21 @@ export function TaskEvidenceList({
       })}
     </ol>
   );
+}
+
+function CitationEvidence({ item, pointer, threadId }: { item: TaskEvidence; pointer: CitationReferencePointer; threadId: string }) {
+  const { locale } = useI18n();
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const action = locale === "zh" ? "查看检索记录" : "View retrieval record";
+  return <li data-kind="citation" data-resource-id={item.resource_id}>
+    <button type="button" className="task-evidence-open" aria-haspopup="dialog" aria-expanded={Boolean(trigger)}
+      aria-label={`${action} · ${item.label}`} onClick={event => setTrigger(event.currentTarget)}>
+      <Link2 size={16} aria-hidden />
+      <span className="task-evidence-copy"><strong>{item.label}</strong>{item.summary && <span>{item.summary}</span>}</span>
+      <ChevronRight size={16} aria-hidden />
+    </button>
+    {trigger && <CitationOriginDialog threadId={threadId} pointer={pointer} direct trigger={trigger} onClose={() => setTrigger(null)} />}
+  </li>;
 }
 
 function EvidenceIcon({ kind }: { kind: string }) {

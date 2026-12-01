@@ -1,0 +1,21 @@
+.task-result-history { margin-block-start: 24px; border-top: 1px solid var(--line); }
+.task-result-history > h4 { margin: 16px 0 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.task-result-step { border-bottom: 1px solid var(--line-soft); }
+.task-result-step > button {
+  width: 100%; min-height: 44px; display: grid; grid-template-columns: auto 1fr auto; align-items: center;
+  gap: 9px; padding: 6px 3px; border: 0; border-radius: 5px; background: transparent;
+  color: var(--ink); font: inherit; text-align: start; cursor: pointer;
+}
+.task-result-step-number { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.task-result-step > button strong { font-size: 13px; font-weight: 580; overflow-wrap: anywhere; }
+.task-result-step > button svg { color: var(--muted); transition: transform var(--task-motion-base) var(--task-ease-out); }
+.task-result-step > button:is(:hover, :focus-visible) { color: var(--ultramarine); }
+.task-result-step > button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+.task-result-step[data-expanded="true"] > button svg { transform: rotate(180deg); }
+.task-result-step-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--task-motion-base) var(--task-ease-out), opacity var(--task-motion-fast) ease-out; }
+.task-result-step-body > div { min-height: 0; overflow: hidden; }
+.task-result-step[data-expanded="true"] .task-result-step-body { grid-template-rows: 1fr; opacity: 1; }
+.task-result-step-body > div > :last-child { margin-bottom: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .task-result-step-body, .task-result-step > button svg { transition: none; }
+}

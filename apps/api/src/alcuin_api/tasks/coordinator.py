@@ -534,12 +534,21 @@ class TaskCoordinator:
         for event in self.repository.list_events(workspace_id, str(run["id"])):
             payload = event.get("payload") or {}
             if event["type"] == "citation.created":
+                metadata = payload.get("metadata") or {}
+                filename = (
+                    metadata.get("filename")
+                    if isinstance(metadata, dict) and metadata.get("kind") == "attachment"
+                    else None
+                )
+                label = next(
+                    (value.strip() for value in (filename, payload.get("label"), payload.get("source"))
+                     if isinstance(value, str) and value.strip()),
+                    "Source",
+                )
                 evidence.append(
                     {
                         "kind": "citation",
-                        "label": str(
-                            payload.get("label") or payload.get("source") or "Source"
-                        ),
+                        "label": label[:200],
                         "summary": str(payload.get("snippet") or "")[:1_000],
                         "resource_id": event["id"],
                         "source_uri": payload.get("locator"),
@@ -633,16 +642,18 @@ class TaskCoordinator:
                     "summary": str(output.get("summary") or "")[:4_000],
                 }
             )
-        concrete_summaries = [
-            item["summary"] for item in completed_steps if item["summary"].strip()
-        ]
+        summary_step = next(
+            (item for item in reversed(completed_steps) if item["summary"].strip()),
+            None,
+        )
         return {
             "title": "Task result",
             "summary": (
-                concrete_summaries[-1]
-                if concrete_summaries
+                summary_step["summary"]
+                if summary_step
                 else f"Completed {len(steps)} planned steps."
             ),
+            "summary_run_id": summary_step["run_id"] if summary_step else None,
             "completed_step_ids": [
                 str(step["id"])
                 for step in steps

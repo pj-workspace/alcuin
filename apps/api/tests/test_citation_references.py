@@ -92,7 +92,7 @@ def test_preview_resolution_isolation_and_accepted_message_history():
         assert client.post(f"/v1/threads/{other['id']}/citation-preview", json=pointer,
                            headers=headers).status_code == 422
         root = client.post(base + "/citation-origin", json=pointer, headers=headers)
-        assert root.json() == {"reference": web.json(), "question": "Find sources", "hops": 0}
+        assert root.json() == {"reference": web.json(), "question": "Find sources", "task_step": None, "hops": 0}
         assert client.post(f"/v1/threads/{other['id']}/citation-origin", json=pointer,
                            headers=headers).status_code == 422
         passage_url = base + "/citation-passage"
@@ -151,7 +151,7 @@ def test_preview_resolution_isolation_and_accepted_message_history():
         deep = client.post(base + "/citation-origin", headers=headers, json={
             "run_id": repeated.json()["id"], "event_id": repeated_events[0]["id"],
         })
-        assert deep.json() == {"reference": kb, "question": "Find sources", "hops": 2}
+        assert deep.json() == {"reference": kb, "question": "Find sources", "task_step": None, "hops": 2}
         ordinary = client.post(base + "/runs", headers=headers, json={"input": "Hello"})
         assert ordinary.status_code == 202
         assert selected_events(ordinary.json()["id"]) == []
@@ -180,6 +180,7 @@ def test_origin_follows_only_intact_scoped_links_with_bounded_reads():
         return None
 
     repo.get_thread_citation_event.side_effect = lookup
+    repo.get_thread_run_task_step.return_value = None
     repo.get_thread_run_question.return_value = "Original question with secret"
 
     def resolve():
@@ -189,6 +190,13 @@ def test_origin_follows_only_intact_scoped_links_with_bounded_reads():
     assert result.question == "Original question with [REDACTED]"
     assert result.hops == 1 and result.reference.retrieved_at == "original-time"
     repo.get_thread_run_question.assert_called_once_with("workspace", "thread", "root")
+    repo.get_thread_run_task_step.return_value = {"title": "Check secret", "goal": "Summarize secret"}
+    repo.get_thread_run_question.reset_mock()
+    task_origin = resolve()
+    assert task_origin.task_step.model_dump() == {"title": "Check [REDACTED]", "goal": "Summarize [REDACTED]"}
+    assert task_origin.question == ""
+    repo.get_thread_run_task_step.assert_called_with("workspace", "thread", "root")
+    repo.get_thread_run_question.assert_not_called()
 
     for patch in [
         {"source_run_id": "missing", "source_event_id": "original"},
