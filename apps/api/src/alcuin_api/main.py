@@ -1551,6 +1551,41 @@ def create_app(
         require_run_agent(scope, run)
         return {**run, "events": repository.list_events(scope.workspace_id, run_id)}
 
+    def require_rewrite_run(run_id: str, scope: RequestScope, permission: str) -> None:
+        require_workspace_operator(scope)
+        scope.require(permission)
+        run = repository.get_run(scope.workspace_id, run_id)
+        if run is None:
+            raise missing("Run")
+        require_run_agent(scope, run)
+
+    @app.get("/v1/runs/{run_id}/rewrite-receipt")
+    async def rewrite_receipt(run_id: str, scope: ScopeDependency) -> dict | None:
+        require_rewrite_run(run_id, scope, "run:read")
+        return repository.get_rewrite_receipt(scope.workspace_id, run_id)
+
+    @app.get("/v1/runs/{run_id}/rewrite-preview")
+    async def rewrite_preview(run_id: str, scope: ScopeDependency) -> dict:
+        require_rewrite_run(run_id, scope, "run:read")
+        try:
+            preview = repository.get_rewrite_preview(scope.workspace_id, run_id)
+        except RepositoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if preview is None:
+            raise missing("Run")
+        return preview
+
+    @app.post("/v1/runs/{run_id}/apply-rewrite")
+    async def apply_rewrite(run_id: str, scope: ScopeDependency) -> dict:
+        require_rewrite_run(run_id, scope, "run:create")
+        try:
+            receipt = repository.apply_run_rewrite(scope.workspace_id, run_id)
+        except RepositoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if receipt is None:
+            raise missing("Run")
+        return receipt
+
     @app.post("/v1/runs/{run_id}/cancel")
     async def cancel_run(run_id: str, scope: ScopeDependency) -> dict:
         require_workspace_operator(scope)

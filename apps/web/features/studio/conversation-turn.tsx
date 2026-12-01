@@ -3,7 +3,9 @@
 import { memo } from "react";
 
 import { MessageAttachments } from "@/features/studio/attachments";
+import { RewriteReview } from "./artifacts/rewrite-review";
 import { RunOutput } from "@/features/studio/run-output";
+import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import type { ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import { useI18n } from "@/shared/lib/i18n";
 import { ApprovalCard } from "@/features/studio/approvals/approval-card";
@@ -26,6 +28,8 @@ export const ConversationTurn = memo(function ConversationTurn({
   onDecision,
   workspaceId,
   threadId,
+  onOpenDocument,
+  onRewriteApplied,
   onAnswer,
 }: {
   turn: ConversationTurnModel;
@@ -39,10 +43,13 @@ export const ConversationTurn = memo(function ConversationTurn({
   onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
   workspaceId: string;
   threadId: string | null;
+  onOpenDocument: OpenReviewDocument;
+  onRewriteApplied: () => void;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
   const approvals = approvalRecords(turn.events, turn.status);
+  const rewrite = turn.artifactReferences?.find(reference => reference.selection);
   const hasUserContent = Boolean(turn.input.trim() || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
 
   return (
@@ -68,12 +75,16 @@ export const ConversationTurn = memo(function ConversationTurn({
             runId={turn.runId}
             running={running}
             assistantText={turn.assistantText}
+            documentReference={turn.status === "completed" ? turn.artifactReferences?.[0] : undefined}
             passageReference={turn.status === "completed" ? turn.passageReference : undefined}
             attachments={turn.status === "completed" ? turn.attachments : undefined}
             onCopy={onCopy}
             interaction={turn.runId && questionRecords(turn.events, turn.status).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
               draftScope={threadId ? { workspaceId, threadId, runId: turn.runId! } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
           />
+          {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&
+            <RewriteReview key={turn.runId} runId={turn.runId} workspaceId={workspaceId} threadId={threadId}
+              reference={rewrite} replacement={turn.assistantText} onApplied={onRewriteApplied} onOpenDocument={onOpenDocument} />}
           {turn.runId && approvals.map((record) => <ApprovalCard key={record.id} record={record} busy={busy} onDecision={(decision, note) => onDecision(turn.runId!, record.id, decision, note)} />)}
         </div>
       </article>

@@ -145,7 +145,9 @@ export function resolveCitationSource(href: string, sources: CitationSource[]): 
   return matches.length === 1 ? matches[0] : null;
 }
 
+type MarkdownPoint = { line: number; column: number; offset?: number };
 export interface CitationMarkdownNode {
+  position?: { start: MarkdownPoint; end: MarkdownPoint };
   type: string;
   value?: string;
   url?: string;
@@ -154,7 +156,7 @@ export interface CitationMarkdownNode {
 
 /** Transform text nodes only: Markdown links, fenced code and inline code stay untouched. */
 export function remarkCitationMarkers() {
-  return (tree: CitationMarkdownNode) => {
+  return (tree: CitationMarkdownNode, file?: { value: unknown }) => {
     function walk(node: CitationMarkdownNode) {
       if (!node.children || ["code", "inlineCode", "link", "linkReference", "html"].includes(node.type)) return;
       node.children = node.children.flatMap((child) => {
@@ -162,14 +164,34 @@ export function remarkCitationMarkers() {
         const tokens: CitationMarkdownNode[] = [];
         const pattern = /\[\[cite:([a-zA-Z0-9_-]{1,128})\]\]/g;
         let cursor = 0;
+        const original = child.value;
+        const position = child.position;
+        const base = position?.start.offset;
+        let point = position?.start;
+        let consumed = 0;
+        function advance(to: number) {
+          if (!point || base === undefined) return;
+          const lines = original.slice(consumed, to).split(/\r\n|\r|\n/);
+          consumed = to;
+          point = { line: point.line + lines.length - 1, column: (lines.length === 1 ? point.column : 1) + lines[lines.length - 1]!.length, offset: base + to };
+          return point;
+        }
+        let canPreservePosition: boolean | undefined;
+        function appendText(from: number, to: number) {
+          canPreservePosition ??= base !== undefined && typeof file?.value === "string" &&
+            file.value.slice(base, position?.end.offset) === original;
+          const start = canPreservePosition && advance(from);
+          const end = canPreservePosition && advance(to);
+          tokens.push({ type: "text", value: original.slice(from, to), ...(start && end ? { position: { start, end } } : {}) });
+        }
         for (const match of child.value.matchAll(pattern)) {
           const index = match.index!;
-          if (index > cursor) tokens.push({ type: "text", value: child.value.slice(cursor, index) });
+          if (index > cursor) appendText(cursor, index);
           tokens.push({ type: "link", url: `#alcuin-citation-${match[1]}`, children: [{ type: "text", value: match[1] }] });
           cursor = index + match[0].length;
         }
         if (!tokens.length) return [child];
-        if (cursor < child.value.length) tokens.push({ type: "text", value: child.value.slice(cursor) });
+        if (cursor < child.value.length) appendText(cursor, original.length);
         return tokens;
       });
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import type { Agent, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferencePointer, ArtifactReferenceMessagePart, ArtifactResource, ContextAssembly, ExecutionEvent, Extension, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
+import type { Agent, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferencePointer, ArtifactSelection, ArtifactResource, ContextAssembly, ExecutionEvent, Extension, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
 import type { ProviderModelProfile, ProviderStatus, ReasoningEffort } from "@alcuin/sdk";
 import {
   AudioLines,
@@ -49,6 +49,8 @@ import { ComposerPassage } from "./attachments/composer-passage";
 import { PassageFollowupContext, PassageFollowupConflictError } from "./attachments/passage-followup";
 import { canStagePassage, samePassage, composerDraftKey, composerDrafts, EMPTY_COMPOSER_DRAFT, sameCitation } from "./composer-draft-store";
 import { CitationThreadContext } from "./citations/citation-document";
+import type { CanvasCitationHandle, CanvasCitationPosition, CanvasRewriteTarget } from "./citations/canvas-citation-position";
+import { draftDocumentReference, useRewriteDraft } from "./use-source-recovery";
 import { ArtifactCanvas, isArtifactResource } from "@/features/studio/artifacts";
 import { taskArtifactRefreshKey } from "@/features/studio/artifacts/artifact-workspace-model";
 import { ExtensionUIBlocks } from "@/features/studio/extension-ui-blocks";
@@ -101,15 +103,19 @@ export function StudioView({
 }) {
   const { t, locale } = useI18n();
   const referenceCopy = artifactReferenceCopy(locale);
-  const [documentReference, setDocumentReference] = useState<{ workspaceId: string; threadId: string; agentId: string; part: ArtifactReferenceMessagePart } | null>(null);
   const [documentReferenceError, setDocumentReferenceError] = useState<string | null>(null);
+  const [locatingRewrite, setLocatingRewrite] = useState(false);
+  const [reviewOrigin, setReviewOrigin] = useState<{ scope: string; runId: string } | null>(null);
+  const citationReturnRef = useRef<CanvasCitationHandle>(null);
+  const artifactPanelRef = useRef<HTMLDivElement>(null);
   const [referenceRefresh, setReferenceRefresh] = useState(0);
-  const selectedReference = documentReference?.workspaceId === workspace.id && documentReference.threadId === activeThreadId && documentReference.agentId === agent?.id ? documentReference.part : null;
+  const refreshCanvas = useCallback(() => setReferenceRefresh(value => value + 1), []);
   const [canvasTab, setCanvasTab] = useState<CanvasTab>("artifact");
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [mobileSurface, setMobileSurface] = useState<MobileSurface>("conversation");
   const draftKey = composerDraftKey(workspace.id, agent?.id ?? "", activeThreadId);
   const draft = useSyncExternalStore(composerDrafts.subscribe, () => composerDrafts.read(draftKey), () => EMPTY_COMPOSER_DRAFT);
+  const selectedReference = draft.reference;
   const prompt = draft.text;
   const setPrompt = (value: string | ((current: string) => string)) => composerDrafts.writeText(draftKey, value);
   const [composerMode, setComposerMode] = useState<"chat" | "plan">("chat");
@@ -135,6 +141,7 @@ export function StudioView({
   const reviews = useSyncExternalStore(voiceReviews.subscribe, () => voiceReviews.read(conversationKey), () => voiceReviews.read(conversationKey));
   const attachmentController = useComposerAttachments(conversationKey);
   const promoteAttachments = attachmentController.promoteScope;
+  const canReturnToComparison = canvasTab === "artifact" && reviewOrigin?.scope === draftKey;
   const hostContext = useMemo(() => ({}), []);
   const handleThreadCreated = useCallback((thread: Thread) => {
     const target = JSON.stringify([workspace.id, thread.agent_id, thread.id]);
@@ -265,12 +272,22 @@ export function StudioView({
   const supportedReasoningEfforts = selectedModel?.reasoning_efforts;
   const hasImageAttachment = attachmentController.items.some((item) => item.kind === "image");
   const imageModelMismatch = hasImageAttachment && Boolean(selectedModel && !selectedModel.input_modalities.includes("image"));
+  const sourceRunStatus = useCallback((id: string) => {
+    const status = state.turns.find(turn => turn.runId === id)?.status;
+    return status === "submitting" ? undefined : status;
+  }, [state.turns]);
+  const recovery = useRewriteDraft(draftKey, draft.rewriteSource, selectedReference, workspace.id, questionThreadId, sourceRunStatus);
+  const recovering = Boolean(draft.rewriteSource && !selectedReference);
+  const recoveryReason = !recovering ? null : recovery.issue?.changed
+    ? (locale === "zh" ? "文档已变更，请重新选择段落。" : "The document changed. Select the passage again.")
+    : recovery.issue ? (locale === "zh" ? "暂时无法恢复这份文档。" : "This document could not be restored.")
+    : (locale === "zh" ? "正在恢复所选段落…" : "Restoring the selected passage…");
   const passageBlockReason = draft.passagePointer && (!draft.passage || !questionThreadId)
     ? (locale === "zh" ? "请恢复或移除段落引用后再发送" : "Restore or remove the passage before sending")
     : draft.passagePointer && (activeTask || composerMode === "plan")
     ? (locale === "zh" ? "请移除段落引用后继续任务" : "Remove the passage to continue with a Task")
     : null;
-  const attachmentBlockReason = citationBlockReason ?? passageBlockReason ?? (taskAttachmentConflict
+  const attachmentBlockReason = recoveryReason ?? citationBlockReason ?? passageBlockReason ?? (taskAttachmentConflict
     ? taskAttachmentMessage
     : attachmentController.busy
     ? t("Wait for attachments to finish")
@@ -300,7 +317,6 @@ export function StudioView({
     activeEvents.length + (running ? 1 : 0),
   );
 
-  const origin = useCitationNavigation(JSON.stringify([draftKey, turnKey]), questionThreadId, timelineRef, readingOriginRef, setMobileSurface);
 
   function goToQuestion() {
     const container = timelineRef.current;
@@ -357,7 +373,6 @@ export function StudioView({
     viewScopeRef.current = { agentId: agent?.id, threadId: activeThreadId };
     confirmationRef.current = false;
     setConfirmingPlan(false);
-    setDocumentReference(null);
     setDocumentReferenceError(null);
   }, [agent?.id, activeThreadId]);
 
@@ -439,10 +454,69 @@ export function StudioView({
     setMobileSurface("conversation");
   };
 
+  const toastTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
   const showToast = useCallback((message: string) => {
+    window.clearTimeout(toastTimer.current);
     setToast(message);
-    window.setTimeout(() => setToast(null), 2200);
+    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
+  const openRewriteDocument = useCallback((artifactId: string, target?: CanvasRewriteTarget, originRunId?: string) => {
+    const result = flushSync(() => {
+      const selected = citationReturnRef.current?.selectDocument(artifactId, target) ?? "missing";
+      userSelectedCanvasRef.current = true;
+      setCanvasTab("artifact");
+      setCanvasOpen(true);
+      setMobileSurface("canvas");
+      setReviewOrigin(originRunId ? { scope: draftKey, runId: originRunId } : null);
+      if (!target) setReferenceRefresh(value => value + 1);
+      return selected;
+    });
+    artifactPanelRef.current?.focus({ preventScroll: true });
+    if (result === "editing") showToast(locale === "zh" ? "请先处理画布中打开的草稿，再查看原文。" : "Finish editing or keep your open draft before viewing the saved document.");
+    if (result === "missing") showToast(locale === "zh" ? "这份文档暂时无法打开。" : "This document is currently unavailable.");
+  }, [draftKey, locale, showToast]);
+
+  function returnToComparison() {
+    if (reviewOrigin?.scope !== draftKey) return;
+    const trigger = timelineRef.current?.querySelector<HTMLButtonElement>(
+      `button[data-rewrite-review="${CSS.escape(reviewOrigin.runId)}"]`,
+    );
+    flushSync(() => {
+      setMobileSurface("conversation");
+      setReviewOrigin(null);
+    });
+    if (!trigger?.isConnected) {
+      showToast(locale === "zh" ? "请在对话中重新打开这次改写。" : "Reopen this change from the conversation.");
+      return;
+    }
+    trigger.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    trigger.focus({ preventScroll: true });
+    trigger.click();
+  }
+  const returnToCanvas = (position: CanvasCitationPosition, anchor: HTMLElement) => {
+    const editNotice = locale === "zh" ? "请先保存或保留画布草稿，再返回原引用。" : "Save or keep your canvas draft before returning to the citation.";
+    const result = flushSync(() => {
+      const selected = citationReturnRef.current?.selectForReturn(position, anchor) ?? "missing";
+      if (selected !== "editing") {
+        selectCanvasTab("artifact");
+        openCanvas();
+      }
+      return selected;
+    });
+    if (result === "editing") {
+      showToast(editNotice);
+      return false;
+    }
+    if (result === "missing") {
+      showToast(locale === "zh" ? "原文档已不可用，已返回画布。" : "The original document is unavailable. You’re back in the canvas.");
+    } else {
+      setToast(message => message === editNotice ? null : message);
+    }
+    artifactPanelRef.current?.focus({ preventScroll: true });
+    return true;
+  };
+  const origin = useCitationNavigation(JSON.stringify([draftKey, turnKey]), questionThreadId, timelineRef, readingOriginRef, setMobileSurface, returnToCanvas);
   const copyResponse = useCallback(async (text: string) => { await navigator.clipboard.writeText(text); showToast(t("Response copied")); }, [showToast, t]);
 
   function attachVoiceSource(excerpt: VoiceExcerpt) {
@@ -455,7 +529,7 @@ export function StudioView({
     const submissionScope = viewScopeRef.current;
     const stillInSubmission = () => viewScopeRef.current.agentId === submissionScope.agentId
       && (viewScopeRef.current.threadId === submissionScope.threadId || submissionScope.threadId === null);
-    if (citationBlockReason || passageBlockReason || ((hasCitations || draft.passagePointer) && !value)) return;
+    if (recovering || citationBlockReason || passageBlockReason || ((hasCitations || draft.passagePointer) && !value)) return;
     if (selectedReference && !value) { setDocumentReferenceError("Add an instruction for this document before sending."); return; }
     if ((!value && attachmentController.items.length === 0) || !agent) return;
     if (planning || confirmingPlan) return;
@@ -495,16 +569,14 @@ export function StudioView({
         onRunAccepted: (run) => {
           const acceptedKey = composerDraftKey(workspace.id, agent.id, run.thread_id);
           attachmentController.clearAccepted(attachmentController.readyResources.map(item => item.id), JSON.stringify([workspace.id, agent.id, run.thread_id]));
+          if (selectedReference && composerDrafts.read(acceptedKey).reference === selectedReference) composerDrafts.setDocument(acceptedKey, null);
           if (composerDrafts.read(acceptedKey).revision === draft.revision) {
             composerDrafts.writeText(acceptedKey, "");
             if (draft.passagePointer) composerDrafts.removePassage(acceptedKey, draft.passagePointer);
             composerDrafts.removeCitations(acceptedKey, draft.citations);
           }
         },
-        onAccepted: () => {
-          setDocumentReference(null);
-          setDocumentReferenceError(null);
-        },
+        onAccepted: () => setDocumentReferenceError(null),
       });
     } catch (error) {
       if (!stillInSubmission()) return;
@@ -519,7 +591,7 @@ export function StudioView({
 
   async function createTaskFromPrompt() {
     const value = prompt.trim();
-    if (hasCitations || draft.passagePointer || !value || activeTask || taskSession.busy || blocked || planning || confirmingPlan) return;
+    if (recovering || hasCitations || draft.passagePointer || !value || activeTask || taskSession.busy || blocked || planning || confirmingPlan) return;
     if (selectedReference) { setDocumentReferenceError("Document references are available in Chat, not in a Task or plan."); return; }
     if (attachmentController.items.length > 0) {
       showToast(locale === "zh" ? "创建任务前请先移除附件；附件仍保留在输入框中。" : "Remove attachments before creating a Task. They remain in the composer.");
@@ -536,22 +608,23 @@ export function StudioView({
     }
   }
 
-  function useDocumentInConversation(artifact: ArtifactResource) {
+  function useDocumentInConversation(artifact: ArtifactResource, instruction?: string, selection?: ArtifactSelection) {
     if (!agent || composerBlocked || activeTask || composerMode !== "chat" || artifact.workspace_id !== workspace.id || artifact.thread_id !== activeThreadId || state.thread?.id !== activeThreadId) return;
     const sourceStatus = state.turns.find((turn) => turn.runId === artifact.source_run_id)?.status;
-    setDocumentReference({ workspaceId: workspace.id, threadId: artifact.thread_id, agentId: agent.id, part: {
-      type: "artifact_reference", artifact_id: artifact.id, version: artifact.version,
-      title: artifact.title, content_type: artifact.content_type, content: artifact.content,
-      source_run_id: artifact.source_run_id, sha256: "",
-      ...(sourceStatus && sourceStatus !== "submitting" ? { source_run_status: sourceStatus } : {}),
-    } });
+    composerDrafts.setDocument(draftKey, {
+      ...draftDocumentReference(artifact, sourceStatus === "submitting" ? undefined : sourceStatus),
+      ...(selection ? { selection } : {}),
+    });
     setDocumentReferenceError(null);
-    setMobileSurface("conversation");
-    requestAnimationFrame(() => promptRef.current?.focus());
+    flushSync(() => {
+      if (instruction) setPrompt(text => selection && text.trim() ? text : appendComposerInstruction(text, instruction));
+      setMobileSurface("conversation");
+    });
+    promptRef.current?.focus();
   }
 
   async function confirmPlan() {
-    if (hasCitations || draft.passagePointer || !proposal.draft || confirmationRef.current || activeTask || blocked || taskSession.busy) return;
+    if (recovering || hasCitations || draft.passagePointer || !proposal.draft || confirmationRef.current || activeTask || blocked || taskSession.busy) return;
     const viewScope = viewScopeRef.current;
     confirmationRef.current = true;
     setConfirmingPlan(true);
@@ -695,7 +768,7 @@ export function StudioView({
             event.preventDefault();
             origin.goBack();
           }}>
-          <ConversationTimeline originRun={origin.targetRun}
+          <ConversationTimeline onOpenDocument={openRewriteDocument} onRewriteApplied={refreshCanvas} originRun={origin.targetRun}
             turns={state.stop?.pending ? state.turns.map((turn) => turn.runId === state.stop?.runId ? { ...turn, status: "cancel_requested" as const } : turn) : state.turns}
             workspaceName={workspace.name}
             threadTitle={activeThreadTitle ?? state.thread?.title ?? t("New thread")}
@@ -777,7 +850,12 @@ export function StudioView({
                 promptRef.current?.focus();
               }} />}
             {draft.memoryOnly && (draft.passagePointer || hasCitations || prompt) && <p className="composer-inline-notice" role="status">{locale === "zh" ? "草稿仅保留在当前页面，刷新后可能丢失。" : "Your draft is kept on this page only and may be lost on reload."}</p>}
-            {selectedReference && <ComposerArtifactReference reference={selectedReference} disabled={composerBlocked} onRemove={() => { setDocumentReference(null); setDocumentReferenceError(null); }} />}
+            {recovering && draft.rewriteSource && <div className="artifact-reference-actions">
+              {recovery.issue?.changed && <button type="button" className="button secondary" onClick={() => openRewriteDocument(draft.rewriteSource!.artifact_id)}>{locale === "zh" ? "打开原文" : "Open document"}</button>}
+              {recovery.issue && !recovery.issue.changed && <button type="button" className="button secondary" onClick={recovery.retry}>{locale === "zh" ? "重试" : "Retry"}</button>}
+              <button type="button" className="button secondary" onClick={() => { composerDrafts.setDocument(draftKey, null); promptRef.current?.focus(); }}>{locale === "zh" ? "移除待恢复的来源" : "Remove unresolved sources"}</button>
+            </div>}
+            {selectedReference && <ComposerArtifactReference reference={selectedReference} disabled={composerBlocked} onRemove={() => { composerDrafts.setDocument(draftKey, null); setDocumentReferenceError(null); }} />}
             {selectedReference && documentReferenceError && <p className="composer-inline-notice" role="alert">{referenceCopy(documentReferenceError)}</p>}
             {pendingQuestion && <div className="question-entry">
               <MessageCircleQuestion size={15} aria-hidden="true"/>
@@ -790,7 +868,7 @@ export function StudioView({
               <div className="composer-tools">
                 <button className="composer-tool" aria-label={activeTask ? taskAttachmentMessage : t("Attach files")} disabled={composerBlocked || Boolean(activeTask)} onClick={() => attachmentInputRef.current?.click()}><Paperclip size={15} /></button>
                 <input ref={attachmentInputRef} className="visually-hidden" type="file" accept={ATTACHMENT_ACCEPT} multiple onChange={(event) => addFiles(event.target.files)} />
-                {!activeTask && <div className="composer-mode-switch" role="group" aria-label={locale === "zh" ? "工作模式" : "Work mode"}><button type="button" className={clsx(composerMode === "chat" && "active")} aria-pressed={composerMode === "chat"} disabled={composerBlocked} onClick={() => setComposerMode("chat")}><MessageSquare size={12} />{locale === "zh" ? "对话" : "Chat"}</button><button type="button" className={clsx(composerMode === "plan" && "active")} aria-pressed={composerMode === "plan"} disabled={composerBlocked || attachmentController.items.length > 0 || Boolean(selectedReference) || Boolean(draft.passagePointer) || hasCitations} onClick={() => setComposerMode("plan")}><ListChecks size={12} />{locale === "zh" ? "计划" : "Plan"}</button></div>}
+                {!activeTask && <div className="composer-mode-switch" role="group" aria-label={locale === "zh" ? "工作模式" : "Work mode"}><button type="button" className={clsx(composerMode === "chat" && "active")} aria-pressed={composerMode === "chat"} disabled={composerBlocked} onClick={() => setComposerMode("chat")}><MessageSquare size={12} />{locale === "zh" ? "对话" : "Chat"}</button><button type="button" className={clsx(composerMode === "plan" && "active")} aria-pressed={composerMode === "plan"} disabled={composerBlocked || attachmentController.items.length > 0 || Boolean(selectedReference) || recovering || Boolean(draft.passagePointer) || hasCitations} onClick={() => setComposerMode("plan")}><ListChecks size={12} />{locale === "zh" ? "计划" : "Plan"}</button></div>}
                 <button className={clsx("context-chip", running && "live")} aria-label={running ? t("Agent is working") : t("Context · {skills} skills · {rules} rules", { skills: contextSkillCount, rules: contextRuleCount })} onClick={openContextLedger}><span className="context-dot" /><span className="context-chip-label">{running ? t("Agent is working") : t("Context · {skills} skills · {rules} rules", { skills: contextSkillCount, rules: contextRuleCount })}</span><ChevronDown size={11} /></button>
                 <span className="composer-control-divider" aria-hidden="true" />
                 <MobileComposerSettings
@@ -833,8 +911,8 @@ export function StudioView({
           <div className="canvas-actions"><button className="icon-button quiet canvas-close" title={t("Close canvas")} aria-label={t("Close canvas")} onClick={closeCanvas}><PanelRightClose size={14} /></button></div>
         </header>
         <div className="canvas-content">
-          <div id="canvas-panel-artifact" role="tabpanel" aria-labelledby="canvas-tab-artifact" aria-hidden={canvasTab !== "artifact"} className={clsx("canvas-panel", canvasTab === "artifact" && "active")}>
-            <ArtifactCanvas key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
+          <div ref={artifactPanelRef} tabIndex={-1} id="canvas-panel-artifact" role="tabpanel" aria-labelledby="canvas-tab-artifact" aria-hidden={canvasTab !== "artifact"} className={clsx("canvas-panel", canvasTab === "artifact" && "active")}>
+            <ArtifactCanvas workspaceId={workspace.id} citationReturnRef={citationReturnRef} onRewriteLookup={setLocatingRewrite} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
             {hasProposal ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
@@ -858,7 +936,14 @@ export function StudioView({
             <ContextLedger agent={agent} threadId={state.thread?.id ?? null} skills={skills} rules={rules} catalogError={customizationError} assembly={session.contextAssembly} />
           </div>
         </div>
-        <footer className="canvas-footer"><span><Clock3 size={12} />{t("Updated just now")}</span><span>{canvasTab === "extensions" ? t("Declarative UI · {count} blocks", { count: extensionBlocks.length }) : canvasTab === "task" ? (locale === "zh" ? "可恢复任务" : "Durable Task") : t(canvasTab === "artifact" ? "Artifact" : canvasTab === "trace" ? "Trace" : "Context")}</span></footer>
+        <footer className="canvas-footer" data-review-return={canReturnToComparison || undefined}>
+          {canReturnToComparison
+            ? <button type="button" className="canvas-return-comparison" onClick={returnToComparison}><Undo2 size={15} aria-hidden />{locale === "zh" ? "返回修改对照" : "Back to comparison"}</button>
+            : <span><Clock3 size={12} />{t("Updated just now")}</span>}
+          {canReturnToComparison && locatingRewrite
+            ? <span role="status" className="canvas-locating-passage">{locale === "zh" ? "正在定位改写处…" : "Finding the passage…"}</span>
+            : <span>{canvasTab === "extensions" ? t("Declarative UI · {count} blocks", { count: extensionBlocks.length }) : canvasTab === "task" ? (locale === "zh" ? "可恢复任务" : "Durable Task") : t(canvasTab === "artifact" ? "Artifact" : canvasTab === "trace" ? "Trace" : "Context")}</span>}
+        </footer>
       </aside>
       {toast && <Toast message={toast} />}
     </div>

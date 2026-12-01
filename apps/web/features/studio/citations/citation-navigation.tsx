@@ -2,6 +2,7 @@
 
 import type { CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { captureCanvasPosition, type CanvasCitationPosition } from "./canvas-citation-position";
 import { CitationOriginButton } from "./citation-origin";
 
 type Surface = "conversation" | "canvas";
@@ -9,15 +10,16 @@ type Position = {
   scope: string;
   targetRun: string;
   anchor: HTMLElement;
-  surface: Surface;
   offset: number | null;
   top: number;
+  canvas: CanvasCitationPosition | null;
 };
 type Navigation = {
   threadId: string;
   canTravel(reference: CitationReferenceMessagePart): boolean;
   travel(reference: CitationReferenceMessagePart, anchor: HTMLElement): void;
 };
+export const CanvasCitationReturnContext = createContext<{ eventId: string; entry: "inline" | "list"; settled(): void } | null>(null);
 export const CitationNavigationContext = createContext<Navigation | null>(null);
 
 export function OriginalRetrieval({ pointer, anchor, onLeave, direct }: {
@@ -40,7 +42,8 @@ function findTurn(container: HTMLElement | null, runId: string) {
 }
 
 export function useCitationNavigation(scope: string, threadId: string | null,
-  scroll: RefObject<HTMLDivElement | null>, readingOriginRef: RefObject<boolean>, setSurface: (surface: Surface) => void) {
+  scroll: RefObject<HTMLDivElement | null>, readingOriginRef: RefObject<boolean>, setSurface: (surface: Surface) => void,
+  returnToCanvas: (position: CanvasCitationPosition, anchor: HTMLElement) => boolean) {
   const [position, setPosition] = useState<Position | null>(null);
   const frame = useRef<number>(0);
   const current = position?.scope === scope ? position : null;
@@ -53,8 +56,7 @@ export function useCitationNavigation(scope: string, threadId: string | null,
       readingOriginRef.current = true;
       // Preserve where the reader started even if they follow a second source before going back.
       const departure = {
-        scope, anchor, top: container.scrollTop,
-        surface: anchor.closest("#studio-canvas-panel") ? "canvas" as const : "conversation" as const,
+        scope, anchor, canvas: captureCanvasPosition(anchor), top: container.scrollTop,
         offset: container.contains(anchor) ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top : null,
       };
       setPosition(previous => ({
@@ -85,7 +87,14 @@ export function useCitationNavigation(scope: string, threadId: string | null,
 
   function goBack() {
     if (!current) return;
-    setSurface(current.anchor.isConnected ? current.surface : "conversation");
+    if (current.canvas) {
+      if (!returnToCanvas(current.canvas, current.anchor)) return;
+      scroll.current?.scrollTo({ top: current.top, behavior: "instant" });
+      readingOriginRef.current = false;
+      setPosition(null);
+      return;
+    }
+    setSurface("conversation");
     setPosition(null);
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {

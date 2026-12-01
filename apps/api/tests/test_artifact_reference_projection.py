@@ -23,14 +23,14 @@ def artifact(**changes):
             "source_run_id": "run_source", **changes}
 
 
-def snapshot(document=None, **options):
+def snapshot(document=None, selection=None, **options):
     document = artifact() if document is None else document
     repository = SimpleNamespace(
         get_artifact=lambda *_: document,
         get_run=lambda *_: {"status": "cancelled", "credentials": "must-not-escape"},
     )
     return resolve_artifact_references(repository, "ws_1", "thread_1",
-        [ArtifactReferenceInput(artifact_id="art_1", expected_version=2)], **options)[0]
+        [ArtifactReferenceInput(artifact_id="art_1", expected_version=2, selection=selection)], **options)[0]
 
 
 @pytest.mark.parametrize("changes,status,code", [
@@ -133,3 +133,34 @@ async def test_context_and_compaction_retain_snapshot_provenance(monkeypatch, co
         trace = next(item for item in result.assembly.trace if item.id == "user1")
         assert trace.estimated_tokens == composer.estimator.estimate_text(message.content) + 4
         assert trace.digest == hashlib.sha256(json.dumps(message.content, ensure_ascii=False).encode()).hexdigest()
+
+
+def test_selection_projects_exact_saved_markdown_and_utf16_offsets():
+    document = artifact(content="A🐈选中<img> B")
+    selection = {"start": 1, "end": 10}
+    part = snapshot(document, selection=selection)
+    document["content"] = "Changed later"
+    instruction, encoded = composition.message_content({"parts": [part]}).split("JSON:\n", 1)
+    data = json.loads(encoded)
+    assert "Return only the replacement Markdown" in instruction
+    assert part["selection"] == data["selection"] == selection
+    assert data["selected_text"] == "🐈选中<img>"
+
+
+@pytest.mark.parametrize("content_type,start,end", [
+    ("text/plain", 0, 1), ("text/markdown", 1, 2), ("text/markdown", 2, 3),
+    ("text/markdown", 3, 4), ("text/markdown", 0, 5),
+])
+def test_invalid_selection_rejected_at_admission(content_type, start, end):
+    with pytest.raises(HTTPException) as error:
+        snapshot(artifact(content="A🐈 ", content_type=content_type), selection={"start": start, "end": end})
+    assert error.value.detail["code"] == "artifact_selection_invalid"
+
+
+@pytest.mark.parametrize("selection", [
+    {"start": True, "end": 2}, {"start": 2, "end": 2}, {"start": 2, "end": 1},
+    {"start": 0, "end": 16_385}, {"start": 0, "end": 1, "text": "forged"},
+])
+def test_selection_input_contract(selection):
+    with pytest.raises(ValidationError):
+        snapshot(selection=selection)

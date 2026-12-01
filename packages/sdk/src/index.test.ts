@@ -26,6 +26,42 @@ test("listRuns reads workspace records and forwards cancellation", async () => {
   assert.equal(calls[1].init?.signal, undefined);
 });
 
+test("rewrite preview and receipt read fresh run-scoped data; apply sends an empty POST", async () => {
+  const preview = { artifact_id: "art_1", source_version: 2, replacement: "  **新段**  " };
+  const receipt = { artifact_id: "art_1", applied_version: 3 };
+  const responses = [preview, null, receipt, receipt];
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_edit",
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init });
+      return Response.json(responses[calls.length - 1]);
+    },
+  });
+  const runId = "run/1?#";
+  const { signal } = new AbortController();
+  assert.deepEqual(await client.rewritePreview(runId, signal), preview);
+  assert.equal(await client.rewriteReceipt(runId, signal), null);
+  assert.deepEqual(await client.applyRewrite(runId, signal), receipt);
+  assert.deepEqual(await client.rewriteReceipt(runId, signal), receipt);
+
+  const prefix = "https://agents.example.test/v1/runs/run%2F1%3F%23/";
+  assert.deepEqual(calls.map(({ url }) => url), [
+    prefix + "rewrite-preview", prefix + "rewrite-receipt", prefix + "apply-rewrite", prefix + "rewrite-receipt",
+  ]);
+  for (const { init } of calls) {
+    assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_edit");
+    assert.equal(init?.body, undefined);
+  }
+  for (const call of [calls[0], calls[1], calls[3]]) {
+    assert.equal(call.init?.method ?? "GET", "GET");
+    assert.equal(call.init?.cache, "no-store");
+    assert.equal(call.init?.signal, signal);
+  }
+  assert.equal(calls[2].init?.method, "POST");
+  assert.equal(calls[2].init?.signal, signal);
+});
+
 test("cancelRun requests server cancellation with workspace scope and returns the actual status", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const snapshot = { id: "run/1", status: "completed", events: [] };
@@ -383,9 +419,12 @@ test("createRun sends only saved artifact identity and expected version", async 
   });
   const reference = { artifact_id: "art_1", expected_version: 3, content: "must not be submitted", sha256: "client-supplied" };
   await client.createRun("thr_test", "Revise the saved draft", [], { artifactReferences: [reference] });
+  const passage = { ...reference, selection: { start: 1, end: 4, text: "forged" } };
+  await client.createRun("thr_test", "Rewrite", [], { artifactReferences: [passage] });
   await client.createRun("thr_test", "No reference", [], { artifactReferences: [] });
   assert.deepEqual(bodies, [
     { input: "Revise the saved draft", attachment_ids: [], artifact_references: [{ artifact_id: "art_1", expected_version: 3 }] },
+    { input: "Rewrite", attachment_ids: [], artifact_references: [{ artifact_id: "art_1", expected_version: 3, selection: { start: 1, end: 4 } }] },
     { input: "No reference", attachment_ids: [], artifact_references: [] },
   ]);
 });

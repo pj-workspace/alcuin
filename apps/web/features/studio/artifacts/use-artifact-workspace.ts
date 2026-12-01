@@ -171,7 +171,13 @@ export function useArtifactWorkspace({
     }
   }, [state]);
 
+  const receiveVerifiedArtifact = useCallback((resource: ArtifactResource) => {
+    dispatch({ type: "resource.received", resource });
+    dispatch({ type: "resource.selected", id: resource.id });
+  }, []);
+
   return {
+    receiveVerifiedArtifact,
     state,
     refreshError,
     displayedArtifact,

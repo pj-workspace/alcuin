@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from threading import Event
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from alcuin_api.config import Settings
@@ -42,7 +43,8 @@ def prepare(client):
     return thread, document
 
 
-def test_provider_sees_accepted_saved_snapshot_even_if_canvas_changes_before_execution(monkeypatch):
+@pytest.mark.parametrize("selection", [None, {"start": 7, "end": 12}])
+def test_provider_sees_accepted_saved_snapshot_even_if_canvas_changes_before_execution(monkeypatch, selection):
     with reference_client() as (client, store, app, requests):
         thread, document = prepare(client)
         edited = client.patch(f"/v1/artifacts/{document['id']}", headers=HEADERS, json={"expected_version": document["version"], "content": "Unique saved revision B"})
@@ -57,7 +59,10 @@ def test_provider_sees_accepted_saved_snapshot_even_if_canvas_changes_before_exe
 
         monkeypatch.setattr(app.state.runtime, "execute", deferred)
         try:
-            accepted = client.post(f"/v1/threads/{thread['id']}/runs", headers=HEADERS, json={"input": "Revise this document", "artifact_references": [{"artifact_id": document["id"], "expected_version": document["version"]}]})
+            pointer = {"artifact_id": document["id"], "expected_version": document["version"]}
+            if selection:
+                pointer["selection"] = selection
+            accepted = client.post(f"/v1/threads/{thread['id']}/runs", headers=HEADERS, json={"input": "Revise this document", "artifact_references": [pointer]})
             assert accepted.status_code == 202, accepted.text
             run_id = accepted.json()["id"]
             changed = client.patch(f"/v1/artifacts/{document['id']}", headers=HEADERS, json={"expected_version": document["version"], "content": "Unique saved revision C"})
@@ -71,6 +76,10 @@ def test_provider_sees_accepted_saved_snapshot_even_if_canvas_changes_before_exe
         assert reference["content"] == "Unique saved revision B"
         relevant = [body for body in requests if "Unique saved revision B" in json.dumps(body)]
         assert relevant, requests
+        assert reference.get("selection") == selection
+        if selection:
+            messages = [m["content"] for body in relevant for m in body["messages"] if m["role"] == "user"]
+            assert any('"selected_text": "saved"' in message and "only the replacement Markdown" in message for message in messages)
         assert all("Unique saved revision C" not in json.dumps(body) for body in relevant)
         assert all("reference-provider-secret" not in json.dumps(body) for body in requests)
         assert store.get_artifact("ws_demo", document["id"])["content"] == "Unique saved revision C"

@@ -16,6 +16,25 @@ import { ARTIFACT_SANDBOX, artifactDownloadName, artifactPreviewPolicy } from ".
 import { citationsForArtifact } from "./artifact-citation-model.ts";
 import { artifactDocumentBody } from "./artifact-document-model.ts";
 
+import { appendComposerInstruction } from "../composer-instruction.ts";
+import { artifactReferenceCopy, documentActions } from "./artifact-reference-copy.ts";
+
+test("document actions prepare editable instructions in either locale and preserve the existing draft", () => {
+  for (const action of documentActions) {
+    const english = artifactReferenceCopy("en")(action.prompt);
+    const chinese = artifactReferenceCopy("zh")(action.prompt);
+    assert.notEqual(english, chinese);
+    assert.notEqual(artifactReferenceCopy("zh")(action.label), action.label);
+    for (const instruction of [english, chinese]) {
+      assert.equal(appendComposerInstruction("", instruction), instruction);
+      const draft = "My question  ";
+      const combined = appendComposerInstruction(draft, instruction);
+      assert.equal(combined, `${draft}\n\n${instruction}`);
+      assert.equal(appendComposerInstruction(combined, instruction), combined);
+    }
+  }
+});
+
 function resource(version: number, content = `Saved ${version}`, id = "art_1"): ArtifactResource {
   return {
     id,

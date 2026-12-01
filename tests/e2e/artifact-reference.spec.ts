@@ -23,7 +23,7 @@ test("canvas draft survives closing and reload, reviews conflicts without losing
   await expect(banner).toHaveCSS("animation-name", "artifact-draft-arrive");
   page.on("dialog", (dialog) => dialog.accept());
   await page.reload();
-  await expect(page.getByRole("tab", { name: `${artifact.title} •`, exact: true, includeHidden: true })).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: artifact.title, exact: true, includeHidden: true })).toHaveAccessibleDescription("Unsaved draft");
   if (await page.evaluate(() => matchMedia("(max-width: 820px)").matches)) await page.locator("#mobile-canvas-tab").click();
   else await expect(async () => {
     if (await page.locator("#studio-canvas-panel").getAttribute("aria-hidden") !== "false") {
@@ -183,6 +183,62 @@ async function patchDocument(request: APIRequestContext, artifact: ArtifactResou
 }
 
 for (const locale of ["en", "zh"] as const) {
+  test(`document quick actions prepare an editable message before sending (${locale})`, async ({ page, request }) => {
+    test.setTimeout(60_000);
+    const { thread, artifact } = await createDocument(request);
+    await setup(page, thread, locale);
+    const zh = locale === "zh";
+    const composer = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true });
+    const initialDraft = `Focus on the findings ${randomUUID()}`;
+    await composer.fill(initialDraft);
+    const group = page.getByRole("group", { name: zh ? "文档操作" : "Document actions", exact: true });
+    await openDocument(page, artifact, locale);
+    const more = group.getByRole("button", { name: zh ? "更多文档操作" : "More document actions", exact: true });
+    const summary = group.getByRole("button", { name: zh ? "提炼摘要" : "Summarize", exact: true });
+    await more.focus();
+    await more.press("Enter");
+    await expect(summary).toBeFocused();
+    await summary.press("Escape");
+    await expect(more).toBeFocused();
+    await expect(summary).toHaveCount(0);
+    await more.click();
+    await summary.click();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue(zh ? /主旨/ : /Summarize the referenced document/);
+    const summaryDraft = await composer.inputValue();
+    expect(summaryDraft.startsWith(initialDraft + "\n\n")).toBe(true);
+
+    await openDocument(page, artifact, locale);
+    await more.click();
+    await group.getByRole("button", { name: zh ? "检查论据" : "Check evidence", exact: true }).click();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue(zh ? /证据缺口/ : /Review the evidence/);
+    const combined = await composer.inputValue();
+    expect(combined.startsWith(summaryDraft + "\n\n")).toBe(true);
+    await expect(page.getByTestId("composer-artifact-reference")).toContainText(artifact.title);
+    expect((await readThread(request, thread.id)).runs).toHaveLength(1);
+
+    const instruction = combined + (zh ? "\n限三条。" : "\nUse three bullets.");
+    await composer.fill(instruction);
+    const sent = page.waitForResponse((response) => response.url().endsWith(`/v1/threads/${thread.id}/runs`) && response.request().method() === "POST");
+    await composer.press("Enter");
+    const response = await sent;
+    expect(response.status()).toBe(202);
+    expect(response.request().postDataJSON()).toMatchObject({
+      input: instruction,
+      artifact_references: [{ artifact_id: artifact.id, expected_version: artifact.version }],
+    });
+    const detail = await readThread(request, thread.id);
+    const parts = detail.messages.filter((message) => message.role === "user").at(-1)?.parts;
+    expect(parts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "text", text: instruction }),
+      expect.objectContaining({
+        type: "artifact_reference", artifact_id: artifact.id, version: artifact.version,
+        content: artifact.content, sha256: createHash("sha256").update(artifact.content).digest("hex"),
+      }),
+    ]));
+  });
+
   test(`saved document reference sends its version and preserves the submitted snapshot (${locale})`, async ({ page, request }, testInfo) => {
     test.setTimeout(60_000);
     const { thread, artifact } = await createDocument(request);
@@ -478,6 +534,72 @@ test("reference preview animates, traps keyboard focus and restores focus after 
     const { opacity, visibility, transform } = (element as HTMLElement).style;
     return { opacity, visibility, transform };
   })).toEqual({ opacity: "", visibility: "", transform: "" });
+});
+
+test("answer quotes locate only unique text in the sent document snapshot", async ({ page, request }, testInfo) => {
+  test.setTimeout(60_000);
+  const locale = testInfo.project.name === "mobile" ? "zh" : "en";
+  const unique = "The archive opens on Friday.";
+  const repeated = "A second copy is available.";
+  const lines = Array.from({ length: 100 }, (_, index) => `Archive record ${index + 1}.`);
+  const content = [repeated, ...lines, unique, repeated].join("\n");
+  const { thread, artifact } = await createDocument(request);
+  const source = await patchDocument(request, artifact, content);
+  await setup(page, thread, locale);
+  await attachDocument(page, source, locale);
+  const composer = page.getByRole("textbox", { name: locale === "zh" ? "消息输入" : "Message input", exact: true });
+  const prompt = "Quote the archive details [quote-location-fixture]";
+  await composer.fill(prompt);
+  await composer.press("Enter");
+
+  const turn = page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(prompt, { exact: true }) });
+  await expect(turn.getByTestId("message-artifact-reference")).toHaveCount(1);
+  const answer = turn.locator(".agent-turn");
+  await expect(answer.locator("blockquote")).toHaveCount(3);
+  const action = { name: locale === "zh" ? "查看引文原文" : "Show in document", exact: true };
+  const trigger = answer.getByRole("button", action);
+  await expect(trigger).toHaveCount(1);
+
+  async function inspectSnapshot(closeWithEscape: boolean) {
+    await trigger.scrollIntoViewIfNeeded();
+    const history = page.locator(".conversation-scroll");
+    const scrollPosition = await history.evaluate((element) => element.scrollTop);
+    await trigger.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((element) => element.matches("dialog:modal"))).toBe(true);
+    const quote = dialog.locator("mark");
+    await expect(quote).toHaveText(unique);
+    await expect(quote).toBeFocused();
+    const body = dialog.locator("pre");
+    expect(await body.textContent()).toBe(content);
+    await expect.poll(() => quote.evaluate((mark) => {
+      const body = mark.closest("pre")!;
+      const viewport = body.getBoundingClientRect();
+      const highlight = mark.getBoundingClientRect();
+      return body.scrollTop > 0 && highlight.top >= viewport.top && highlight.bottom <= viewport.bottom + 1;
+    })).toBe(true);
+    if (!closeWithEscape) await dialog.screenshot({ path: testInfo.outputPath("matched-passage.png"), animations: "disabled" });
+    if (closeWithEscape) await page.keyboard.press("Escape");
+    else await dialog.getByRole("button", { name: locale === "zh" ? "关闭文档引用" : "Close document reference", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect.poll(() => history.evaluate((element) => element.scrollTop)).toBeCloseTo(scrollPosition, 0);
+  }
+
+  await inspectSnapshot(true);
+  await patchDocument(request, source, "The archive is now closed.");
+  await page.reload();
+  await inspectSnapshot(false);
+
+  const followup = "Repeat those quotes [quote-location-fixture]";
+  await composer.fill(followup);
+  await composer.press("Enter");
+  const unbound = page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(followup, { exact: true }) });
+  await expect(unbound.locator("blockquote")).toHaveCount(3);
+  await expect(unbound.getByTestId("message-artifact-reference")).toHaveCount(0);
+  await expect(unbound.getByRole("button", action)).toHaveCount(0);
+  await expect(trigger).toHaveCount(1);
 });
 
 test("answer quotes search only the selected attachment from the originating turn", async ({ page, request }, info) => {

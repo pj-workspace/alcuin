@@ -11,11 +11,19 @@ function artifact(id: string, title: string, contentType: ArtifactResource["cont
 
 type StreamWindow = Window & { __artifactEmit?: (events: ExecutionEvent[], done: boolean) => void; __artifactClipboard?: string };
 
-async function mockArtifactStudio(page: Page, initialComplete = false, includeHistoricalArtifact = false, hydrationGate?: Promise<void>) {
+async function mockArtifactStudio(page: Page, initialComplete = false, includeHistoricalArtifact: boolean | "retrieval" = false, hydrationGate?: Promise<void>) {
   const dashboard = artifact("art_dashboard", "Capacity dashboard", "text/html", html);
   const brief = artifact("art_brief", "Capacity brief", "text/markdown", "# Capacity brief\n\n## Capacity findings\n\n- The current capacity is sufficient. [[cite:W1]]\n- Keep one unit available.");
   const resources = new Map<string, ArtifactResource>(initialComplete ? [[dashboard.id, dashboard], [brief.id, brief]] : []);
-  if (includeHistoricalArtifact) resources.set("art_archived", { ...artifact("art_archived", "Archived capacity brief", "text/markdown", "## Earlier finding\n\nReserve capacity was limited. [[cite:W1]]"), source_run_id: "run_archived" });
+  const retrievalJourney = includeHistoricalArtifact === "retrieval";
+  const archivedAt = "2026-09-07T12:00:00Z";
+  const archivedQuestion = "How much reserve capacity was available in the earlier report?";
+  const archivedSource = { id: "evt_archived_source", run_id: "run_archived", sequence: 2, type: "citation.created" as const, timestamp: archivedAt, payload: { citation_id: "W1", label: "Archived capacity reference", source: "Archived documentation", locator: "https://example.com/capacity-archive", snippet: "The earlier record had no reserve units.", metadata: { kind: "web" } } };
+  const paragraphs = Array.from({ length: 40 }, (_, i) => `Capacity observation ${i + 1}. The report records reserve units separately from installed capacity.`);
+  const archived = { ...artifact("art_archived", "Archived capacity brief", "text/markdown", retrievalJourney
+    ? ["Earlier finding. [[cite:W1]]", ...paragraphs.slice(0, 28), "Reserve capacity was limited. [[cite:W1]]", ...paragraphs.slice(28)].join("\n\n")
+    : "## Earlier finding\n\nReserve capacity was limited. [[cite:W1]]"), source_run_id: "run_archived", created_at: archivedAt, updated_at: archivedAt };
+  if (includeHistoricalArtifact) resources.set(archived.id, archived);
   const downloads: string[] = [];
   const citationRequests: string[] = [];
   const edits: unknown[] = [];
@@ -30,6 +38,8 @@ async function mockArtifactStudio(page: Page, initialComplete = false, includeHi
   const events: ExecutionEvent[] = [];
   const event = (type: ExecutionEvent["type"], payload: Record<string, unknown>): ExecutionEvent => ({ id: `evt_artifact_${++sequence}`, run_id: "run_artifact_e2e", sequence, type, payload, timestamp });
   const run = (): Run => ({ id: "run_artifact_e2e", workspace_id: "ws_demo", thread_id: thread.id, agent_version_id: thread.agent_version_id, status: completed ? "completed" : "running", input: "Create a dashboard and a brief", created_at: timestamp, completed_at: completed ? timestamp : null });
+  const archivedRun: Run = { ...run(), id: archivedSource.run_id, input: archivedQuestion, status: "completed", created_at: archivedAt, completed_at: archivedAt };
+  const threadRuns = () => created ? (retrievalJourney ? [archivedRun, run()] : [run()]) : [];
   const source = () => event("citation.created", { citation_id: "W1", label: "Capacity reference", source: "Example documentation", locator: "https://example.com/capacity", snippet: "Capacity includes one reserve unit.", metadata: { kind: "web" } });
   if (initialComplete) events.push(event("run.started", {}), source(), event("message.delta", { delta: reply }), event("artifact.updated", { artifact: dashboard, streaming: false }), event("artifact.updated", { artifact: brief, streaming: false }), event("run.completed", {}));
 
@@ -57,16 +67,22 @@ async function mockArtifactStudio(page: Page, initialComplete = false, includeHi
     const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS" };
     const json = (body: unknown, status = 200) => route.fulfill({ status, headers, json: body });
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    if (path === "/v1/bootstrap") return json({ workspace: { id: "ws_demo", name: "Alcuin", created_at: timestamp }, agents: [agent], extensions: [], tools: [], knowledge_sources: [], threads: created ? [thread] : [], runs: created ? [run()] : [] });
+    if (path === "/v1/bootstrap") return json({ workspace: { id: "ws_demo", name: "Alcuin", created_at: timestamp }, agents: [agent], extensions: [], tools: [], knowledge_sources: [], threads: created ? [thread] : [], runs: threadRuns() });
     if (["/v1/skills", "/v1/rules", "/v1/providers", "/v1/tasks"].includes(path)) return json([]);
     if (path === "/v1/threads" && request.method() === "POST") { created = true; return json(thread); }
-    if (path === `/v1/threads/${thread.id}`) { await hydrationGate; return json({ thread, messages: [], runs: created ? [run()] : [] }); }
+    if (path === `/v1/threads/${thread.id}`) { await hydrationGate; return json({ thread, messages: [], runs: threadRuns() }); }
     if (path.endsWith("/configuration")) return json({ thread_id: thread.id, workspace_id: "ws_demo", agent_version_id: thread.agent_version_id, revision: 1, active_skill_version_ids: [], manual_rule_version_ids: [], created_at: timestamp, updated_at: timestamp });
     if (path === `/v1/threads/${thread.id}/runs` && request.method() === "POST") return json(run());
     if (path === "/v1/runs/run_artifact_e2e") return json({ ...run(), events });
+    if (retrievalJourney && path === "/v1/runs/run_archived") return json({ ...archivedRun, events: [archivedSource] });
+    if (retrievalJourney && path === `/v1/threads/${thread.id}/citation-origin`) {
+      const pointer = request.postDataJSON();
+      if (pointer.run_id !== archivedRun.id || pointer.event_id !== archivedSource.id) return json({ detail: "Unknown retrieval" }, 422);
+      return json({ question: archivedQuestion, hops: 0, reference: { type: "citation_reference", ...pointer, ...archivedSource.payload, retrieved_at: archivedAt } });
+    }
     if (path === "/v1/runs/run_archived/citations") {
       citationRequests.push(path);
-      return json([{ id: "evt_archived_source", run_id: "run_archived", sequence: 2, type: "citation.created", timestamp, payload: { citation_id: "W1", label: "Archived capacity reference", source: "Archived documentation", locator: "https://example.com/capacity-archive", snippet: "The earlier record had no reserve units.", metadata: { kind: "web" } } }]);
+      return json([archivedSource]);
     }
     if (path === "/v1/runs/run_artifact_e2e/citations") { citationRequests.push(path); return json(events.filter((event) => event.type === "citation.created")); }
     if (path.endsWith("/context")) return json({ detail: "Context trace unavailable in the isolated fixture" }, 404);
@@ -96,7 +112,7 @@ async function mockArtifactStudio(page: Page, initialComplete = false, includeHi
     if (done) completed = true;
     await page.evaluate(({ items, done }) => (window as StreamWindow).__artifactEmit!(items, done), { items, done });
   };
-  return { dashboard, brief, downloads, citationRequests, edits, event, source, emit };
+  return { archived, archivedQuestion, archivedSource, dashboard, brief, downloads, citationRequests, edits, event, source, emit };
 }
 
 test("Studio streams two independent artifacts, keeps its reply separate, and supports edits and downloads", async ({ page }, testInfo) => {
@@ -311,4 +327,114 @@ test("late thread hydration preserves the mobile Canvas selection", async ({ pag
   await expect(page.getByRole("tab", { name: "Capacity brief", exact: true })).toBeVisible();
   await expect(canvas).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".conversation-pane")).toBeHidden();
+});
+
+test("returns from a first retrieval to the same citation occurrence in a historical canvas", async ({ page }, info) => {
+  const mobile = info.project.name === "mobile";
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), mobile ? "zh" : "en");
+  const { archived, archivedQuestion, archivedSource, brief } = await mockArtifactStudio(page, true, "retrieval");
+  await page.goto("/studio?thread=thr_artifact_e2e");
+
+  const canvas = page.locator("#studio-canvas-panel");
+  const mobileCanvas = page.locator("#mobile-canvas-tab");
+  const mobileConversation = page.locator("#mobile-conversation-tab");
+  if (mobile) await mobileCanvas.click();
+  const documentTab = canvas.getByRole("tab", { name: archived.title, exact: true });
+  await documentTab.click();
+
+  const document = canvas.locator(".artifact-document");
+  const load = document.locator(".citation-history").getByRole("button", { name: mobile ? "查看引用来源" : "View cited sources", exact: true });
+  const list = document.locator(".citation-sources-toggle[aria-expanded]");
+  await expect(load.or(list)).toBeVisible();
+  if (await load.isVisible()) await load.click();
+  if (await list.getAttribute("aria-expanded") === "false") await list.click();
+  await document.locator(".citation-source-row").click();
+  const launchName = mobile ? "查看检索记录" : "View retrieval record";
+  const origin = page.getByRole("dialog", { name: mobile ? "检索记录" : "Retrieval record", exact: true });
+  const travel = origin.getByRole("button", { name: mobile ? "在对话中查看" : "Show in conversation", exact: true });
+  const listLaunch = document.getByRole("button", { name: launchName, exact: true });
+  const editNotice = page.getByRole("status").filter({ hasText: mobile ? "请先保存或保留画布草稿" : "Save or keep your canvas draft" });
+  async function visitOriginalAndReturn(editOtherDocument: boolean) {
+    await travel.click();
+    const originalTurn = page.locator('.conversation-turn[data-source-current="true"]');
+    await expect(originalTurn).toHaveAttribute("data-run-id", archived.source_run_id);
+    await expect(originalTurn.locator(".user-message")).toHaveText(archivedQuestion);
+    await expect(originalTurn).toBeFocused();
+    if (mobile) {
+      await expect(mobileConversation).toHaveAttribute("aria-selected", "true");
+      await mobileCanvas.click();
+    }
+    const other = canvas.getByRole("tab", { name: brief.title, exact: true });
+    await other.click();
+    await expect(other).toHaveAttribute("aria-selected", "true");
+    await expect(document).toContainText("The current capacity is sufficient.");
+    const back = page.getByRole("button", { name: mobile ? "返回刚才的位置" : "Back to previous position", exact: true });
+    if (editOtherDocument) {
+      await canvas.getByRole("button", { name: mobile ? "编辑" : "Edit", exact: true }).click();
+      const editor = canvas.getByRole("textbox", { name: mobile ? "内容" : "Content", exact: true });
+      const addition = "The reserve count has been checked.";
+      const draft = brief.content + "\n\n" + addition;
+      await editor.fill(draft);
+      if (mobile) await mobileConversation.click();
+      await back.click();
+      await expect(editNotice).toBeVisible();
+      await expect(back).toBeVisible();
+      if (mobile) await mobileCanvas.click();
+      await expect(other).toHaveAttribute("aria-selected", "true");
+      await expect(editor).toHaveValue(draft);
+      await canvas.getByRole("button", { name: mobile ? "保存" : "Save", exact: true }).click();
+      await expect(document).toContainText(addition);
+      await canvas.locator("#canvas-tab-trace").click();
+    }
+    if (mobile) await mobileConversation.click();
+    await back.click();
+    if (mobile) await expect(mobileCanvas).toHaveAttribute("aria-selected", "true");
+    await expect(canvas.locator("#canvas-tab-artifact")).toHaveAttribute("aria-selected", "true");
+    await expect(documentTab).toHaveAttribute("aria-selected", "true");
+    await expect(editNotice).toHaveCount(0);
+    await expect.poll(() => documentTab.evaluate(el => {
+      const item = el.getBoundingClientRect();
+      const strip = el.closest('[role="tablist"]')!.getBoundingClientRect();
+      return Math.min(item.right, strip.right) - Math.max(item.left, strip.left) >= Math.min(item.width, strip.width) - 2;
+    })).toBe(true);
+  }
+  await listLaunch.click();
+  await expect(origin).toContainText(archivedQuestion);
+  await expect(origin.locator("blockquote")).toHaveText(archivedSource.payload.snippet);
+  await visitOriginalAndReturn(false);
+  await expect(list).toHaveAttribute("aria-expanded", "true");
+  await expect(document.locator(".citation-source-row")).toHaveAttribute("aria-expanded", "true");
+  await expect(listLaunch).toBeFocused();
+
+  await page.route("**/citation-origin", route => route.fulfill({ status: 422, headers: { "Access-Control-Allow-Origin": "*" }, json: { detail: "Recorded source unavailable" } }), { times: 1 });
+  await listLaunch.click();
+  await expect(origin.getByRole("status")).toContainText(mobile ? /无法查看/ : /unavailable/i);
+  await expect(travel).toHaveCount(0);
+  await expect(origin.locator("blockquote")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(listLaunch).toBeFocused();
+  await list.click();
+
+  const markers = document.locator(".citation-inline");
+  await expect(markers).toHaveCount(2);
+  const second = markers.nth(1);
+  await second.scrollIntoViewIfNeeded();
+  await expect.poll(() => canvas.locator("#canvas-panel-artifact").evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  await expect(markers.first()).not.toBeInViewport();
+  await second.click();
+  const preview = page.getByRole("dialog").filter({ has: page.locator(".citation-excerpt") });
+  await expect(preview).toContainText(archivedSource.payload.snippet);
+  const departureY = await second.evaluate(el => el.getBoundingClientRect().top);
+  const panelScrollTop = await canvas.locator("#canvas-panel-artifact").evaluate(el => el.scrollTop);
+  await preview.getByRole("button", { name: launchName, exact: true }).click();
+  await expect(origin.locator("time")).toHaveAttribute("datetime", archivedSource.timestamp);
+  await expect(origin).toContainText(archivedQuestion);
+  await page.screenshot({ path: info.outputPath("canvas-retrieval-record.png"), fullPage: true, scale: "css" });
+  await visitOriginalAndReturn(true);
+  await expect(second).toBeFocused();
+  await expect(second).toBeInViewport();
+  await expect.poll(() => second.evaluate((el, y) => Math.abs(el.getBoundingClientRect().top - y), departureY)).toBeLessThan(8);
+  await expect.poll(() => canvas.locator(".canvas-content").evaluate(el => el.scrollTop)).toBe(0);
+  await expect.poll(() => canvas.locator("#canvas-panel-artifact").evaluate((el, top) => Math.abs(el.scrollTop - top), panelScrollTop)).toBeLessThan(2);
+  await page.screenshot({ path: info.outputPath("canvas-retrieval-return.png"), fullPage: true, scale: "css" });
 });

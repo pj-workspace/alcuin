@@ -1,0 +1,28 @@
+@property --artifact-rewrite-ink {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 22%;
+}
+
+.artifact-document [data-rewrite-highlight="true"] {
+  --rewrite-edge: color-mix(in srgb, var(--ultramarine) 45%, transparent);
+  --rewrite-wash: color-mix(in srgb, var(--ultramarine-soft) 65%, transparent);
+  box-shadow: -3px 0 var(--rewrite-edge);
+  background-color: var(--rewrite-wash);
+  border-radius: 2px;
+}
+
+.artifact-document [data-rewrite-exact] {
+  --rewrite-wash: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .artifact-document [data-rewrite-highlight="true"] {
+    animation: rewrite-landing 2200ms ease-out both;
+  }
+
+  @keyframes rewrite-landing {
+    0%, 100% { --artifact-rewrite-ink: 0%; background-color: transparent; box-shadow: -3px 0 transparent; }
+    8%, 83% { --artifact-rewrite-ink: 22%; background-color: var(--rewrite-wash); box-shadow: -3px 0 var(--rewrite-edge); }
+  }
+}

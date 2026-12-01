@@ -1,0 +1,3 @@
+::highlight(artifact-rewritten-passage) {
+  background-color: color-mix(in srgb, var(--ultramarine) var(--artifact-rewrite-ink, 22%), transparent);
+}

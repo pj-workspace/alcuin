@@ -335,7 +335,7 @@ export function useThreadSession({
         ...options.runOptions,
         passageReference: options.passageReference,
         citationReferences: citations.map(({ run_id, event_id }) => ({ run_id, event_id })),
-        ...(references.length ? { artifactReferences: references.map((reference) => ({ artifact_id: reference.artifact_id, expected_version: reference.version })) } : {}),
+        ...(references.length ? { artifactReferences: references.map((reference) => ({ artifact_id: reference.artifact_id, expected_version: reference.version, ...(reference.selection ? { selection: reference.selection } : {}) })) } : {}),
       });
       connectedRun = run;
       options.onRunAccepted?.(run);

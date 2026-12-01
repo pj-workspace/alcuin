@@ -41,7 +41,14 @@ export interface TaskInstructionMessagePart {
   text: string;
 }
 
+/** Half-open UTF-16 code unit offsets in the saved Markdown source. */
+export interface ArtifactSelection {
+  start: number;
+  end: number;
+}
+
 export interface ArtifactReferenceInput {
+  selection?: ArtifactSelection;
   artifact_id: string;
   expected_version: number;
 }
@@ -49,6 +56,7 @@ export interface ArtifactReferenceInput {
 /** Immutable saved Artifact snapshot attached to one user message. */
 export interface ArtifactReferenceMessagePart {
   type: "artifact_reference";
+  selection?: ArtifactSelection;
   artifact_id: string;
   version: number;
   title: string;

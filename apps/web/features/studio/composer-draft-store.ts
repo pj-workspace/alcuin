@@ -1,4 +1,4 @@
-import type { AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import type { ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 
 export type SavedPassage = AttachmentPassagePointer & { name: string };
 
@@ -43,7 +43,21 @@ function savedPassage(value: unknown): SavedPassage | null {
   return { attachment_id, name, start, end };
 }
 
+export type SavedRewrite = { kind: "artifact"; name: string; artifact_id: string; version: number; selection: ArtifactSelection };
+
+function restoredRewrite(sources: unknown): SavedRewrite | null {
+  if (!Array.isArray(sources)) return null;
+  const source = sources.find(item => item?.kind === "artifact");
+  if (!source || typeof source.name !== "string" || typeof source.artifact_id !== "string" ||
+      !Number.isSafeInteger(source.version) || source.version < 1 || !source.selection ||
+      !Number.isSafeInteger(source.selection.start) || !Number.isSafeInteger(source.selection.end)) return null;
+  const { start, end } = source.selection;
+  return { kind: "artifact", name: source.name, artifact_id: source.artifact_id, version: source.version, selection: { start, end } };
+}
+
 export interface ComposerDraft {
+  reference: ArtifactReferenceMessagePart | null;
+  rewriteSource: SavedRewrite | null;
   passagePointer: SavedPassage | null;
   passage: AttachmentPassageMessagePart | null;
   citations: DraftCitation[];
@@ -56,7 +70,7 @@ export function composerDraftKey(workspaceId: string, agentId: string, threadId:
   return "alcuin:citation-draft:v1:" + JSON.stringify([workspaceId, agentId, threadId]);
 }
 
-export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { passagePointer: null, passage: null, citations: [], text: "", revision: 0, memoryOnly: false };
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { reference: null, rewriteSource: null, passagePointer: null, passage: null, citations: [], text: "", revision: 0, memoryOnly: false };
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -75,7 +89,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (raw) {
         const data = JSON.parse(raw);
         if (typeof data?.text === "string") {
-          draft = { ...EMPTY_COMPOSER_DRAFT, citations: restoredCitations(data.citations), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text };
+          draft = { ...EMPTY_COMPOSER_DRAFT, rewriteSource: restoredRewrite(data.sources), citations: restoredCitations(data.citations), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text };
         }
       }
     } catch { /* Draft edits still work if the browser refuses storage. */ }
@@ -88,8 +102,8 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     try {
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
-      if (!draft.text && !draft.passagePointer && !draft.citations.length) storage.removeItem(key);
-      else storage.setItem(key, JSON.stringify({ text: draft.text, passage: draft.passagePointer ?? undefined, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
+      if (!draft.text && !draft.rewriteSource && !draft.passagePointer && !draft.citations.length) storage.removeItem(key);
+      else storage.setItem(key, JSON.stringify({ text: draft.text, sources: draft.rewriteSource ? [draft.rewriteSource] : undefined, passage: draft.passagePointer ?? undefined, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
     } catch { memoryOnly = true; }
     entries.set(key, draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly });
   }
@@ -116,6 +130,14 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       const current = read(key);
       const text = typeof value === "function" ? value(current.text) : value;
       if (current.text !== text) update(key, { text, revision: ++revision });
+    },
+    setDocument(key: string, reference: ArtifactReferenceMessagePart | null) {
+      const selection = reference?.selection;
+      const rewriteSource: SavedRewrite | null = reference && selection ? {
+        kind: "artifact", name: reference.title, artifact_id: reference.artifact_id, version: reference.version,
+        selection: { start: selection.start, end: selection.end },
+      } : null;
+      update(key, { reference, rewriteSource });
     },
     stagePassage(key: string, passage: AttachmentPassageMessagePart, replacing?: AttachmentPassagePointer) {
       const current = read(key);

@@ -13,6 +13,7 @@ from typing import Any
 from alcuin_core.contracts import (
     AgentCreate,
     AgentDefinition,
+    ArtifactSelection,
     AttachmentPassage,
     CitationReference,
     ExtensionManifest,
@@ -142,7 +143,7 @@ class SqlRepository(HumanInputStorage):
                 content = part.get("content")
                 title = part.get("title")
                 valid = (
-                    set(part) == expected_keys
+                    set(part) in (expected_keys, expected_keys | {"selection"})
                     and isinstance(content, str)
                     and len(content.encode("utf-8")) <= 100_000
                     and isinstance(title, str) and bool(title.strip()) and len(title) <= 200
@@ -161,6 +162,8 @@ class SqlRepository(HumanInputStorage):
                 )
                 if not valid:
                     raise ValueError("artifact reference snapshot is invalid")
+                if "selection" in part:
+                    ArtifactSelection.model_validate(part["selection"]).selected_text(content, part["content_type"])
                 # Only these two verified scalar strings are document text. All
                 # identifiers/metadata still pass the ordinary recursive check.
                 checked = {key: value for key, value in part.items() if key not in {"content", "title"}}
@@ -1557,44 +1560,236 @@ class SqlRepository(HumanInputStorage):
                 and next_content == str(existing["content"])
             ):
                 return self._artifact(existing)
-            next_version = current_version + 1
-            self.connection.execute(
-                """UPDATE artifacts
-                SET title = ?, version = ?, content = ?, content_sha256 = ?, updated_at = ?
-                WHERE workspace_id = ? AND id = ?""",
-                (
-                    next_title,
-                    next_version,
-                    next_content,
-                    content_sha256,
-                    now,
-                    workspace_id,
-                    artifact_id,
-                ),
-            )
-            self.connection.execute(
-                """INSERT INTO artifact_versions
-                (artifact_id, workspace_id, version, title, kind, content_type,
-                 content, content_sha256, source, source_run_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', ?, ?)""",
-                (
-                    artifact_id,
-                    workspace_id,
-                    next_version,
-                    next_title,
-                    existing["kind"],
-                    existing["content_type"],
-                    next_content,
-                    content_sha256,
-                    existing["source_run_id"],
-                    now,
-                ),
+            self._write_user_artifact_version(
+                existing, next_title, next_content, content_sha256, existing["source_run_id"], now,
             )
             updated = self._one(
                 "SELECT * FROM artifacts WHERE workspace_id = ? AND id = ?",
                 (workspace_id, artifact_id),
             )
         return self._artifact(updated) if updated else None
+
+    def _write_user_artifact_version(
+        self,
+        existing: Mapping[str, Any],
+        next_title: str,
+        next_content: str,
+        content_sha256: str,
+        revision_run_id: str,
+        now: str,
+    ) -> int:
+        """Append a user-confirmed version while holding the artifact row lock."""
+        next_version = int(existing["version"]) + 1
+        self.connection.execute(
+            """UPDATE artifacts
+            SET title = ?, version = ?, content = ?, content_sha256 = ?, updated_at = ?
+            WHERE workspace_id = ? AND id = ?""",
+            (
+                next_title,
+                next_version,
+                next_content,
+                content_sha256,
+                now,
+                existing["workspace_id"],
+                existing["id"],
+            ),
+        )
+        self.connection.execute(
+            """INSERT INTO artifact_versions
+            (artifact_id, workspace_id, version, title, kind, content_type,
+             content, content_sha256, source, source_run_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', ?, ?)""",
+            (
+                existing["id"],
+                existing["workspace_id"],
+                next_version,
+                next_title,
+                existing["kind"],
+                existing["content_type"],
+                next_content,
+                content_sha256,
+                revision_run_id,
+                now,
+            ),
+        )
+        return next_version
+
+    def get_rewrite_receipt(
+        self, workspace_id: str, run_id: str
+    ) -> dict[str, Any] | None:
+        # Manual edits keep the generating run as provenance. Confirmed rewrites
+        # name the later suggestion run only on the immutable user revision.
+        row = self._one(
+            """SELECT v.artifact_id, v.version AS applied_version
+            FROM artifact_versions v
+            JOIN artifacts a ON a.workspace_id = v.workspace_id AND a.id = v.artifact_id
+            JOIN runs r ON r.workspace_id = v.workspace_id AND r.id = v.source_run_id
+                       AND r.thread_id = a.thread_id
+            WHERE v.workspace_id = ? AND v.source_run_id = ? AND v.source = 'user'
+              AND a.source_run_id <> v.source_run_id""",
+            (workspace_id, run_id),
+        )
+        return dict(row) if row else None
+
+    def get_rewrite_preview(
+        self, workspace_id: str, run_id: str
+    ) -> dict[str, Any] | None:
+        run = self.get_run(workspace_id, run_id)
+        if run is None:
+            return None
+        if run["status"] != "completed":
+            raise RepositoryConflict("The rewrite run must be completed")
+        ref, _, replacement = self._rewrite_suggestion(
+            workspace_id, run_id, run["thread_id"]
+        )
+        return {
+            "artifact_id": ref["artifact_id"],
+            "source_version": ref["version"],
+            "replacement": replacement,
+        }
+
+    def _rewrite_suggestion(
+        self,
+        workspace_id: str,
+        run_id: str,
+        thread_id: str,
+    ) -> tuple[dict[str, Any], ArtifactSelection, str]:
+        rows = self._all(
+            """SELECT role, id, status, parts_json FROM messages
+            WHERE workspace_id = ? AND thread_id = ? AND run_id = ?
+              AND role IN ('user', 'assistant') ORDER BY sequence""",
+            (workspace_id, thread_id, run_id),
+        )
+        if len(rows) != 2 or [r["role"] for r in rows] != ["user", "assistant"]:
+            raise RepositoryConflict(
+                "The rewrite run has no saved input and final answer"
+            )
+        user, assistant = (self._message(row) for row in rows)
+        terminal = self._all(
+            """SELECT type, payload_json FROM events WHERE workspace_id = ? AND run_id = ?
+            AND type IN ('run.completed', 'run.failed', 'run.cancelled')""",
+            (workspace_id, run_id),
+        )
+        if (
+            len(terminal) != 1
+            or terminal[0]["type"] != "run.completed"
+            or self._decoded_json(terminal[0]["payload_json"]).get("output_message_id")
+            != assistant["id"]
+            or assistant["status"] != "completed"
+            or user["status"] != "completed"
+        ):
+            raise RepositoryConflict("The rewrite run has no confirmed final answer")
+        references = [
+            part for part in user["parts"] if part.get("type") == "artifact_reference"
+        ]
+        if len(references) != 1 or not references[0].get("selection"):
+            raise RepositoryConflict(
+                "The run must reference one selected Markdown passage"
+            )
+        ref = references[0]
+        parts = assistant["parts"]
+        if (
+            len(parts) != 1
+            or parts[0].get("type") != "text"
+            or not isinstance(parts[0].get("text"), str)
+        ):
+            raise RepositoryConflict("The final answer must contain replacement text")
+        replacement = parts[0]["text"]
+        if not replacement.strip() or len(replacement) > 500_000:
+            raise RepositoryConflict("The final answer is empty or too large")
+        folded = replacement.casefold()
+        if any(marker in folded for marker in ("[[cite:", "alcuin-citation:", "#alcuin-citation-")):
+            raise RepositoryConflict(
+                "Run-local citations cannot be applied to another document"
+            )
+        revision = self._one(
+            """SELECT v.content, v.content_type, v.content_sha256, v.title, a.source_run_id
+            FROM artifact_versions v
+            JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
+            WHERE v.workspace_id = ? AND a.thread_id = ? AND v.artifact_id = ? AND v.version = ?""",
+            (workspace_id, thread_id, ref["artifact_id"], ref["version"]),
+        )
+        if (
+            not revision
+            or revision["content"] != ref["content"]
+            or revision["title"] != ref["title"]
+            or revision["content_sha256"] != ref["sha256"]
+            or revision["content_type"] != "text/markdown"
+            or ref["content_type"] != "text/markdown"
+            or revision["source_run_id"] != ref["source_run_id"]
+            or revision["source_run_id"] == run_id
+        ):
+            raise RepositoryConflict(
+                "The original document does not match the selected snapshot"
+            )
+        try:
+            selection = ArtifactSelection.model_validate(ref["selection"])
+            selected = selection.selected_text(ref["content"], ref["content_type"])
+        except ValueError as exc:
+            raise RepositoryConflict("The selected passage is invalid") from exc
+        if len(ref["content"]) - len(selected) + len(replacement) > 500_000:
+            raise RepositoryConflict(
+                "The rewritten document would exceed 500000 characters"
+            )
+        return ref, selection, replacement
+
+    def apply_run_rewrite(
+        self, workspace_id: str, run_id: str
+    ) -> dict[str, Any] | None:
+        with self.lock, self.connection:
+            run = self._one(
+                "SELECT thread_id, status FROM runs WHERE workspace_id = ? AND id = ? FOR UPDATE",
+                (workspace_id, run_id),
+            )
+            if run is None:
+                return None
+            if run["status"] != "completed":
+                raise RepositoryConflict("The rewrite run must be completed")
+            receipt = self.get_rewrite_receipt(workspace_id, run_id)
+            if receipt is not None:
+                return receipt
+            ref, selection, replacement = self._rewrite_suggestion(
+                workspace_id, run_id, run["thread_id"]
+            )
+            existing = self._one(
+                """SELECT a.* FROM artifacts a JOIN runs r
+                  ON r.workspace_id = a.workspace_id AND r.id = a.source_run_id AND r.thread_id = a.thread_id
+                WHERE a.workspace_id = ? AND a.id = ? AND a.thread_id = ?
+                  AND r.status IN ('completed', 'failed', 'cancelled')
+                  AND EXISTS (SELECT 1 FROM events e WHERE e.workspace_id = r.workspace_id AND e.run_id = r.id
+                              AND e.type = 'run.' || r.status)
+                FOR UPDATE OF a""",
+                (workspace_id, ref["artifact_id"], run["thread_id"]),
+            )
+            if existing is None or existing["version"] != ref["version"]:
+                raise RepositoryConflict(
+                    "The referenced document is unavailable or its version changed"
+                )
+            if (
+                existing["content_sha256"] != ref["sha256"]
+                or existing["content_type"] != "text/markdown"
+            ):
+                raise RepositoryConflict(
+                    "The current document no longer matches the saved snapshot"
+                )
+            raw = existing["content"].encode("utf-16-le")
+            updated = (
+                raw[: selection.start * 2].decode("utf-16-le")
+                + replacement
+                + raw[selection.end * 2 :].decode("utf-16-le")
+            )
+            if updated == existing["content"]:
+                raise RepositoryConflict("The suggestion is identical to the selected passage")
+            title, digest = self._validate_artifact_fields(
+                title=existing["title"],
+                kind=existing["kind"],
+                content_type=existing["content_type"],
+                content=updated,
+            )
+            version = self._write_user_artifact_version(
+                existing, title, updated, digest, run_id, utc_now()
+            )
+            return {"artifact_id": existing["id"], "applied_version": version}
 
     def create_run(
         self,

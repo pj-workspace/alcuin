@@ -1,0 +1,80 @@
+.trigger { margin-block: .45rem; }
+.dialog {
+  width: min(42rem, calc(100vw - 1.5rem));
+  max-height: min(85dvh, 48rem);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface, Canvas);
+  color: var(--ink);
+  box-shadow: 0 20px 65px rgb(0 0 0 / 25%);
+}
+.dialog[open] { display: flex; flex-direction: column; animation: enter .18s ease-out both; }
+.dialog[open][data-closing="true"] { animation: exit .16s ease-in both; }
+.dialog::backdrop { background: rgb(13 16 20 / 48%); }
+.dialog > header, .dialog > footer { display: flex; align-items: center; gap: .8rem; justify-content: space-between; padding: 1rem 1.25rem; }
+.dialog > header { border-bottom: 1px solid var(--line); }
+.dialog > header > div { min-width: 0; }
+.dialog small, .dialog footer p { color: color-mix(in srgb, var(--ink) 35%, var(--muted)); overflow-wrap: anywhere; }
+.documentName { display: inline-flex; align-items: center; gap: .35rem; }
+.documentName svg { flex: none; }
+.dialog h2 { margin: .15rem 0 0; font-size: 1.15rem; }
+.comparison { padding: 1rem 1.25rem; display: grid; gap: 1rem; overflow: auto; overscroll-behavior: contain; }
+.comparison section { min-width: 0; }
+.comparison h3 { margin: 0 0 .35rem; font-size: .82rem; color: color-mix(in srgb, var(--ink) 35%, var(--muted)); }
+.comparison pre { margin: 0; padding: .7rem .8rem; background: var(--panel); border-inline-start: 3px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.55; }
+.comparison section:last-child pre { border-color: var(--ultramarine); background: var(--ultramarine-soft); }
+.comparison del, .comparison ins {
+  border-radius: .18em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  text-decoration-thickness: .075em;
+}
+.comparison del {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--danger) 70%, var(--ink));
+}
+.comparison ins {
+  background: color-mix(in srgb, var(--ultramarine) 17%, transparent);
+  text-underline-offset: .18em;
+  text-decoration-color: var(--ultramarine);
+}
+.applied { display: flex; align-items: center; gap: .4rem; }
+.applied svg { flex: none; color: var(--success); animation: confirm .16s ease-out; }
+@keyframes confirm { from { opacity: 0; transform: scale(.84); } }
+@media (min-width: 840px) {
+  .dialog { width: min(54rem, calc(100vw - 3rem)); }
+  .comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .comparison section { display: flex; flex-direction: column; }
+  .comparison pre { flex: 1; }
+}
+.dialog > footer { min-height: 4.5rem; flex-wrap: wrap; border-top: 1px solid var(--line); }
+.dialog footer p { margin: 0; font-size: .84rem; flex: 1 1 10rem; }
+
+.dialog footer button { margin-inline-start: auto; }
+@media (max-width: 480px) {
+  .dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: min(92dvh, 49rem);
+    margin: auto 0 0;
+    border-radius: 1.15rem 1.15rem 0 0;
+    border-bottom: 0;
+  }
+  .dialog[open] { animation-name: sheetEnter; }
+  .dialog[open][data-closing="true"] { animation-name: sheetExit; }
+  .comparison pre { font-size: 1rem; line-height: 1.65; }
+  .dialog > footer { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+  .trigger, .dialog header button, .dialog footer button { min-width: 44px; min-height: 44px; }
+  .dialog > footer { display: grid; justify-content: stretch; grid-template-rows: minmax(2.5em, auto) minmax(44px, auto); gap: .3rem; }
+  .dialog footer p { line-height: 1.4; }
+  .dialog footer button { margin: 0; }
+}
+@keyframes sheetEnter { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes sheetExit { to { opacity: 0; transform: translateY(12px); } }
+@keyframes enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes exit { to { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .dialog[open], .dialog[open][data-closing="true"], .applied svg { animation: none; }
+}
