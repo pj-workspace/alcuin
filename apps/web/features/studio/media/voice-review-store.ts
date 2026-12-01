@@ -20,6 +20,15 @@ export function createVoiceReviewStore() {
     park(key: string, excerpt: VoiceCallReview, excludedPositions: number[]) {
       if (excerpt.turns.length) write(key, [...read(key), { ...excerpt, excludedPositions, id: crypto.randomUUID() }]);
     },
+    correct(key: string, id: string, position: number, correction: string | undefined) {
+      const reviews = read(key);
+      const review = reviews.find(item => item.id === id);
+      const turn = review?.turns.find(item => item.position === position);
+      if (!review || !turn || turn.correction === correction) return;
+      const turns = review.turns.map(item => item === turn ? { ...item, correction } : item);
+      const voiceReviews = reviews.map(item => item === review ? { ...item, turns } : item);
+      write(key, voiceReviews);
+    },
     select(key: string, id: string, excludedPositions: number[]) {
       write(key, read(key).map(review => review.id === id ? { ...review, excludedPositions } : review));
     },

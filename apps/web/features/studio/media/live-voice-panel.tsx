@@ -7,7 +7,8 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { AgentPresenceOrb } from "../agent-presence-orb";
 import { useRealtimeVoice } from "./realtime-voice";
-import { interruptedReplyNote, type VoiceCallReview, type VoiceExcerpt } from "./voice-excerpt";
+import { VoiceTurnEditor } from "./voice-turn-editor";
+import { effectiveVoiceText, voiceDraftText, interruptedReplyNote, type VoiceCallReview, type VoiceExcerpt } from "./voice-excerpt";
 import styles from "./live-voice-panel.module.css";
 
 const copy = {
@@ -45,6 +46,8 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const [preparing, setPreparing] = useState(false);
   const [prepareFailed, setPrepareFailed] = useState(false);
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const [corrections, setCorrections] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [editing, setEditing] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [interruptedReply, setInterruptedReply] = useState(false);
   const pendingStart = useRef<AbortController | null>(null);
@@ -61,7 +64,10 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const connecting = preparing || callStatus === "connecting";
   const finished = !connecting && (callStatus === "ended" || callStatus === "error");
   const transcript = turns.filter((turn) => turn.text.trim() && (!finished || turn.status === "completed"));
-  const selected = transcript.flatMap((turn, index) => excluded.has(turn.id) ? [] : [{ position: index + 1, role: turn.role, text: turn.text }]);
+  const reviewTurn = (turn: (typeof turns)[number], index: number) => ({
+    position: index + 1, role: turn.role, text: turn.text, correction: corrections.get(turn.id),
+  });
+  const selected = transcript.flatMap((turn, index) => excluded.has(turn.id) ? [] : [reviewTurn(turn, index)]);
   const replying = callStatus === "connected" && !userSpeaking && (activity === "speaking" || canInterrupt);
   const activityLabel = userSpeaking ? words.userSpeaking : activity === "speaking" ? words.speaking :
     canInterrupt ? words.preparingReply : muted ? words.muted : words.listening;
@@ -107,6 +113,8 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
       if (callStatus === "error") park();
       setPreparing(false);
       setExcluded(new Set());
+      setCorrections(new Map());
+      setEditing(null);
       setAttachError(null);
       setInterruptedReply(false);
       follow.current = true;
@@ -136,13 +144,13 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
     onPark({
       ...session,
       interruptedReply,
-      turns: completed.map((turn, index) => ({ position: index + 1, role: turn.role, text: turn.text })),
+      turns: completed.map(reviewTurn),
     }, completed.flatMap((turn, index) => excluded.has(turn.id) ? [index + 1] : []));
     return true;
   }
 
   function close(consumed = false) {
-    if (closing.current) return;
+    if (closing.current || editing !== null) return;
     closing.current = true;
     end();
     const parkedOnClose = !consumed && park();
@@ -165,7 +173,7 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
     onCancel={(event) => { event.preventDefault(); close(); }}
     onClick={(event) => { if (event.target === dialog.current) close(); }}>
     <div className={styles.panel}>
-      <header><h2 id={id}>{words.title}</h2><button className={styles.close} type="button" aria-label={words.close}
+      <header><h2 id={id}>{words.title}</h2><button className={styles.close} type="button" disabled={editing !== null} aria-label={words.close}
         title={active || connecting ? words.closeHint : undefined} aria-describedby={active || connecting ? id + "-close-hint" : undefined} onClick={() => close()}><X size={18} /></button></header>
       <span hidden id={id + "-close-hint"}>{words.closeHint}</span>
       <div className={styles.body}>
@@ -184,18 +192,18 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
           <h3>{finished && transcript.length ? (locale === "zh" ? "选择要保留的发言" : "Choose what to keep") : words.transcript}</h3>
           {finished && transcript.length > 0 && <div className={styles.selection}>
             <span aria-live="polite">{locale === "zh" ? `${words.selected} ${selected.length}/${transcript.length} 条` : `${selected.length} of ${transcript.length} ${words.selected}`}</span>
-            <button type="button" disabled={selected.length === transcript.length} onClick={() => {
+            <button type="button" disabled={editing !== null || selected.length === transcript.length} onClick={() => {
               setAttachError(null);
               setExcluded(new Set());
             }}>{words.selectAll}</button>
-            <button type="button" disabled={!selected.length} onClick={() => {
+            <button type="button" disabled={editing !== null || !selected.length} onClick={() => {
               setAttachError(null);
               setExcluded(new Set(transcript.map((turn) => turn.id)));
             }}>{words.clear}</button>
           </div>}
           {transcript.length ? <ol ref={log} data-review={finished} onScroll={() => { const el = log.current; if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
             {transcript.map((turn, index) => <li key={turn.id} data-speaker={turn.role}>{finished && <input
-              id={id + "-check-" + index} type="checkbox" checked={!excluded.has(turn.id)} aria-labelledby={id + "-turn-" + index}
+              id={id + "-check-" + index} type="checkbox" disabled={editing !== null} checked={!excluded.has(turn.id)} aria-label={words[turn.role] + (locale === "zh" ? "：" : ": ") + effectiveVoiceText(reviewTurn(turn, index))}
               onChange={() => {
                 setAttachError(null);
                 setExcluded((previous) => {
@@ -204,7 +212,19 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
                   return next;
                 });
               }} />}<div id={id + "-turn-" + index}><strong>{words[turn.role]}</strong>
-              {turn.status !== "completed" && <small>{turn.status === "interrupted" ? words.interrupted : finished ? words.interrupted : words.partial}</small>}<p>{finished ? <label htmlFor={id + "-check-" + index}>{turn.text}</label> : turn.text}</p></div></li>)}
+              {turn.status !== "completed" && <small>{turn.status === "interrupted" ? words.interrupted : finished ? words.interrupted : words.partial}</small>}{finished ? <VoiceTurnEditor
+                turn={reviewTurn(turn, index)} locale={locale} selectionInputId={id + "-check-" + index}
+                editing={editing === turn.id} disabled={editing !== null && editing !== turn.id}
+                onEditingChange={open => setEditing(open ? turn.id : null)}
+                onCorrection={correction => {
+                  setAttachError(null);
+                  setCorrections(previous => {
+                    const next = new Map(previous);
+                    if (correction === undefined) next.delete(turn.id);
+                    else next.set(turn.id, correction);
+                    return next;
+                  });
+                }} /> : <p>{turn.text}</p>}</div></li>)}
           </ol> : <p>{finished ? words.empty : words.awaiting}</p>}
         </section>}
         {finished && (interruptedReply || transcript.length > 0) && <p className={styles.note}>
@@ -215,18 +235,18 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
         {finished && attachError && <p className={styles.note} role="alert">{attachError}</p>}
       </div>
       <footer data-live={active || undefined}>
-        {!connecting && (callStatus === "idle" || callStatus === "error") && <button className={styles.primary} type="button" onClick={() => void start()}><Phone size={16} />{callStatus === "error" || prepareFailed ? words.retry : words.start}</button>}
+        {!connecting && (callStatus === "idle" || callStatus === "error") && <button className={styles.primary} type="button" disabled={editing !== null} onClick={() => void start()}><Phone size={16} />{callStatus === "error" || prepareFailed ? words.retry : words.start}</button>}
         {active && <>
           <button type="button" aria-pressed={muted} aria-label={muted ? words.unmute : words.mute} onClick={toggleMute}>{muted ? <MicOff size={18} /> : <Mic size={18} />}{muted ? words.unmuteShort : words.muteShort}</button>
           <button className={styles.interrupt} type="button" aria-disabled={!canInterrupt} tabIndex={canInterrupt ? 0 : -1} onClick={() => { if (canInterrupt && interrupt()) setInterruptedReply(true); }}><CircleStop size={18} />{words.interrupt}</button>
         </>}
         {(connecting || active) && <button className={styles.end} type="button" onClick={end}><PhoneOff size={18} />{words.end}</button>}
-        {finished && transcript.length > 0 && <><button className={styles.primary} type="button" disabled={!selected.length} onClick={() => {
+        {finished && transcript.length > 0 && <><button className={styles.primary} type="button" disabled={editing !== null || !selected.length} onClick={() => {
           if (closing.current) return;
-          onAddTranscript(selected.map((turn) => words[turn.role] + (locale === "zh" ? "：" : ": ") + turn.text).join("\n"));
+          onAddTranscript(voiceDraftText(selected, locale));
           close(true);
         }}>{words.add}</button>
-          <button type="button" disabled={!selected.length || !session} onClick={() => {
+          <button type="button" disabled={editing !== null || !selected.length || !session} onClick={() => {
             if (!session || closing.current) return;
             const message = onAttachSource({ ...session, turns: selected });
             if (message) setAttachError(message);

@@ -4,12 +4,14 @@ import { AudioLines, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
-import { interruptedReplyNote, type ParkedVoiceTranscript, type VoiceExcerpt } from "./voice-excerpt";
+import { VoiceTurnEditor } from "./voice-turn-editor";
+import { voiceDraftText, interruptedReplyNote, type ParkedVoiceTranscript, type VoiceExcerpt } from "./voice-excerpt";
 import styles from "./parked-voice-review.module.css";
 
 type ReviewProps = {
   reviews: ParkedVoiceTranscript[];
   onSelection: (id: string, excludedPositions: number[]) => void;
+  onCorrection: (id: string, position: number, correction: string | undefined) => void;
   onDiscard: (id: string) => void;
   onAdd: (id: string, text: string) => void;
   onAttach: (id: string, excerpt: VoiceExcerpt) => string | null;
@@ -17,7 +19,7 @@ type ReviewProps = {
   triggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
-export function ParkedVoiceReview({ reviews, onSelection, onDiscard, onAdd, onAttach, disabled, triggerRef }: ReviewProps) {
+export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onDiscard, onAdd, onAttach, disabled, triggerRef }: ReviewProps) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const title = zh ? "查看语音转写" : "Review voice transcript";
@@ -29,6 +31,7 @@ export function ParkedVoiceReview({ reviews, onSelection, onDiscard, onAdd, onAt
   const dialog = useRef<HTMLDialogElement>(null);
   const [id, setId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<number | null>(null);
   const calls = [...reviews].reverse();
   const review = calls.find((call) => call.id === id);
   const open = Boolean(review);
@@ -49,6 +52,7 @@ export function ParkedVoiceReview({ reviews, onSelection, onDiscard, onAdd, onAt
       ? trigger?.closest(".composer")?.querySelector<HTMLTextAreaElement>("textarea")
       : trigger;
     dialog.current?.close();
+    setEditing(null);
     setId(null);
     setError(null);
     requestAnimationFrame(() => target?.isConnected && target.focus({ preventScroll: true }));
@@ -56,7 +60,7 @@ export function ParkedVoiceReview({ reviews, onSelection, onDiscard, onAdd, onAt
 
   function dismiss() {
     const element = dialog.current;
-    if (!element || timer.current !== null) return;
+    if (editing !== null || !element || timer.current !== null) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       close();
       return;
@@ -94,45 +98,51 @@ export function ParkedVoiceReview({ reviews, onSelection, onDiscard, onAdd, onAt
         <div><h2 id={titleId}>{zh ? "语音转写" : "Voice transcript"}</h2>
           {calls.length === 1 && <p className={styles.meta}><time dateTime={review.startedAt}>{time(review.startedAt)}</time> · {review.model}</p>}
         </div>
-        <button className={styles.close} type="button" aria-label={zh ? "关闭审阅" : "Close review"} onClick={dismiss}><X size={18} aria-hidden="true" /></button>
+        <button className={styles.close} disabled={editing !== null} type="button" aria-label={zh ? "关闭审阅" : "Close review"} onClick={dismiss}><X size={18} aria-hidden="true" /></button>
       </header>
       <div className={styles.body}>
         {calls.length > 1 && <label className={styles.call}>{zh ? "通话记录" : "Call"}
-          <select value={review.id} onChange={(event) => { setId(event.target.value); setError(null); }}>
+          <select disabled={editing !== null} value={review.id} onChange={(event) => { setId(event.target.value); setError(null); }}>
             {calls.map((call, index) => <option key={call.id} value={call.id}>{calls.length - index} · {time(call.startedAt)} · {call.model}</option>)}
           </select>
         </label>}
         <div className={styles.selection}>
           <span aria-live="polite">{zh ? `已选 ${selected.length}/${review.turns.length} 条` : `${selected.length} of ${review.turns.length} selected`}</span>
           {selected.length === review.turns.length
-            ? <button type="button" onClick={() => onSelection(review.id, review.turns.map(turn => turn.position))}>{zh ? "取消全选" : "Deselect all"}</button>
-            : <button type="button" onClick={() => onSelection(review.id, [])}>{zh ? "全选" : "Select all"}</button>}
+            ? <button type="button" disabled={editing !== null} onClick={() => onSelection(review.id, review.turns.map(turn => turn.position))}>{zh ? "取消全选" : "Deselect all"}</button>
+            : <button type="button" disabled={editing !== null} onClick={() => onSelection(review.id, [])}>{zh ? "全选" : "Select all"}</button>}
         </div>
         <ol className={styles.turns} key={review.id}>
           {review.turns.map((turn) => <li key={turn.position}><label>
-            <input type="checkbox" aria-label={`${turn.position}. ${speaker(turn.role)}`}
-              aria-describedby={`${titleId}-turn-${turn.position}`}
+            <input type="checkbox" id={titleId + "-check-" + turn.position} aria-label={`${turn.position}. ${speaker(turn.role)}`}
+              aria-describedby={editing === turn.position ? undefined : titleId + "-check-" + turn.position + "-words"}
+              disabled={editing !== null}
               checked={!review.excludedPositions.includes(turn.position)} onChange={(event) => onSelection(review.id, event.target.checked
                 ? review.excludedPositions.filter((position) => position !== turn.position)
                 : [...review.excludedPositions, turn.position])} />
-            <span><strong>{turn.position}. {speaker(turn.role)}</strong><span id={`${titleId}-turn-${turn.position}`} className={styles.words}>{turn.text}</span></span>
-          </label></li>)}
+            <strong>{turn.position}. {speaker(turn.role)}</strong>
+          </label>
+            <VoiceTurnEditor turn={turn} locale={locale} selectionInputId={titleId + "-check-" + turn.position} editing={editing === turn.position}
+              disabled={editing !== null && editing !== turn.position}
+              onEditingChange={active => setEditing(active ? turn.position : null)}
+              onCorrection={value => onCorrection(review.id, turn.position, value)} />
+          </li>)}
         </ol>
         {review.interruptedReply && <p className={styles.note}>{interruptedReplyNote(locale)}</p>}
         <p className={styles.note}>{zh ? "刷新或关闭标签页会清除暂存转写。作为来源附件时，只上传勾选的发言。" : "Refreshing or closing this tab clears temporary transcripts. Attaching a source uploads only the selected turns."}</p>
         {error && <p role="alert" className={styles.error}>{error}</p>}
       </div>
       <footer className={styles.actions}>
-        <button type="button" className={styles.primary} disabled={disabled || !selected.length} onClick={() => {
+        <button type="button" className={styles.primary} disabled={editing !== null || disabled || !selected.length} onClick={() => {
           close(true);
-          onAdd(review.id, selected.map((turn) => speaker(turn.role) + (zh ? "：" : ": ") + turn.text).join("\n"));
+          onAdd(review.id, voiceDraftText(selected, locale));
         }}>{zh ? "将转写加入草稿" : "Add transcript to draft"}</button>
-        <button type="button" disabled={disabled || !selected.length} onClick={() => {
+        <button type="button" disabled={editing !== null || disabled || !selected.length} onClick={() => {
           const message = onAttach(review.id, { startedAt: review.startedAt, model: review.model, turns: selected });
           if (message) setError(message);
           else close(true);
         }}>{zh ? "作为来源附件" : "Attach as a source"}</button>
-        <button type="button" className={styles.discard} onClick={() => {
+        <button type="button" className={styles.discard} disabled={editing !== null} onClick={() => {
           close(reviews.length === 1);
           onDiscard(review.id);
         }}>{zh ? "丢弃转写" : "Discard transcript"}</button>
