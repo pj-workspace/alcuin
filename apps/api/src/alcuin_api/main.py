@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import re
 import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -136,6 +138,7 @@ from .context_composition import (
     persisted_user_parts,
     public_context_assembly,
 )
+from .media_images import create_image_router
 from .media_routes import create_media_router
 from .security import RequestScope, configured_secrets, issue_embed_token, redact_text, resolve_scope
 from .chat_sse import project_execution_event
@@ -294,6 +297,7 @@ def create_app(
             tool_executor=tool_executor, transport=provider_transport,
         ),
     )
+    app.include_router(create_image_router(repository, settings, attachment_service, provider_transport))
     app.include_router(create_media_router(repository, settings, provider_transport))
     app.include_router(create_task_router(app.state.task_service))
 
@@ -608,6 +612,7 @@ def create_app(
         "/v1/attachments",
         status_code=status.HTTP_201_CREATED,
         response_model=AttachmentResource,
+        response_model_exclude_unset=True,
     )
     async def upload_attachment(
         scope: ScopeDependency,
@@ -639,12 +644,35 @@ def create_app(
                 detail={"code": exc.code, "message": str(exc)},
             ) from exc
 
-    @app.get("/v1/attachments/{attachment_id}", response_model=AttachmentResource)
-    async def get_attachment(attachment_id: str, scope: ScopeDependency) -> dict:
+    @app.get("/v1/attachments/{attachment_id}", response_model=AttachmentResource, response_model_exclude_unset=True)
+    async def get_attachment(
+        attachment_id: str,
+        scope: ScopeDependency,
+        response: Response,
+        staged: bool = False,
+        expected_sha256: Annotated[str | None, Header(alias="X-Alcuin-Expected-SHA256")] = None,
+    ) -> dict:
         require_workspace_operator(scope)
         attachment = repository.get_attachment(scope.workspace_id, attachment_id)
+        if not staged:
+            if attachment is None:
+                raise missing("Attachment")
+            response.headers["Cache-Control"] = "private, no-store"
+            return public_attachment(attachment)
+
+        cache_headers = {"Cache-Control": "private, no-store"}
         if attachment is None:
-            raise missing("Attachment")
+            raise HTTPException(404, "Attachment not found", headers=cache_headers)
+        if attachment["bound"] or attachment["status"] != "ready":
+            raise HTTPException(409, "Attachment is no longer staged", headers=cache_headers)
+        if datetime.fromisoformat(attachment["expires_at"]) <= datetime.now(timezone.utc):
+            raise HTTPException(410, "Staged attachment has expired", headers=cache_headers)
+        if expected_sha256 is not None and (
+            not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256)
+            or not hmac.compare_digest(expected_sha256.lower(), attachment["sha256"])
+        ):
+            raise HTTPException(412, "Attachment content does not match", headers=cache_headers)
+        response.headers.update(cache_headers)
         return public_attachment(attachment)
 
     def passage_source(workspace_id: str, attachment_id: str) -> tuple[str, Any, bool]:

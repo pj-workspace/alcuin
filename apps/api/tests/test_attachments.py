@@ -232,10 +232,50 @@ def test_document_attachment_public_contract_content_auth_and_later_turn_context
         assert "storage_key" not in persisted
         assert "attachment-test-provider-key" not in persisted
 
+        bound_read = client.get(f"/v1/attachments/{resource['id']}?staged=true", headers=HEADERS)
+        assert bound_read.status_code == 409
+        assert bound_read.headers["cache-control"] == "private, no-store"
+        assert client.get(f"/v1/attachments/{resource['id']}", headers=HEADERS).json() == resource
+
         bound_delete = client.delete(
             f"/v1/attachments/{resource['id']}", headers=HEADERS
         )
         assert bound_delete.status_code == 409
+
+
+def test_staged_attachment_metadata_enforces_scope_freshness_and_private_digest():
+    document = b"source"
+    digest_header = "X-Alcuin-Expected-SHA256"
+    with attachment_client() as (client, store, _):
+        uploaded = upload(client, upload_id="staged", name="a.txt", content=document, media_type="text/plain")
+        assert uploaded.status_code == 201
+        resource = uploaded.json()
+        path = f"/v1/attachments/{resource['id']}?staged=true"
+        for headers in (HEADERS, {**HEADERS, digest_header: hashlib.sha256(document).hexdigest().upper()}):
+            result = client.get(path, headers=headers)
+            assert result.status_code == 200
+            assert result.json() == resource
+            assert result.headers["cache-control"] == "private, no-store"
+        for digest in ("0" * 64, "invalid"):
+            mismatch = client.get(path, headers={**HEADERS, digest_header: digest})
+            assert mismatch.status_code == 412
+            assert mismatch.headers["cache-control"] == "private, no-store"
+            assert digest not in mismatch.text
+
+        for missing in (
+            client.get(path, headers={"X-Alcuin-Workspace": "ws_other", digest_header: "invalid"}),
+            client.get("/v1/attachments/absent?staged=true", headers=HEADERS),
+        ):
+            assert missing.status_code == 404
+            assert missing.headers["cache-control"] == "private, no-store"
+        with store.connection:
+            store.connection.execute(
+                "UPDATE attachments SET expires_at = ? WHERE id = ?",
+                ("2000-01-01T00:00:00Z", resource["id"]),
+            )
+        expired = client.get(path, headers=HEADERS)
+        assert expired.status_code == 410
+        assert expired.headers["cache-control"] == "private, no-store"
 
 
 def test_image_is_inline_for_content_but_data_url_exists_only_in_provider_payload() -> (

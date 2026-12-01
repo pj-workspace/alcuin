@@ -4,6 +4,7 @@ import type { Agent, AttachmentPassageMessagePart, AttachmentPassagePointer, Cit
 import type { ProviderModelProfile, ProviderStatus, ReasoningEffort } from "@alcuin/sdk";
 import {
   AudioLines,
+  ImagePlus,
   Undo2,
   ArrowUp,
   ArrowUpRight,
@@ -32,6 +33,9 @@ import { alcuinApi } from "@/shared/lib/api";
 import { QuestionReceiptLanding, type QuestionDestination } from "./questions/question-receipt-navigation";
 import { questionRecords } from "./questions/question-model";
 import "./questions/question-entry.css";
+import { imageGenerationScope } from "./media/image-generation-store";
+import { promoteImageGenerationSession, useImageGenerationPhase } from "./media/image-generation-session";
+import { ImageGenerationPanel } from "./media/image-generation-panel";
 import { LiveVoicePanel } from "./media/live-voice-panel";
 import { ParkedVoiceReview } from "./media/parked-voice-review";
 import { voiceExcerptFile, type VoiceExcerpt } from "./media/voice-excerpt";
@@ -114,6 +118,16 @@ export function StudioView({
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [mobileSurface, setMobileSurface] = useState<MobileSurface>("conversation");
   const draftKey = composerDraftKey(workspace.id, agent?.id ?? "", activeThreadId);
+  const imageKey = imageGenerationScope(workspace.id, agent?.id ?? "", activeThreadId);
+  const imagePhase = useImageGenerationPhase(imageKey);
+  const imageLabel = locale === "zh" ? "生成图片" : "Generate an image";
+  const imageTitle = ({
+    editing: imageLabel,
+    generating: locale === "zh" ? "正在生成图片" : "Generating image",
+    ready: locale === "zh" ? "查看生成的图片" : "View generated image",
+    failed: locale === "zh" ? "图片生成失败，查看详情" : "Image generation failed, view details",
+    restoring: locale === "zh" ? "正在恢复图片" : "Restoring image",
+  })[imagePhase];
   const draft = useSyncExternalStore(composerDrafts.subscribe, () => composerDrafts.read(draftKey), () => EMPTY_COMPOSER_DRAFT);
   const selectedReference = draft.reference;
   const prompt = draft.text;
@@ -135,6 +149,10 @@ export function StudioView({
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const conversationKey = JSON.stringify([workspace.id, agent?.id, activeThreadId]);
+  const imageAvailable = providers.some(provider => provider.image_generation === true);
+  const imageTrigger = useRef<HTMLButtonElement>(null);
+  const [imageScope, setImageScope] = useState<string | null>(null);
+  useEffect(() => { setImageScope(null); }, [conversationKey]);
   const liveAvailable = providers.some(provider => provider.realtime_voice === true);
   const [liveScope, setLiveScope] = useState<string | null>(null);
   const reviewTrigger = useRef<HTMLButtonElement>(null);
@@ -145,12 +163,14 @@ export function StudioView({
   const hostContext = useMemo(() => ({}), []);
   const handleThreadCreated = useCallback((thread: Thread) => {
     const target = JSON.stringify([workspace.id, thread.agent_id, thread.id]);
-    composerDrafts.promote(draftKey, composerDraftKey(workspace.id, thread.agent_id, thread.id));
+    const targetDraft = composerDraftKey(workspace.id, thread.agent_id, thread.id);
+    composerDrafts.promote(draftKey, targetDraft);
+    promoteImageGenerationSession(imageKey, imageGenerationScope(thread.workspace_id, thread.agent_id, thread.id));
     promoteAttachments(conversationKey, target);
     setLiveScope(current => current === conversationKey ? target : current);
     createdThreadRef.current = thread.id;
     onThreadCreated(thread);
-  }, [conversationKey, draftKey, workspace.id, onThreadCreated, promoteAttachments, setLiveScope]);
+  }, [conversationKey, draftKey, imageKey, workspace.id, onThreadCreated, promoteAttachments, setLiveScope]);
   const session = useThreadSession({
     agent,
     threadId: activeThreadId,
@@ -810,6 +830,18 @@ export function StudioView({
             onCommand={controlTask}
           />
           <div className={clsx("composer", pendingQuestion && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+            {imageAvailable && imageScope === conversationKey && !composerBlocked && !activeTask && composerMode === "chat" && <ImageGenerationPanel
+              key={imageKey} scopeKey={imageKey}
+              onClose={() => { flushSync(() => setImageScope(null)); imageTrigger.current?.focus(); }}
+              attachDisabledReason={selectedModel && !selectedModel.input_modalities.includes("image") ? t("The selected model does not support image input") : undefined}
+              onAttach={(resource, blob) => {
+                if (resource.workspace_id !== workspace.id) return false;
+                const issue = attachmentController.adoptReady(resource, blob);
+                if (issue) { showToast(attachmentIssueMessage(issue, t)); return false; }
+                flushSync(() => setImageScope(null));
+                promptRef.current?.focus();
+                return true;
+              }} />}
             {liveAvailable && liveScope === conversationKey && <LiveVoicePanel
               ensureThread={session.ensureThread}
               onPark={(excerpt, excluded) => voiceReviews.park(conversationKey, excerpt, excluded)}
@@ -887,6 +919,10 @@ export function StudioView({
                 </div>
               </div>
               <div className="composer-send-group"><span>{canStop ? t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation") : "↵"}</span>
+                {imageAvailable && !activeTask && composerMode === "chat" && !canStop && <button type="button" ref={imageTrigger} className="composer-tool image-generation-launch"
+                  aria-label={imageLabel} title={imageTitle} data-image-phase={imagePhase}
+                  aria-haspopup="dialog" aria-expanded={imageScope === conversationKey} disabled={composerBlocked}
+                  onClick={() => setImageScope(conversationKey)}><ImagePlus size={18} aria-hidden="true" /></button>}
                 {liveAvailable && !activeTask && composerMode === "chat" && !canStop && <button type="button" className="live-voice-launch"
                   aria-label={locale === "zh" ? "实时语音对话" : "Live voice"} title={locale === "zh" ? "实时语音对话" : "Live voice"}
                   aria-haspopup="dialog" aria-expanded={liveScope === conversationKey} disabled={composerBlocked}

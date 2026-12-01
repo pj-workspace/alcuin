@@ -1,3 +1,48 @@
+.generated {
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+
+.generated > img:only-of-type {
+  min-height: 0;
+  max-height: 100%;
+  justify-self: center;
+}
+
+.source {
+  min-width: 0;
+  max-height: min(28vh, 12rem);
+  overflow: auto;
+  padding: 8px 4px 2px;
+  border-top: 1px solid rgba(255, 255, 255, .16);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.source > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.source span, .source dt {
+  color: rgba(255, 255, 255, .72);
+  font-size: 12px;
+}
+
+.retrySource { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; }
+.retrySource button {
+  min-height: 44px;
+  padding: 0 12px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+}
+
+.source dl { margin: 8px 0 0; }
+.source dd { margin: 2px 0 0; white-space: pre-wrap; }
+
 .textDialog {
   margin: auto;
   padding: 0;
@@ -20,6 +65,7 @@
 .panel mark { color: var(--ink); background: var(--ultramarine-soft); box-shadow: inset 0 -2px var(--ultramarine); }
 .icon, .download { min-height: 32px; min-width: 32px; }
 @media (pointer: coarse) {
+  .generated > button:first-child { min-width: 44px; min-height: 44px; }
   .icon, .download { min-height: 44px; min-width: 44px; }
   :global(.composer-attachment-visual) .icon { min-height: 100%; width: 100%; }
   .messageActions > button:first-child { min-height: 44px; }

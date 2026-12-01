@@ -118,6 +118,12 @@ No model credential is required for the domain-neutral Alcuin Starter preview. T
 
 In a saved Markdown document, choose **Rewrite passage**. Select a paragraph or a few words, then describe the edit in Chat. **Review change** shows the original beside the suggestion, with individual changes marked when the wording overlaps. Choose **Apply change** to update that occurrence. **View in Canvas** takes you to the edited passage. You can return to the comparison from there, even after reopening the conversation. If the document changed before you applied the suggestion, select the passage again from the latest text.
 
+### Generate an image in Studio
+
+After configuring the official OpenAI connection with an API key or the local vault reference above, open **Generate an image** in the Chat composer. Describe the image and choose **Generate image**. OpenAI receives the description you enter here. You can close the panel and keep writing while the request runs in the open tab.
+
+The preview shows the 1024 × 1024 JPEG, its original description and model. Choose **Download image** or **Attach to draft**. Send the draft using an image-capable chat model to save the attachment in the conversation. Reopen a sent image to inspect its description and model. If you refresh after generation completes, Studio can reopen the saved preview in the same tab while the attachment is still staged.
+
 ### Talk to your agent
 
 In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.

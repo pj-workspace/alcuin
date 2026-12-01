@@ -78,14 +78,17 @@ def public_attachment(record: dict[str, Any]) -> dict[str, Any]:
         )
         if key in record
     }
+    public["document"] = None
     metadata = record.get("metadata")
+    if record.get("kind") == "image" and isinstance(metadata, dict) and "generation" in metadata:
+        public["generation"] = metadata["generation"]
     if record.get("kind") == "document" and isinstance(metadata, dict):
         document = metadata.get("document")
         if isinstance(document, dict):
             public["document"] = {
-                key: document[key]
-                for key in ("format", "page_count", "extracted_chars")
-                if key in document
+                "format": document["format"],
+                "page_count": document.get("page_count"),
+                "extracted_chars": document["extracted_chars"],
             }
     return public
 
@@ -110,6 +113,7 @@ class AttachmentService:
         filename: str,
         declared_media_type: str | None,
         content: bytes,
+        generation: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if not _UPLOAD_ID_PATTERN.fullmatch(upload_id.strip()):
             raise AttachmentUploadError(
@@ -136,7 +140,7 @@ class AttachmentService:
                 sha256=prepared.sha256,
                 expires_at=expires_at,
                 extracted_text=prepared.extracted_text,
-                metadata=prepared.metadata,
+                metadata={**prepared.metadata, "generation": generation} if generation else prepared.metadata,
             )
         except RepositoryConflict as exc:
             raise AttachmentUploadError(

@@ -1,5 +1,6 @@
 "use client";
 
+import type { AttachmentResource } from "@alcuin/contracts";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
@@ -7,6 +8,7 @@ import {
   createAttachmentDraftStore,
   normalizedMediaType,
   validateAttachmentFiles,
+  validateGeneratedImage,
 } from "./attachment-upload-model";
 import type { AttachmentValidationIssue, ComposerAttachment } from "./types";
 
@@ -15,6 +17,7 @@ import type { AttachmentValidationIssue, ComposerAttachment } from "./types";
 const drafts = createAttachmentDraftStore();
 
 async function upload(scope: string, item: ComposerAttachment) {
+  if (!item.file) return;
   drafts.update(scope, { type: "started", localId: item.localId, phase: item.kind === "document" ? "processing" : "uploading" });
   try {
     const resource = await alcuinApi.uploadAttachment(item.file, item.uploadId);
@@ -60,6 +63,18 @@ export function useComposerAttachments(scopeKey: string) {
     return issues;
   }, [scopeKey]);
 
+  const adoptReady = useCallback((resource: AttachmentResource, blob: Blob): AttachmentValidationIssue | null => {
+    const current = drafts.get(scopeKey);
+    const issue = validateGeneratedImage(resource, current);
+    if (issue || current.some(item => item.resource?.id === resource.id)) return issue;
+    drafts.update(scopeKey, { type: "queued", attachments: [{
+      localId: resource.id, uploadId: resource.id, file: null, kind: "image",
+      name: resource.name, mediaType: resource.media_type, sizeBytes: resource.size_bytes,
+      status: "ready", resource, objectUrl: URL.createObjectURL(blob), error: null,
+    }] });
+    return null;
+  }, [scopeKey]);
+
   const retry = useCallback((localId: string) => {
     const item = drafts.get(scopeKey).find((candidate) => candidate.localId === localId);
     if (!item || item.status !== "error") return;
@@ -86,6 +101,7 @@ export function useComposerAttachments(scopeKey: string) {
   return {
     items,
     addFiles,
+    adoptReady,
     promoteScope: drafts.promote,
     retry,
     remove,

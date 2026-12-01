@@ -129,6 +129,12 @@ class AttachmentDocumentMetadata(StrictModel):
     extracted_chars: int = Field(ge=1)
 
 
+class ImageGenerationSource(StrictModel):
+    provider: Literal["openai"]
+    model: str
+    prompt: str = Field(min_length=1, max_length=4000)
+
+
 class AttachmentResource(StrictModel):
     id: str
     workspace_id: str
@@ -138,6 +144,7 @@ class AttachmentResource(StrictModel):
     size_bytes: int = Field(gt=0)
     status: Literal["ready"] = "ready"
     document: AttachmentDocumentMetadata | None = None
+    generation: ImageGenerationSource | None = None
     created_at: str
     expires_at: str
 
@@ -147,6 +154,8 @@ class AttachmentResource(StrictModel):
             raise ValueError("document attachments require document metadata")
         if self.kind == "image" and self.document is not None:
             raise ValueError("image attachments cannot include document metadata")
+        if self.kind != "image" and self.generation is not None:
+            raise ValueError("only image attachments can have image generation metadata")
         return self
 
 

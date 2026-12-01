@@ -105,6 +105,16 @@ export function validateAttachmentFiles(
   return { accepted, issues: [...issues] };
 }
 
+export function validateGeneratedImage(resource: AttachmentResource, current: ComposerAttachment[]): AttachmentValidationIssue | null {
+  if (resource.status !== "ready" || !resource.id || resource.kind !== "image" || !resource.generation ||
+      !Number.isSafeInteger(resource.size_bytes) || resource.size_bytes <= 0 ||
+      classifyAttachment({ name: resource.name, type: resource.media_type }) !== "image") return "unsupported_type";
+  if (current.some(item => item.resource?.id === resource.id)) return null;
+  if (current.length >= MAX_ATTACHMENTS_PER_RUN) return "too_many";
+  if (resource.size_bytes > MAX_IMAGE_BYTES) return "too_large";
+  return current.reduce((sum, item) => sum + item.sizeBytes, resource.size_bytes) > MAX_TOTAL_BYTES ? "total_too_large" : null;
+}
+
 export function formatAttachmentSize(sizeBytes: number): string {
   if (sizeBytes < 1024) return `${sizeBytes} B`;
   if (sizeBytes < 1024 * 1024) return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
