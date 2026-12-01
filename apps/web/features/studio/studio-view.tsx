@@ -3,6 +3,7 @@
 import type { Agent, ArtifactReferenceMessagePart, ArtifactResource, ContextAssembly, ExecutionEvent, Extension, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
 import type { ProviderModelProfile, ProviderStatus, ReasoningEffort } from "@alcuin/sdk";
 import {
+  AudioLines,
   ArrowUp,
   ArrowUpRight,
   MessageCircleQuestion,
@@ -21,7 +22,7 @@ import {
   Sparkles,
   Square,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { clsx } from "clsx";
 
@@ -29,6 +30,11 @@ import { alcuinApi } from "@/shared/lib/api";
 import { QuestionReceiptLanding, type QuestionDestination } from "./questions/question-receipt-navigation";
 import { questionRecords } from "./questions/question-model";
 import "./questions/question-entry.css";
+import { LiveVoicePanel } from "./media/live-voice-panel";
+import { ParkedVoiceReview } from "./media/parked-voice-review";
+import { voiceExcerptFile, type VoiceExcerpt } from "./media/voice-excerpt";
+import { voiceReviews } from "./media/voice-review-store";
+import { appendComposerInstruction } from "./composer-instruction";
 import { ConversationTimeline } from "@/features/studio/conversation-timeline";
 import { StudioWelcome } from "@/features/studio/studio-welcome";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
@@ -110,12 +116,21 @@ export function StudioView({
   const userSelectedCanvasRef = useRef(false);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
-  const attachmentController = useComposerAttachments();
+  const conversationKey = JSON.stringify([workspace.id, agent?.id, activeThreadId]);
+  const liveAvailable = providers.some(provider => provider.realtime_voice === true);
+  const [liveScope, setLiveScope] = useState<string | null>(null);
+  const reviewTrigger = useRef<HTMLButtonElement>(null);
+  const reviews = useSyncExternalStore(voiceReviews.subscribe, () => voiceReviews.read(conversationKey), () => voiceReviews.read(conversationKey));
+  const attachmentController = useComposerAttachments(conversationKey);
+  const promoteAttachments = attachmentController.promoteScope;
   const hostContext = useMemo(() => ({}), []);
   const handleThreadCreated = useCallback((thread: Thread) => {
+    const target = JSON.stringify([workspace.id, thread.agent_id, thread.id]);
+    promoteAttachments(conversationKey, target);
+    setLiveScope(current => current === conversationKey ? target : current);
     createdThreadRef.current = thread.id;
     onThreadCreated(thread);
-  }, [onThreadCreated]);
+  }, [conversationKey, workspace.id, onThreadCreated, promoteAttachments, setLiveScope]);
   const session = useThreadSession({
     agent,
     threadId: activeThreadId,
@@ -267,7 +282,10 @@ export function StudioView({
       && createdThreadRef.current === activeThreadId;
     // Keep an in-flight first message until acceptance, but never carry an
     // unsent instruction about one document into another conversation.
-    if (changed && !ownCreatedThread) setPrompt("");
+    if (changed && !ownCreatedThread) {
+      setPrompt("");
+      setLiveScope(null);
+    }
     if (changed) createdThreadRef.current = null;
     viewScopeRef.current = { agentId: agent?.id, threadId: activeThreadId };
     confirmationRef.current = false;
@@ -360,6 +378,11 @@ export function StudioView({
   }, []);
   const copyResponse = useCallback(async (text: string) => { await navigator.clipboard.writeText(text); showToast(t("Response copied")); }, [showToast, t]);
 
+  function attachVoiceSource(excerpt: VoiceExcerpt) {
+    const [issue] = attachmentController.addFiles([voiceExcerptFile(excerpt, locale)]);
+    return issue ? attachmentIssueMessage(issue, t) : null;
+  }
+
   async function submit(input = prompt) {
     const value = input.trim();
     const submissionScope = viewScopeRef.current;
@@ -399,10 +422,10 @@ export function StudioView({
       await session.send(value, attachmentController.readyResources, {
         runOptions: { modelOverride, reasoningEffort },
         artifactReferences: selectedReference ? [selectedReference] : [],
-        onAccepted: () => {
+        onAccepted: (thread) => {
+          attachmentController.clearAccepted(attachmentController.readyResources.map(item => item.id), JSON.stringify([workspace.id, agent.id, thread.id]));
           if (!stillInSubmission()) return;
           setPrompt("");
-          attachmentController.clearAccepted();
           setDocumentReference(null);
           setDocumentReferenceError(null);
         },
@@ -627,6 +650,37 @@ export function StudioView({
             onCommand={controlTask}
           />
           <div className={clsx("composer", pendingQuestion && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+            {liveAvailable && liveScope === conversationKey && <LiveVoicePanel
+              ensureThread={session.ensureThread}
+              onPark={(excerpt, excluded) => voiceReviews.park(conversationKey, excerpt, excluded)}
+              onClose={(parked) => {
+                setLiveScope(null);
+                if (parked) requestAnimationFrame(() => reviewTrigger.current?.focus({ preventScroll: true }));
+              }}
+              onAddTranscript={text => {
+                setPrompt(current => appendComposerInstruction(current, text));
+                requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true }));
+              }}
+              onAttachSource={excerpt => {
+                const error = attachVoiceSource(excerpt);
+                if (!error) requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true }));
+                return error;
+              }}
+            />}
+            {reviews.length > 0 && <ParkedVoiceReview key={conversationKey} reviews={reviews} triggerRef={reviewTrigger}
+              disabled={composerBlocked || Boolean(activeTask) || composerMode !== "chat"}
+              onSelection={(id, excluded) => voiceReviews.select(conversationKey, id, excluded)}
+              onDiscard={id => voiceReviews.remove(conversationKey, id)}
+              onAdd={(id, text) => {
+                setPrompt(current => appendComposerInstruction(current, text));
+                voiceReviews.remove(conversationKey, id);
+              }}
+              onAttach={(id, excerpt) => {
+                const error = attachVoiceSource(excerpt);
+                if (!error) voiceReviews.remove(conversationKey, id);
+                return error;
+              }}
+            />}
             <ComposerAttachmentTray items={attachmentController.items} onRetry={attachmentController.retry} onRemove={attachmentController.remove} />
             {selectedReference && <ComposerArtifactReference reference={selectedReference} disabled={composerBlocked} onRemove={() => { setDocumentReference(null); setDocumentReferenceError(null); }} />}
             {selectedReference && documentReferenceError && <p className="composer-inline-notice" role="alert">{referenceCopy(documentReferenceError)}</p>}
@@ -659,7 +713,12 @@ export function StudioView({
                   <RunProfileMenu ariaLabel={t("Thinking effort")} icon={<Brain size={12} />} value={displayedReasoningValue} options={reasoningControlOptions} disabled={composerBlocked || Boolean(activeTask)} onChange={(value) => setReasoningEffort((value || null) as ReasoningEffort | null)} align="right" />
                 </div>
               </div>
-              <div className="composer-send-group"><span>{canStop ? t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation") : "↵"}</span>{canStop ? <button type="button" className="send-button stop-button" aria-label={t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation")} aria-busy={stopping} disabled={stopping} onClick={() => void session.stop()}>{stopping ? <span className="send-spinner" /> : <Square size={13} fill="currentColor" />}</button> : <button className="send-button" aria-label={attachmentBlockReason ?? sendButtonLabel} disabled={activeTask ? !prompt.trim() || composerBlocked || !taskCanAcceptGuidance || Boolean(attachmentBlockReason) : ((!prompt.trim() && attachmentController.items.length === 0) || composerBlocked || Boolean(attachmentBlockReason))} onClick={() => void submit()}>{planning || confirmingPlan || (activeTask && taskSession.busy) || (!activeTask && running) ? <span className="send-spinner" /> : composerMode === "plan" ? <ListChecks size={17} /> : <ArrowUp size={17} />}</button>}</div>
+              <div className="composer-send-group"><span>{canStop ? t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation") : "↵"}</span>
+                {liveAvailable && !activeTask && composerMode === "chat" && !canStop && <button type="button" className="live-voice-launch"
+                  aria-label={locale === "zh" ? "实时语音对话" : "Live voice"} title={locale === "zh" ? "实时语音对话" : "Live voice"}
+                  aria-haspopup="dialog" aria-expanded={liveScope === conversationKey} disabled={composerBlocked}
+                  onClick={() => setLiveScope(conversationKey)}><AudioLines size={18} aria-hidden="true" /></button>}
+                {canStop ? <button type="button" className="send-button stop-button" aria-label={t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation")} aria-busy={stopping} disabled={stopping} onClick={() => void session.stop()}>{stopping ? <span className="send-spinner" /> : <Square size={13} fill="currentColor" />}</button> : <button className="send-button" aria-label={attachmentBlockReason ?? sendButtonLabel} disabled={activeTask ? !prompt.trim() || composerBlocked || !taskCanAcceptGuidance || Boolean(attachmentBlockReason) : ((!prompt.trim() && attachmentController.items.length === 0) || composerBlocked || Boolean(attachmentBlockReason))} onClick={() => void submit()}>{planning || confirmingPlan || (activeTask && taskSession.busy) || (!activeTask && running) ? <span className="send-spinner" /> : composerMode === "plan" ? <ListChecks size={17} /> : <ArrowUp size={17} />}</button>}</div>
             </div>
             {dragActive && <div className="composer-drop-overlay"><Paperclip size={18} /><span>{t("Drop files to attach")}</span></div>}
           </div>

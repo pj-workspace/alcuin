@@ -9,6 +9,8 @@ import type { ConversationAttachment } from "@/features/studio/thread-session-re
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { AttachmentPreviewDialog } from "./attachment-preview-dialog";
+import { saveAttachment, TextDocumentPreview } from "./text-document-preview";
+import { isPreviewableText } from "./text-preview-model";
 import { formatAttachmentSize } from "./attachment-upload-model";
 
 type Preview = { attachment: ConversationAttachment; url: string };
@@ -65,24 +67,20 @@ function MessageDocument({ attachment }: { attachment: ConversationAttachment })
     setFailed(false);
     try {
       const blob = await alcuinApi.getAttachmentContent(attachment.id);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = attachment.name;
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1_500);
+      saveAttachment(blob, attachment.name);
     } catch {
       setFailed(true);
     } finally { setBusy(false); }
   };
   const pages = metadata?.document?.page_count;
   return (
-    <button type="button" className="message-attachment-card" data-error={failed || undefined} title={attachment.name} onClick={() => void download()} disabled={busy}>
-      <span>{busy ? <LoaderCircle className="attachment-loader" size={15} /> : <FileText size={15} />}</span>
-      <div><strong>{attachment.name}</strong><small aria-live="polite">{failed ? t("Download failed · retry") : pages ? t("{size} · {pages} pages", { size: formatAttachmentSize(attachment.sizeBytes), pages }) : formatAttachmentSize(attachment.sizeBytes)}</small></div>
-      <Download size={13} />
-    </button>
+    <div className="message-document-actions">
+      <button type="button" className="message-attachment-card" data-error={failed || undefined} title={attachment.name} onClick={() => void download()} disabled={busy}>
+        <span>{busy ? <LoaderCircle className="attachment-loader" size={15} /> : <FileText size={15} />}</span>
+        <div><strong>{attachment.name}</strong><small aria-live="polite">{failed ? t("Download failed · retry") : pages ? t("{size} · {pages} pages", { size: formatAttachmentSize(attachment.sizeBytes), pages }) : formatAttachmentSize(attachment.sizeBytes)}</small></div>
+        <Download size={13} />
+      </button>
+      {isPreviewableText(attachment) && <TextDocumentPreview id={attachment.id} name={attachment.name} />}
+    </div>
   );
 }

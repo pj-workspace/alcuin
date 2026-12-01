@@ -300,6 +300,14 @@ See [ADR-0009](adr-0009-editable-artifact-resources.md) for durable editable Art
 See [ADR-0010](adr-0010-independent-artifacts-and-evidence.md) for separate chat/Artifact output, citation identity, sandboxed HTML, Word export, and durable Task model controls.
 See [Source evidence](source-evidence.md) for citation display, portable copying, bounded history recovery, and factuality boundaries.
 
+## Studio live voice
+
+The operator opens a call explicitly. Studio uses the provider catalog’s `realtime_voice` capability to offer the waveform in Chat. `POST /v1/media/realtime/sessions` accepts an audio SDP offer and a thread ID. The API checks workspace ownership, reads the thread’s pinned agent instructions, applicable rules and preferences, and includes visible text from the last eight messages, up to 1,000 characters per message. It exchanges the offer using the server-held credential and returns the SDP answer and effective voice model. Alcuin uses the unified WebRTC interface. [OpenAI WebRTC guide](https://developers.openai.com/api/docs/guides/realtime-webrtc)
+
+Audio travels on the WebRTC track. The data channel carries transcription, turn detection and playback events. An explicit interruption silences playback immediately, cancels the targeted response and clears queued output. The microphone retains its mute state. On a temporary disconnect, Studio keeps the call open for up to ten seconds. A terminal disconnect, hang-up or navigation releases the microphone. Tool execution stays in the text conversation, with its normal approvals and run history.
+
+Completed turns remain available for review within the conversation in the current tab. An interrupted reply is excluded. The user can append checked turns to the composer or upload a labeled text excerpt as a regular attachment. An attachment is bound to the thread when its message is sent.
+
 ## Remaining Decisions
 
 - Distributed worker leases, failover, and production recovery verification

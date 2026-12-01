@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,12 +29,24 @@ class ProviderModelConfig:
 @dataclass(frozen=True)
 class ProviderConfig:
     id: str
-    api_key: str | None
+    api_key: str | None = field(repr=False)
     base_url: str
     default_model: str
     protocol: str
     input_modalities: tuple[str, ...]
     models: tuple[ProviderModelConfig, ...]
+
+    @property
+    def realtime_voice(self) -> bool:
+        if self.id != "openai-compatible" or not self.api_key:
+            return False
+        try:
+            endpoint = urlsplit(self.base_url)
+        except ValueError:
+            return False
+        return endpoint.scheme == "https" and endpoint.netloc.lower() in {
+            "api.openai.com", "api.openai.com:443",
+        }
 
     def model(self, model_id: str) -> ProviderModelConfig | None:
         return next((model for model in self.models if model.id == model_id), None)
@@ -55,8 +68,10 @@ class Settings(BaseSettings):
     postgres_pool_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     signing_secret: str = "alcuin-development-signing-secret"
     cors_origins: str = "http://localhost:3000,http://localhost:3001"
-    openai_api_key: str | None = None
+    openai_api_key: str | None = Field(default=None, repr=False, exclude=True)
     openai_base_url: str = "https://api.openai.com/v1"
+    realtime_model: str = "gpt-realtime-2.1-mini"
+    realtime_transcription_model: str = "gpt-transcribe"
     openai_model: str = "gpt-4.1-mini"
     provider_mode: str = Field(
         default="responses", pattern="^(responses|chat_completions)$"
@@ -255,6 +270,7 @@ class Settings(BaseSettings):
         return [
             {
                 "id": provider.id,
+                "realtime_voice": provider.realtime_voice,
                 "configured": bool(provider.api_key),
                 "base_url": provider.base_url,
                 "default_model": provider.default_model,

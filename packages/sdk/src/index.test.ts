@@ -795,3 +795,21 @@ test("chat frames map back to canonical execution events", () => {
     },
   );
 });
+
+test("startRealtimeVoice negotiates audio for a workspace thread and forwards cancellation", async () => {
+  const controller = new AbortController();
+  const answer = { sdp: "answer", model: "realtime" };
+  const client = createAlcuinClient({
+    baseUrl: "https://example.test", workspaceId: "ws-a",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://example.test/v1/media/realtime/sessions");
+      assert.equal(init?.method, "POST");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws-a");
+      assert.equal(init?.signal, controller.signal);
+      assert.equal(init?.cache, "no-store");
+      assert.deepEqual(JSON.parse(String(init?.body)), { thread_id: "thread-a", sdp: "offer" });
+      return Response.json(answer);
+    },
+  });
+  assert.deepEqual(await client.startRealtimeVoice("thread-a", "offer", controller.signal), answer);
+});

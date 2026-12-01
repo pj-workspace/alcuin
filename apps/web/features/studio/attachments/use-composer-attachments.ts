@@ -1,54 +1,45 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
 import {
-  attachmentUploadReducer,
+  createAttachmentDraftStore,
   normalizedMediaType,
   validateAttachmentFiles,
 } from "./attachment-upload-model";
 import type { AttachmentValidationIssue, ComposerAttachment } from "./types";
 
-export function useComposerAttachments() {
-  const [items, dispatch] = useReducer(attachmentUploadReducer, []);
-  const itemsRef = useRef(items);
-  const inFlightRef = useRef(new Set<string>());
-  const removedUploadsRef = useRef(new Set<string>());
+// Browser-memory only. Upload completion follows the item even if its new-thread
+// draft was promoted or the originating Studio component unmounted.
+const drafts = createAttachmentDraftStore();
 
-  useEffect(() => { itemsRef.current = items; }, [items]);
-
-  useEffect(() => {
-    for (const item of items) {
-      if (item.status !== "queued" || inFlightRef.current.has(item.uploadId)) continue;
-      inFlightRef.current.add(item.uploadId);
-      dispatch({ type: "started", localId: item.localId, phase: item.kind === "document" ? "processing" : "uploading" });
-      void alcuinApi.uploadAttachment(item.file, item.uploadId)
-        .then(async (resource) => {
-          if (removedUploadsRef.current.has(item.uploadId)) {
-            await alcuinApi.deleteAttachment(resource.id).catch(() => undefined);
-            return;
-          }
-          dispatch({ type: "ready", localId: item.localId, resource });
-        })
-        .catch((reason) => {
-          if (removedUploadsRef.current.has(item.uploadId)) return;
-          dispatch({
-            type: "failed",
-            localId: item.localId,
-            message: reason instanceof Error ? reason.message : "Attachment upload failed",
-          });
-        })
-        .finally(() => { inFlightRef.current.delete(item.uploadId); });
+async function upload(scope: string, item: ComposerAttachment) {
+  drafts.update(scope, { type: "started", localId: item.localId, phase: item.kind === "document" ? "processing" : "uploading" });
+  try {
+    const resource = await alcuinApi.uploadAttachment(item.file, item.uploadId);
+    const owner = drafts.ownerOf(item.localId);
+    if (owner === undefined) {
+      // The user explicitly removed this item before its upload completed.
+      await alcuinApi.deleteAttachment(resource.id).catch(() => undefined);
+      return;
     }
-  }, [items]);
+    drafts.update(owner, { type: "ready", localId: item.localId, resource });
+  } catch (reason) {
+    const owner = drafts.ownerOf(item.localId);
+    if (owner !== undefined) drafts.update(owner, {
+      type: "failed", localId: item.localId,
+      message: reason instanceof Error ? reason.message : "Attachment upload failed",
+    });
+  }
+}
 
-  useEffect(() => () => {
-    for (const item of itemsRef.current) revokeObjectUrl(item.objectUrl);
-  }, []);
+export function useComposerAttachments(scopeKey: string) {
+  const snapshot = useCallback(() => drafts.get(scopeKey), [scopeKey]);
+  const items = useSyncExternalStore(drafts.subscribe, snapshot, snapshot);
 
   const addFiles = useCallback((fileList: File[] | FileList): AttachmentValidationIssue[] => {
-    const { accepted, issues } = validateAttachmentFiles(Array.from(fileList), itemsRef.current);
+    const { accepted, issues } = validateAttachmentFiles(Array.from(fileList), drafts.get(scopeKey));
     const next = accepted.map(({ file, kind }): ComposerAttachment => ({
       localId: `local-${crypto.randomUUID()}`,
       uploadId: crypto.randomUUID(),
@@ -63,43 +54,39 @@ export function useComposerAttachments() {
       error: null,
     }));
     if (next.length > 0) {
-      itemsRef.current = [...itemsRef.current, ...next];
-      dispatch({ type: "queued", attachments: next });
+      drafts.update(scopeKey, { type: "queued", attachments: next });
+      for (const item of next) void upload(scopeKey, item);
     }
     return issues;
-  }, []);
+  }, [scopeKey]);
 
   const retry = useCallback((localId: string) => {
-    const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+    const item = drafts.get(scopeKey).find((candidate) => candidate.localId === localId);
     if (!item || item.status !== "error") return;
-    removedUploadsRef.current.delete(item.uploadId);
-    dispatch({ type: "retry", localId });
-  }, []);
+    void upload(scopeKey, item);
+  }, [scopeKey]);
 
   const remove = useCallback((localId: string) => {
-    const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+    const item = drafts.get(scopeKey).find((candidate) => candidate.localId === localId);
     if (!item) return;
-    removedUploadsRef.current.add(item.uploadId);
     revokeObjectUrl(item.objectUrl);
-    itemsRef.current = itemsRef.current.filter((candidate) => candidate.localId !== localId);
-    dispatch({ type: "removed", localId });
+    drafts.update(scopeKey, { type: "removed", localId });
     if (item.resource) void alcuinApi.deleteAttachment(item.resource.id).catch(() => undefined);
-  }, []);
-
-  const clearAccepted = useCallback(() => {
-    for (const item of itemsRef.current) revokeObjectUrl(item.objectUrl);
-    itemsRef.current = [];
-    dispatch({ type: "cleared" });
-  }, []);
+  }, [scopeKey]);
 
   const readyResources = useMemo(
-    () => items.flatMap((item) => item.status === "ready" && item.resource ? [item.resource] : []),
+    () => items.flatMap(item => item.status === "ready" && item.resource ? [item.resource] : []),
     [items],
   );
+
+  const clearAccepted = useCallback((ids: readonly string[], acceptedScope = scopeKey) => {
+    drafts.clearAccepted(acceptedScope, ids);
+  }, [scopeKey]);
 
   return {
     items,
     addFiles,
+    promoteScope: drafts.promote,
     retry,
     remove,
     clearAccepted,

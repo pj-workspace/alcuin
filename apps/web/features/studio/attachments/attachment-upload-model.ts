@@ -110,3 +110,48 @@ export function formatAttachmentSize(sizeBytes: number): string {
   if (sizeBytes < 1024 * 1024) return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
   return `${(sizeBytes / (1024 * 1024)).toFixed(sizeBytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
 }
+
+export function createAttachmentDraftStore() {
+  const empty: ComposerAttachment[] = [];
+  const scopes = new Map<string, ComposerAttachment[]>();
+  const listeners = new Set<() => void>();
+  const get = (scope: string) => scopes.get(scope) ?? empty;
+  const publish = () => { for (const listener of listeners) listener(); };
+  const update = (scope: string, action: AttachmentUploadAction) => {
+    const next = attachmentUploadReducer(get(scope), action);
+    if (next.length) scopes.set(scope, next);
+    else scopes.delete(scope);
+    publish();
+  };
+  const ownerOf = (localId: string) => {
+    for (const [scope, items] of scopes) {
+      if (items.some((item) => item.localId === localId)) return scope;
+    }
+    return undefined;
+  };
+  const promote = (from: string, to: string) => {
+    const source = scopes.get(from);
+    if (from === to || !source) return;
+    scopes.delete(from);
+    scopes.set(to, [...get(to), ...source]);
+    publish();
+  };
+  const clearAccepted = (scope: string, ids: readonly string[]) => {
+    const accepted = new Set(ids);
+    const previous = get(scope);
+    const next = previous.filter((item) => {
+      if (!item.resource || !accepted.has(item.resource.id)) return true;
+      if (item.objectUrl) URL.revokeObjectURL(item.objectUrl);
+      return false;
+    });
+    if (next.length === previous.length) return;
+    if (next.length) scopes.set(scope, next);
+    else scopes.delete(scope);
+    publish();
+  };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  return { get, update, ownerOf, promote, clearAccepted, subscribe };
+}

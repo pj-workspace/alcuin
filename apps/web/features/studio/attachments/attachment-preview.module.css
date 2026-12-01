@@ -1,0 +1,23 @@
+.textDialog {
+  margin: auto;
+  padding: 0;
+  width: min(42rem, 92vw);
+  max-height: 85dvh;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--surface-strong);
+}
+.textDialog::backdrop { background: rgb(0 0 0 / 45%); }
+.panel { display: grid; gap: 12px; padding: 18px; }
+.panel header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.panel strong { overflow-wrap: anywhere; }
+.panel pre { margin: 0; padding: 12px; max-height: 58dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; }
+.icon, .download { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 5px; color: inherit; background: transparent; border: 0; border-radius: 5px; cursor: pointer; }
+.download { justify-self: start; color: var(--ultramarine); }
+.icon, .download { min-height: 32px; min-width: 32px; }
+@media (pointer: coarse) {
+  :global(.composer-attachment-visual):has(.icon) { height: 44px; }
+  :global(.composer-attachment-visual) .icon { width: 100%; }
+  .icon, .download { min-height: 44px; min-width: 44px; }
+}

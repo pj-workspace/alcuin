@@ -125,6 +125,7 @@ from .context_composition import (
     persisted_user_parts,
     public_context_assembly,
 )
+from .media_routes import create_media_router
 from .security import RequestScope, configured_secrets, issue_embed_token, redact_text, resolve_scope
 from .chat_sse import project_execution_event
 from .tools import ToolExecutor, ToolRegistry
@@ -281,6 +282,7 @@ def create_app(
             tool_executor=tool_executor, transport=provider_transport,
         ),
     )
+    app.include_router(create_media_router(repository, settings, provider_transport))
     app.include_router(create_task_router(app.state.task_service))
 
     def missing(resource: str) -> HTTPException:
