@@ -135,6 +135,17 @@ class ImageGenerationSource(StrictModel):
     prompt: str = Field(min_length=1, max_length=4000)
 
 
+class EditedImageSource(StrictModel):
+    attachment_id: str
+    thread_id: str
+    name: str = Field(min_length=1, max_length=180)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ImageEditGenerationSource(ImageGenerationSource):
+    source: EditedImageSource
+
+
 class AttachmentResource(StrictModel):
     id: str
     workspace_id: str
@@ -144,7 +155,7 @@ class AttachmentResource(StrictModel):
     size_bytes: int = Field(gt=0)
     status: Literal["ready"] = "ready"
     document: AttachmentDocumentMetadata | None = None
-    generation: ImageGenerationSource | None = None
+    generation: ImageEditGenerationSource | ImageGenerationSource | None = None
     created_at: str
     expires_at: str
 

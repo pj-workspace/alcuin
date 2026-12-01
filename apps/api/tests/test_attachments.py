@@ -437,6 +437,26 @@ def test_staged_attachment_can_be_deleted_once() -> None:
         )
 
 
+def test_full_attachment_digest_precondition_checks_the_bytes_before_returning_them() -> None:
+    with attachment_client() as (client, _, _):
+        content = b"Exact original for source verification"
+        saved = upload(client, upload_id="digest-source", name="source.txt", content=content, media_type="text/plain")
+        assert saved.status_code == 201
+        url = f"/v1/attachments/{saved.json()['id']}/content"
+        digest = hashlib.sha256(content).hexdigest()
+        def read(checksum: str, *, workspace: str = HEADERS["X-Alcuin-Workspace"], preview: bool = False):
+            return client.get(url, headers={"X-Alcuin-Workspace": workspace, "X-Alcuin-Expected-SHA256": checksum},
+                              params={"preview": preview})
+        assert read(digest.upper()).content == content
+        for incorrect in ("", "not-a-digest", "f" * 64):
+            response = read(incorrect)
+            assert response.status_code == 412
+            assert response.headers["cache-control"] == "private, no-store"
+            assert content not in response.content
+        assert read(digest, workspace="ws_other").status_code == 404
+        assert read(digest, preview=True).status_code == 400
+
+
 def test_bounded_text_preview_preserves_raw_bytes_and_workspace_authorization() -> None:
     boundary = 65_536
     with attachment_client() as (client, _, _):

@@ -85,3 +85,19 @@
   margin: 0; padding: 6px 12px; border-inline-start: 2px solid var(--line);
   max-height: 28dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+
+.previewCaption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.previewCaption span { font-size: 12px; overflow-wrap: anywhere; color: rgba(255,255,255,.76); }
+.previewCaption button, .originalLink, .originalStatus button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 36px; padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,.25);
+  background: transparent; color: inherit; cursor: pointer; font-size: 13px; overflow-wrap: anywhere;
+}
+.originalLink { margin-top: 8px; }
+.originalStatus { display: grid; gap: 12px; place-content: center; min-height: 12rem; padding: 18px; }
+@media (pointer: coarse) {
+  .previewCaption button, .originalLink, .originalStatus button { min-height: 44px; }
+}
+
+dialog.lightbox { box-sizing: border-box; margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; }
+dialog.lightbox::backdrop { background: transparent; }

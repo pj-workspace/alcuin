@@ -124,6 +124,8 @@ After configuring the official OpenAI connection with an API key or the local va
 
 The preview shows the 1024 × 1024 JPEG, its original description and model. Choose **Download image** or **Attach to draft**. Send the draft using an image-capable chat model to save the attachment in the conversation. Reopen a sent image to inspect its description and model. If you refresh after generation completes, Studio can reopen the saved preview in the same tab while the attachment is still staged.
 
+To change a picture you already sent, open it in its conversation and choose **Edit this image**. Enter a change such as “make the cup white” and choose **Generate edit**. Switch between **Original** and **Edited** to compare. You can download the edit or attach it to your draft. When you reopen a sent edit, **View original** takes you back to the exact picture it used.
+
 ### Talk to your agent
 
 In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.

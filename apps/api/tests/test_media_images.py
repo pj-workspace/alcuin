@@ -202,3 +202,93 @@ def test_upstream_failures_do_not_echo_sensitive_content():
             assert result.status_code == expected
             assert KEY not in result.text and PROMPT not in result.text
         assert not outcomes
+
+
+@pytest.mark.parametrize(("extension", "mime", "encoded"), [
+    ("jpg", "image/jpeg", JPEG64),
+    ("png", "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAD0lEQVR4nGNgYPgLRmAKABfGA/UJtwtdAAAAAElFTkSuQmCC"),
+    ("webp", "image/webp", "UklGRjgAAABXRUJQVlA4ICwAAACQAQCdASoCAAIAAgA0JaACdLoAA5gA/vmTb/+QH/+QH/+QH/8gP+IXeyAwAA=="),
+], ids=["jpeg", "png", "webp"])
+def test_edit_sent_image_dispatches_once_and_preserves_original(extension, mime, encoded):
+    import hashlib
+    from email import policy
+    from email.parser import BytesParser
+
+    original_name = f"original.{extension}"
+    source_bytes = base64.b64decode(encoded)
+    prompt = "把杯子变成红色"
+    attempts = []
+
+    def upstream(request):
+        if request.url.host == "provider.test":
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text='data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+        assert str(request.url) == "https://api.openai.com/v1/images/edits"
+        assert request.headers["Authorization"] == f"Bearer {KEY}"
+        envelope = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+        parts = list(BytesParser(policy=policy.default).parsebytes(envelope + request.content).iter_parts())
+        fields = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in parts}
+        assert len(parts) == 7
+        assert fields == {"image": source_bytes, "prompt": prompt.encode(), "model": b"gpt-image-2.6-flare",
+                          "size": b"auto", "quality": b"low", "n": b"1", "output_format": b"jpeg"}
+        [file_part] = [p for p in parts if p.get_filename()]
+        assert file_part.get_content_type() == mime
+        assert original_name.encode() not in request.content
+        attempts.append(request.url.path)
+        if len(attempts) == 1:
+            return httpx.Response(502, text=KEY)
+        return httpx.Response(200, json={"data": [{"b64_json": JPEG64}]})
+
+    with media_client(upstream) as (client, store):
+        source = upload(client, upload_id="edit-source", name=original_name, content=source_bytes, media_type=mime)
+        doc = upload(client, upload_id="document", name="notes.txt", content=b"notes", media_type="text/plain")
+        assert source.status_code == doc.status_code == 201
+        aid, did = source.json()["id"], doc.json()["id"]
+        tid = create_thread(client)["id"]
+        path = f"/v1/threads/{tid}/attachments/{aid}/image-edits"
+        payload = {"prompt": prompt}
+        assert client.post(path, headers=HEADERS, json=payload).status_code == 404
+        run = client.post(f"/v1/threads/{tid}/runs", headers=HEADERS,
+                          json={"input": "Inspect.", "attachment_ids": [aid, did]})
+        assert run.status_code == 202, run.text
+        assert wait_for_terminal_run(client, run.json()["id"])["status"] == "completed"
+        thread_path = f"/v1/threads/{tid}"
+        before = client.get(thread_path, headers=HEADERS).json()["messages"]
+        assert client.post(path.replace(tid, create_thread(client)["id"]), headers=HEADERS, json=payload).status_code == 404
+        assert client.post(path.replace(aid, "invalid"), headers=HEADERS, json=payload).status_code == 404
+        assert client.post(path, headers=OTHER, json=payload).status_code == 404
+        assert client.post(path.replace(aid, did), headers=HEADERS, json=payload).status_code == 415
+        origin = "http://localhost:3000"
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={"agent_id": "agt_starter", "origin": origin})
+        embed = {"Authorization": f"Bearer {session.json()['token']}", "Origin": origin}
+        assert client.post(path, headers=embed, json=payload).status_code == 403
+        for extra in ({"url": "https://invalid.test/"}, {"image": "bytes"}, {"path": "local.jpg"}, {"prompt": KEY}):
+            rejected = client.post(path, headers=HEADERS, json=payload | extra)
+            assert rejected.status_code == 422 and KEY not in rejected.text
+        assert not attempts
+        failed = client.post(path, headers=HEADERS, json=payload)
+        assert failed.status_code == 502 and KEY not in failed.text and len(attempts) == 1
+        result = client.post(path, headers=HEADERS, json=payload)
+        assert result.status_code == 201, result.text
+        assert result.headers["Cache-Control"] == "private, no-store"
+        edited = result.json()["attachment"]
+        assert edited["name"].startswith("original-edit-") and edited["name"].endswith(".jpg")
+        assert edited["id"] != aid
+        assert edited["generation"]["source"] == {
+            "thread_id": tid, "attachment_id": aid, "name": original_name,
+            "sha256": hashlib.sha256(source_bytes).hexdigest(),
+        }
+        staged_path = f"/v1/attachments/{edited['id']}"
+        assert client.get(staged_path, params={"staged": True}, headers=HEADERS).json() == edited
+        assert client.get(thread_path, headers=HEADERS).json()["messages"] == before
+        assert client.get(f"/v1/attachments/{aid}/content", headers=HEADERS).content == source_bytes
+        assert len(attempts) == 2
+
+        with store.connection:
+            store.connection.execute(
+                "UPDATE attachment_blobs SET content = ? WHERE workspace_id = ? AND attachment_id = ?",
+                (source_bytes + b"changed", "ws_demo", aid),
+            )
+        corrupted = client.post(path, headers=HEADERS, json=payload)
+        assert corrupted.status_code == 409
+        assert len(attempts) == 2

@@ -113,7 +113,7 @@ class AttachmentService:
         filename: str,
         declared_media_type: str | None,
         content: bytes,
-        generation: dict[str, str] | None = None,
+        generation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not _UPLOAD_ID_PATTERN.fullmatch(upload_id.strip()):
             raise AttachmentUploadError(

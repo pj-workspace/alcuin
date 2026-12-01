@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import re
@@ -754,6 +755,7 @@ def create_app(
         attachment_id: str,
         scope: ScopeDependency,
         preview: bool = False,
+        expected_sha256: Annotated[str | None, Header(alias="X-Alcuin-Expected-SHA256")] = None,
     ) -> Response:
         require_workspace_operator(scope)
         if preview:
@@ -762,6 +764,13 @@ def create_app(
             attachment = repository.get_attachment_blob(scope.workspace_id, attachment_id)
         if attachment is None:
             raise missing("Attachment")
+        if expected_sha256 is not None:
+            if preview:
+                raise HTTPException(400, "Verify the digest against the complete attachment")
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256) or not hmac.compare_digest(
+                hashlib.sha256(attachment["content"]).hexdigest(), expected_sha256.lower()
+            ):
+                raise HTTPException(412, "Attachment content does not match", headers={"Cache-Control": "private, no-store"})
         preview_headers = {}
         if preview:
             if not is_previewable_text(attachment):

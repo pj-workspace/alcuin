@@ -11,6 +11,7 @@ import { useContext, useEffect, useState } from "react";
 import type { ConversationAttachment } from "@/features/studio/thread-session-reducer";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
+import { SentImageEditContext } from "./sent-image-edit-context";
 import { AttachmentPreviewDialog } from "./attachment-preview-dialog";
 import { saveAttachment, TextDocumentPreview } from "./text-document-preview";
 import { isPreviewableText } from "./text-preview-model";
@@ -18,22 +19,29 @@ import { formatAttachmentSize } from "./attachment-upload-model";
 
 import styles from "./attachment-preview.module.css";
 
-type Preview = { attachment: ConversationAttachment; url: string };
+type Preview = { attachment: ConversationAttachment; url: string; trigger: HTMLButtonElement; scope: string | undefined };
 
 export function MessageAttachments({ attachments }: { attachments: ConversationAttachment[] }) {
+  const edit = useContext(SentImageEditContext);
   const [preview, setPreview] = useState<Preview | null>(null);
   if (attachments.length === 0) return null;
   return <>
     <div className="message-attachments" data-count={Math.min(attachments.length, 4)}>
       {attachments.map((attachment) => attachment.kind === "image" ? (
-        <MessageImage key={attachment.id} attachment={attachment} onPreview={(url) => setPreview({ attachment, url })} />
+        <MessageImage key={attachment.id} attachment={attachment} onPreview={(url, trigger) => setPreview({ attachment, url, trigger, scope: edit?.threadId })} />
       ) : <MessageDocument key={attachment.id} attachment={attachment} />)}
     </div>
-    {preview && attachments.some(item => item.id === preview.attachment.id) && <AttachmentPreviewDialog key={preview.attachment.id} attachmentId={preview.attachment.id} name={preview.attachment.name} url={preview.url} onClose={() => setPreview(null)} />}
+    {preview && attachments.some(item => item.id === preview.attachment.id) && createPortal(
+      <AttachmentPreviewDialog key={preview.attachment.id}
+        attachmentId={preview.attachment.id} name={preview.attachment.name} url={preview.url}
+        edit={preview.scope === edit?.threadId ? edit : null}
+        onClose={(restoreFocus = true) => { setPreview(null); if (restoreFocus) requestAnimationFrame(() => preview.trigger.focus({ preventScroll: true })); }}/>,
+      document.body,
+    )}
   </>;
 }
 
-function MessageImage({ attachment, onPreview }: { attachment: ConversationAttachment; onPreview: (url: string) => void }) {
+function MessageImage({ attachment, onPreview }: { attachment: ConversationAttachment; onPreview: (url: string, trigger: HTMLButtonElement) => void }) {
   const { t } = useI18n();
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -48,7 +56,7 @@ function MessageImage({ attachment, onPreview }: { attachment: ConversationAttac
     return () => { active = false; if (nextUrl) URL.revokeObjectURL(nextUrl); };
   }, [attachment.id]);
   return (
-    <button type="button" className="message-image" data-loading={!url && !failed || undefined} onClick={() => { if (url) onPreview(url); }} aria-label={t("Preview {name}", { name: attachment.name })} disabled={!url}>
+    <button type="button" className="message-image" data-loading={!url && !failed || undefined} onClick={event => { if (url) onPreview(url, event.currentTarget); }} aria-label={t("Preview {name}", { name: attachment.name })} disabled={!url}>
       {url ? <NextImage src={url} alt={attachment.name} width={220} height={150} unoptimized />
         : failed ? <span className="message-attachment-fallback"><ImageIcon size={17} />{t("Preview unavailable")}</span>
           : <LoaderCircle className="attachment-loader" size={16} />}
