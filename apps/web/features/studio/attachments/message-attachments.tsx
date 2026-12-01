@@ -29,7 +29,7 @@ export function MessageAttachments({ attachments }: { attachments: ConversationA
         <MessageImage key={attachment.id} attachment={attachment} onPreview={(url) => setPreview({ attachment, url })} />
       ) : <MessageDocument key={attachment.id} attachment={attachment} />)}
     </div>
-    {preview && <AttachmentPreviewDialog name={preview.attachment.name} url={preview.url} onClose={() => setPreview(null)} />}
+    {preview && attachments.some(item => item.id === preview.attachment.id) && <AttachmentPreviewDialog key={preview.attachment.id} attachmentId={preview.attachment.id} name={preview.attachment.name} url={preview.url} onClose={() => setPreview(null)} />}
   </>;
 }
 

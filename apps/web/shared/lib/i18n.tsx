@@ -113,6 +113,8 @@ const zh = {
   "Sources": "来源",
   "Source": "来源",
   "Attach images": "添加图片",
+  "AI-generated": "AI 生成",
+  "Original prompt": "原提示词",
   "Attach files": "添加文件",
   "Attached files": "已添加文件",
   "Queued": "等待上传",

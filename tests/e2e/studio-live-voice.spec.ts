@@ -285,7 +285,7 @@ test("Studio preserves chosen voice turns as a scoped source after sending and r
   ]));
   expect(JSON.stringify(userMessages)).not.toContain(lines[0]);
   await page.reload();
-  const source = page.getByRole("button").filter({ has: page.getByText(attachment.name, { exact: true }) });
+  const source = page.getByRole("button", { name: (zh ? "下载 " : "Download ") + attachment.name, exact: true });
   await expect(source).toBeVisible();
   const downloading = page.waitForEvent("download");
   await source.click();

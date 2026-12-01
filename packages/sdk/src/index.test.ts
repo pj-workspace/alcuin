@@ -951,3 +951,61 @@ test("startRealtimeVoice negotiates audio for a workspace thread and forwards ca
   });
   assert.deepEqual(await client.startRealtimeVoice("thread-a", "offer", controller.signal), answer);
 });
+
+test("image generation sends only the description and returns the saved attachment provenance", async () => {
+  const prompt = "海上的灯塔\nA lighthouse at dusk";
+  const model = "gpt-image-2.6-flare";
+  const attachment = { id: "att_generated", generation: { provider: "openai", prompt, model } };
+  const controller = new AbortController();
+  const calls: Request[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_images",
+    fetch: async (url, init) => {
+      assert.equal(init?.signal, controller.signal);
+      calls.push(new Request(url, init));
+      return Response.json({ attachment, prompt, model }, { status: 201 });
+    },
+  });
+
+  assert.deepEqual(await client.generateImage(prompt, controller.signal), { attachment, prompt, model });
+  assert.equal(calls.length, 1);
+  const [request] = calls;
+  assert.equal(request!.url, "https://agents.example.test/v1/media/images");
+  assert.equal(request!.method, "POST");
+  assert.equal(request!.cache, "no-store");
+  assert.equal(request!.headers.get("X-Alcuin-Workspace"), "ws_images");
+  assert.equal(request!.headers.get("Content-Type"), "application/json");
+  assert.deepEqual(await request!.json(), { prompt });
+});
+
+test("staged recovery requests metadata once, forwards an optional digest and preserves error status", async () => {
+  const controller = new AbortController();
+  const digest = "0a".repeat(32);
+  const attachment = { id: "att/image ?", kind: "image" };
+  const statuses = [200, 200, 404, 409, 410, 412];
+  const calls: Request[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_images",
+    fetch: async (url, init) => {
+      assert.equal(init?.signal, controller.signal);
+      calls.push(new Request(url, init));
+      const status = statuses[calls.length - 1]!;
+      return Response.json(status === 200 ? attachment : { detail: "Unavailable" }, { status });
+    },
+  });
+  assert.deepEqual(await client.getStagedAttachment(attachment.id, controller.signal), attachment);
+  assert.deepEqual(await client.getStagedAttachment(attachment.id, controller.signal, digest), attachment);
+  for (const status of statuses.slice(2)) {
+    await assert.rejects(client.getStagedAttachment(attachment.id, controller.signal, digest),
+      (error: unknown) => error instanceof AlcuinApiError && error.status === status);
+  }
+  assert.equal(calls.length, statuses.length);
+  for (const [index, request] of calls.entries()) {
+    assert.equal(request.url, "https://agents.example.test/v1/attachments/att%2Fimage%20%3F?staged=true");
+    assert.equal(request.method, "GET");
+    assert.equal(request.body, null);
+    assert.equal(request.cache, "no-store");
+    assert.equal(request.headers.get("X-Alcuin-Workspace"), "ws_images");
+    assert.equal(request.headers.get("X-Alcuin-Expected-SHA256"), index > 0 ? digest : null);
+  }
+});

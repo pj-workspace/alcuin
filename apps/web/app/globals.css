@@ -426,6 +426,23 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color
 .message-document-actions { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
 .message-document-actions > .message-attachment-card { grid-column: auto; }
 .composer-send-group:has(.live-voice-launch) > span { width: auto; }
+[data-image-phase] { position: relative; }
+[data-image-phase]:not([data-image-phase="editing"])::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ultramarine);
+}
+[data-image-phase="ready"]::after { background: var(--success); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-image-phase="generating"]::after { animation: image-active-dot 1.3s ease-in-out infinite alternate; }
+}
+@keyframes image-active-dot { to { transform: scale(.74); opacity: .45; } }
+[data-image-phase="failed"]::after { background: var(--danger); }
 .live-voice-launch {
   display: grid;
   place-items: center;
@@ -921,6 +938,7 @@ pre.artifact-plain-content { padding: 14px; overflow: auto; border: 1px solid va
   .composer .composer-tools { flex-wrap: nowrap; gap: 3px; }
   .composer .context-chip, .composer .composer-control-divider, .composer .run-profile-controls, .composer-send-group > span, .composer-hint { display: none; }
   .composer-tool { width: 40px; height: 44px; flex-shrink: 0; }
+  .composer-tool.image-generation-launch { width: 44px; }
   .composer-tool svg { width: 19px; height: 19px; }
   .composer-mode-switch { border: 0; padding: 2px; gap: 0; border-radius: 12px; background: var(--panel); }
   .composer-mode-switch button { min-width: 44px; min-height: 40px; padding: 0 8px; font-size: 12px; border-radius: 9px; }
@@ -952,4 +970,14 @@ pre.artifact-plain-content { padding: 14px; overflow: auto; border: 1px solid va
   .composer-attachment-state > span, .composer-attachment[data-status="uploading"] .composer-attachment-state svg, .composer-attachment[data-status="processing"] .composer-attachment-state svg, .attachment-loader { animation: none !important; }
   .artifact-workspace-surface, .artifact-editor, .artifact-state-chip, .artifact-editor-notice, .artifact-resource-switcher button.active::after, .artifact-loading, .artifact-html-panel:not([hidden]), .artifact-preview-status .lucide-loader-circle { animation: none !important; }
   .artifact-state-chip[data-state="busy"] svg, .artifact-live-label > span { animation: none !important; }
+}
+
+@media (max-width: 420px) {
+  .composer:has(.image-generation-launch) .mobile-settings-trigger { width: 44px; }
+  .composer:has(.image-generation-launch) .mobile-settings-trigger > span { display: none; }
+}
+@media (max-width: 350px) {
+  .composer-wrap:has(.image-generation-launch) { width: calc(100% - 8px); }
+  .composer:has(.image-generation-launch) .composer-footer { padding-inline: 4px; gap: 2px; }
+  .composer:has(.image-generation-launch) .composer-mode-switch button { min-width: 36px; padding-inline: 4px; }
 }

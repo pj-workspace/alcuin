@@ -79,6 +79,7 @@ export interface ProviderModelProfile {
 
 export interface ProviderStatus {
   realtime_voice?: boolean;
+  image_generation?: boolean;
   id: string;
   configured: boolean;
   base_url: string | null;
@@ -164,6 +165,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       method: "POST", body: JSON.stringify({ thread_id: threadId, sdp }), signal, cache: "no-store",
     }),
   listProviders: () => request<ProviderStatus[]>("/v1/providers"),
+  generateImage: (prompt: string, signal?: AbortSignal) =>
+    request<{ attachment: AttachmentResource; model: string; prompt: string }>("/v1/media/images", {
+      method: "POST", body: JSON.stringify({ prompt }), cache: "no-store", signal,
+    }),
   getRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${runId}`, { signal }),
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),
   previewCitation: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
@@ -282,8 +287,8 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     }
     return response.json() as Promise<AttachmentResource>;
   },
-  getAttachment: (attachmentId: string) =>
-    request<AttachmentResource>(`/v1/attachments/${resourceId(attachmentId)}`),
+  getAttachment: (attachmentId: string, signal?: AbortSignal) =>
+    request<AttachmentResource>(`/v1/attachments/${resourceId(attachmentId)}`, { cache: "no-store", signal }),
   readAttachmentSource: (threadId: string, attachmentId: string, offset: number, signal?: AbortSignal) =>
     request<AttachmentSourcePage>(`/v1/threads/${resourceId(threadId)}/attachments/${resourceId(attachmentId)}/passage-source?offset=${offset}`, {
       cache: "no-store", signal,
@@ -298,6 +303,11 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       body: JSON.stringify({ quote, occurrence }),
       cache: "no-store",
       signal,
+    }),
+  getStagedAttachment: (attachmentId: string, signal?: AbortSignal, expectedSha256?: string) =>
+    request<AttachmentResource>(`/v1/attachments/${resourceId(attachmentId)}?staged=true`, {
+      cache: "no-store", signal,
+      headers: expectedSha256 ? { "X-Alcuin-Expected-SHA256": expectedSha256 } : {},
     }),
   getAttachmentContent: async (attachmentId: string, signal?: AbortSignal) => {
     const response = await fetchImpl(`${baseUrl}/v1/attachments/${resourceId(attachmentId)}/content`, {

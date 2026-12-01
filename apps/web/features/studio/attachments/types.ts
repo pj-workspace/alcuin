@@ -5,7 +5,7 @@ export type ComposerAttachmentStatus = "queued" | "uploading" | "processing" | "
 export interface ComposerAttachment {
   localId: string;
   uploadId: string;
-  file: File;
+  file: File | null;
   kind: AttachmentKind;
   name: string;
   mediaType: string;

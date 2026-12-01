@@ -328,6 +328,14 @@ See [ADR-0009](adr-0009-editable-artifact-resources.md) for durable editable Art
 See [ADR-0010](adr-0010-independent-artifacts-and-evidence.md) for separate chat/Artifact output, citation identity, sandboxed HTML, Word export, and durable Task model controls.
 See [Source evidence](source-evidence.md) for citation display, portable copying, bounded history recovery, and factuality boundaries.
 
+## Studio image generation
+
+The provider catalog exposes `image_generation` when the official OpenAI endpoint has a configured key. A workspace operator submits `POST /v1/media/images` with a single `prompt` of up to 4,000 characters. Embed credentials cannot start generation. The API rejects recognized credentials in prompts and sends only the explicit description and fixed image settings to OpenAI. It requests one 1024 × 1024 JPEG from `gpt-image-2.6-flare` and returns HTTP 201 with the attachment, prompt and model. The attachment’s `generation` metadata records the provider, model and description used for that request. [OpenAI Images API](https://developers.openai.com/api/reference/resources/images/methods/generate)
+
+The image starts as a workspace-owned staged attachment with the configured attachment lifetime (24 hours by default). Studio keeps the completed attachment ID for the conversation in tab storage. Reopening the preview reads metadata via `GET /v1/attachments/{id}?staged=true`. This operator-only lookup returns 404 for a missing or other-workspace attachment, 409 for a bound or non-ready attachment, and 410 for an expired staged attachment. Clients can supply `X-Alcuin-Expected-SHA256` to check a known digest (412 for a mismatch). The lookup returns metadata with private, no-store caching. Loading the JPEG uses the separate attachment content endpoint. Neither read starts another generation.
+
+Sending its attachment ID in a conversation Run binds the saved image to the user message. A sent image uses the ordinary attachment metadata and content reads, including after reopening the thread. A separately uploaded copy has its own attachment record and does not inherit generation metadata.
+
 ## Studio live voice
 
 The operator opens a call explicitly. Studio uses the provider catalog’s `realtime_voice` capability to offer the waveform in Chat. `POST /v1/media/realtime/sessions` accepts an audio SDP offer and a thread ID. The API checks workspace ownership, reads the thread’s pinned agent instructions, applicable rules and preferences, and includes visible text from the last eight messages, up to 1,000 characters per message. It exchanges the offer using the server-held credential and returns the SDP answer and effective voice model. Alcuin uses the unified WebRTC interface. [OpenAI WebRTC guide](https://developers.openai.com/api/docs/guides/realtime-webrtc)

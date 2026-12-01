@@ -37,7 +37,7 @@ class ProviderConfig:
     models: tuple[ProviderModelConfig, ...]
 
     @property
-    def realtime_voice(self) -> bool:
+    def supports_official_media(self) -> bool:
         if self.id != "openai-compatible" or not self.api_key:
             return False
         try:
@@ -47,6 +47,10 @@ class ProviderConfig:
         return endpoint.scheme == "https" and endpoint.netloc.lower() in {
             "api.openai.com", "api.openai.com:443",
         }
+
+    @property
+    def realtime_voice(self) -> bool:
+        return self.supports_official_media
 
     def model(self, model_id: str) -> ProviderModelConfig | None:
         return next((model for model in self.models if model.id == model_id), None)
@@ -271,6 +275,7 @@ class Settings(BaseSettings):
             {
                 "id": provider.id,
                 "realtime_voice": provider.realtime_voice,
+                "image_generation": provider.supports_official_media,
                 "configured": bool(provider.api_key),
                 "base_url": provider.base_url,
                 "default_model": provider.default_model,

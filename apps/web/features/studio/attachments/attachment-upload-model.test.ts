@@ -8,6 +8,7 @@ import {
   classifyAttachment,
   createAttachmentDraftStore,
   validateAttachmentFiles,
+  validateGeneratedImage,
 } from "./attachment-upload-model.ts";
 import type { ComposerAttachment } from "./types.ts";
 
@@ -90,4 +91,22 @@ test("uploads follow new conversation promotion and remain scoped after acceptan
   assert.deepEqual(drafts.get("thread-a").map(item => item.resource?.id), [resource.id]);
   drafts.clearAccepted("thread-a", [resource.id]);
   assert.equal(drafts.ownerOf(source.localId), undefined);
+});
+
+test("adopts only ready generated images and applies composer limits without double-counting retries", () => {
+  const file = new File(["image"], "generated.png", { type: "image/png" });
+  const item = draft(file, "image");
+  const resource: AttachmentResource = {
+    id: "att-image", workspace_id: "studio", name: file.name, kind: "image",
+    media_type: file.type, size_bytes: file.size, status: "ready",
+    generation: { provider: "openai", model: "image-model", prompt: "blue sky" },
+    created_at: "", expires_at: "",
+  };
+  assert.equal(validateGeneratedImage(resource, []), null);
+  assert.equal(validateGeneratedImage({ ...resource, generation: null }, []), "unsupported_type");
+  assert.equal(validateGeneratedImage({ ...resource, media_type: "text/plain" }, []), "unsupported_type");
+  assert.equal(validateGeneratedImage({ ...resource, size_bytes: 6 * 1024 * 1024 }, []), "too_large");
+  assert.equal(validateGeneratedImage(resource, Array(4).fill(item)), "too_many");
+  assert.equal(validateGeneratedImage(resource, Array(4).fill({ ...item, resource })), null);
+  assert.equal(validateGeneratedImage(resource, [{ ...item, sizeBytes: 20 * 1024 * 1024 }]), "total_too_large");
 });

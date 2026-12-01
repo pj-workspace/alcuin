@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import base64
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 import psycopg
+from starlette.types import ASGIApp, Receive, Scope, Send
 from alcuin_knowledge import KnowledgeChunk, KnowledgeHit, KnowledgeService
-from alcuin_api.config import Settings
+from alcuin_api.config import ProviderConfig, Settings
 from alcuin_api.main import create_app
 from alcuin_storage import PostgresStore
 from alcuin_operations_copilot import operations_demo_adapter, seed_operations_demo
@@ -95,7 +100,30 @@ class MemoryKnowledgeIndex:
         return None
 
 
-settings = Settings()
+class BrowserProviderTransport(httpx.AsyncHTTPTransport):
+    """Keep the records fixture local and stand in for the paid image provider."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host in {"localhost", "127.0.0.1", "::1"}:
+            return await super().handle_async_request(request)
+        if request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/generations":
+            jpeg = Path(__file__).with_name("blue-cup.jpg").read_bytes()
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]})
+        raise AssertionError(f"Unexpected external provider destination: {request.url.host}")
+
+
+image_fixture_enabled = ContextVar("image_fixture_enabled", default=False)
+image_fixture_settings = Settings(openai_api_key="e2e-image-fixture", openai_base_url="https://api.openai.com/v1")
+
+
+class BrowserSettings(Settings):
+    def provider(self, provider_id: str) -> ProviderConfig:
+        if provider_id == "openai-compatible" and image_fixture_enabled.get():
+            return image_fixture_settings.provider(provider_id)
+        return super().provider(provider_id)
+
+
+settings = BrowserSettings()
 database_name = urlsplit(settings.database_url).path.removeprefix("/")
 if not database_name.endswith("_test"):
     raise RuntimeError(
@@ -117,6 +145,23 @@ knowledge_service = KnowledgeService(store, MemoryKnowledgeIndex())
 app = create_app(
     settings,
     store=store,
+    provider_transport=BrowserProviderTransport(),
     knowledge_service=knowledge_service,
     builtin_adapters={"operations-demo": operations_demo_adapter},
 )
+
+
+class ImageProviderFixture:
+    def __init__(self, application: ASGIApp) -> None:
+        self.application = application
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        enabled = (b"x-e2e-image-provider", b"fixture") in scope.get("headers", [])
+        token = image_fixture_enabled.set(enabled)
+        try:
+            await self.application(scope, receive, send)
+        finally:
+            image_fixture_enabled.reset(token)
+
+
+app.add_middleware(ImageProviderFixture)
