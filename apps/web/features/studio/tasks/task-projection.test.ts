@@ -3,6 +3,8 @@ import test from "node:test";
 
 import type { Task, TaskEvidence, TaskEvent } from "@alcuin/contracts";
 
+import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
+
 import { taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
 import { initialTaskProjection, projectTaskEvents } from "./task-projection.ts";
@@ -265,4 +267,32 @@ test("a Task summary resolves citations in the exact originating step", () => {
   assert.equal(taskResultModel(record)?.source?.runId, null, "a saved summary cannot borrow a sibling's run");
   record.result.content = "Independent document";
   assert.equal(taskResultModel(record)?.source, undefined);
+});
+
+test("document links use the latest persisted label per step and resource and preserve raw events", () => {
+  const snapshot = { ...task(), evidence: [] as TaskEvidence[] };
+  const base: TaskEvidence = { id: "e1", task_id: snapshot.id, step_id: snapshot.plan.steps[0].id,
+    kind: "artifact", label: "Draft", summary: "document", resource_id: "a", created_at: timestamp };
+  snapshot.evidence = [base, { ...base, id: "e2", label: "Final", created_at: "2026-09-01" },
+    { ...base, id: "e3", resource_id: "b" }, { ...base, id: "e4", step_id: "previous" },
+    { ...base, id: "e5", resource_id: " " }, { ...base, id: "e6", kind: "note" }];
+  snapshot.plan.steps[0].evidence = [base];
+  assert.deepEqual(taskDocuments(snapshot).map(doc => [doc.artifactId, doc.stepId, doc.title]), [
+    ["a", base.step_id, "Final"], ["b", base.step_id, "Draft"], ["a", "previous", "Draft"],
+  ]);
+  assert.equal(snapshot.evidence.length, 6);
+});
+
+test("replace only document evidence already represented by a link in that step", () => {
+  const base: TaskEvidence = { id: "linked", task_id: "t", step_id: "step", kind: "artifact",
+    resource_id: "doc", label: "Document", summary: "", created_at: timestamp };
+  const evidence: TaskEvidence[] = [base, { ...base, id: "repeated" },
+    { ...base, id: "source", source_uri: "https://example.org/source" },
+    { ...base, id: "previous-step", step_id: "previous" }, { ...base, id: "missing", resource_id: null },
+    { ...base, id: "different", resource_id: "another" }, { ...base, id: "note", kind: "note" }];
+  const docs = [{ artifactId: "doc", stepId: "step", title: "Document", createdAt: timestamp }];
+  assert.deepEqual(remainingTaskEvidence(evidence, docs).map(item => item.id),
+    ["source", "previous-step", "missing", "different", "note"]);
+  assert.equal(remainingTaskEvidence([base], docs).length, 0);
+  assert.equal(evidence.length, 7);
 });

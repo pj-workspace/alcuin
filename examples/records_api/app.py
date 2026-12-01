@@ -159,11 +159,13 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
             )
             return answer
         return "No selected sources reached the model."
-    visitor_notices = {
+    archive_documents = {
+        "Draft an archive desk handover.": ("Archive desk handover", "Pass the visitor log to the next shift."),
+        "请起草档案馆服务台交接说明。": ("档案馆服务台交接说明", "请将来访登记簿交给下一班工作人员。"),
         "Draft a visitor notice for the City Archives.": ("City Archives visitor notice", "The archive opens on Friday."),
         "请起草一份市档案馆来访须知。": ("市档案馆来访须知", "档案馆将于周五开放。"),
     }
-    for prompt, (title, passage) in visitor_notices.items():
+    for prompt, (title, passage) in archive_documents.items():
         if prompt in last_user:
             return f'<alcuin-artifact title="{title}" content-type="text/markdown">{passage}</alcuin-artifact>'
     rewrites = {

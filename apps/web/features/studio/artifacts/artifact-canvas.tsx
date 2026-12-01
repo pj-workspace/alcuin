@@ -42,6 +42,7 @@ import "./artifact-drafts.css";
 export function ArtifactCanvas({
   enabled,
   citationReturnRef,
+  readingTaskDocument = false,
   workspaceId,
   threadId,
   eventArtifacts,
@@ -55,6 +56,7 @@ export function ArtifactCanvas({
   onUseInConversation,
   canUseInConversation = false,
 }: {
+  readingTaskDocument?: boolean;
   citationReturnRef?: Ref<CanvasCitationHandle>;
   enabled: boolean;
   workspaceId: string | null;
@@ -73,7 +75,7 @@ export function ArtifactCanvas({
   const { t, locale } = useI18n();
   const referenceCopy = artifactReferenceCopy(locale);
   const zh = locale === "zh";
-  const workspace = useArtifactWorkspace({ threadId, eventArtifacts, running, refreshKey });
+  const workspace = useArtifactWorkspace({ threadId, eventArtifacts, running, refreshKey, keepSelection: readingTaskDocument });
   const { state, displayedArtifact } = workspace;
   useEffect(() => onResourcesChange(state.resources), [onResourcesChange, state.resources]);
   const status = artifactStatus(state.phase, running, t);
@@ -119,6 +121,18 @@ export function ArtifactCanvas({
   }
   useImperativeHandle(citationReturnRef, () => ({
     selectDocument,
+    openTaskDocument(resource) {
+      if (resource.thread_id !== threadId || resource.workspace_id !== workspaceId) return "missing";
+      requestLanding(null);
+      setDeparture(null);
+      if (workspace.editorOpen) {
+        if (displayedArtifact?.id !== resource.id) return "editing";
+        workspace.refreshDocument(resource);
+      } else {
+        workspace.receiveVerifiedArtifact(resource);
+      }
+      return "ready";
+    },
     selectForReturn(position, anchor) {
       if (workspace.editorOpen) return "editing";
       if (selectDocument(position.artifactId) !== "ready") return "missing";
@@ -357,7 +371,7 @@ function ArtifactDocument({ artifact, updating, sourceRunRunning, citationEvents
   return (
     <article className={clsx("artifact-document", updating && "updating")}>
       <div className="document-kicker">{t(updating ? "Working document" : "Artifact")}{updating && <span className="artifact-live-dot" />}</div>
-      <h2 data-document-heading="" data-source-start={markdownBody.length < artifact.content.length ? 0 : undefined} data-source-end={markdownBody.length < artifact.content.length ? artifact.content.length - markdownBody.length : undefined}>{artifact.title}</h2><div className="document-rule" />
+      <h2 tabIndex={-1} data-document-heading="" data-source-start={markdownBody.length < artifact.content.length ? 0 : undefined} data-source-end={markdownBody.length < artifact.content.length ? artifact.content.length - markdownBody.length : undefined}>{artifact.title}</h2><div className="document-rule" />
       {artifact.content_type === "application/json" ? <pre className="artifact-plain-content">{artifact.content}</pre>
         : artifact.content_type === "text/plain" ? <div className="artifact-plain-content">{artifact.content}</div>
           : <CitationResponse content={markdownBody} withSourcePositions={!(updating && sourceRunRunning)} variant="artifact" events={sources} runId={artifact.source_run_id} running={sourceRunRunning} />}

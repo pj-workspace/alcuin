@@ -46,3 +46,46 @@ def test_task_citation_evidence_uses_source_title_and_preserves_event_identity()
     assert [(item["resource_id"], item["label"]) for item in evidence] == [
         ("event_0", ("Report " * 40)[:200]), ("event_1", "report.pdf"), ("event_2", "Archive"),
     ]
+
+
+def test_task_artifacts_use_latest_canonical_snapshot_per_resource_in_run():
+    repository = Mock()
+    artifact = {"id": "art_1", "workspace_id": "workspace", "thread_id": "thread",
+                "source_run_id": "run", "title": "Draft"}
+    repository.get_artifact.return_value = None
+    snapshots = [
+        artifact, {**artifact, "id": "art_2", "title": "Report"},
+        {**artifact, "title": "Report"}, {**artifact, "thread_id": "other"},
+        {**artifact, "workspace_id": "other"}, {**artifact, "source_run_id": "other"},
+        {"id": "old_projection", "title": "Legacy document"}, {"title": "x" * 240}, None,
+    ]
+    repository.list_events.return_value = [
+        {"type": "artifact.updated", "payload": {"artifact": snapshot}}
+        for snapshot in snapshots
+    ]
+    evidence = TaskCoordinator(repository, Mock())._run_evidence(
+        "workspace", {"id": "run", "thread_id": "thread"},
+    )
+    assert [(item["resource_id"], item["label"]) for item in evidence] == [
+        ("art_1", "Report"), ("art_2", "Report"), (None, "Legacy document"), (None, "x" * 200),
+    ]
+    repository.get_artifact.assert_called_once_with("workspace", "old_projection")
+
+
+@pytest.mark.parametrize("override", [{}, {"workspace_id": "other"}, {"thread_id": "other"}, {"source_run_id": "other"}])
+def test_legacy_artifact_uses_only_matching_persisted_resource(override):
+    repository = Mock()
+    repository.list_events.return_value = [{
+        "type": "artifact.updated", "payload": {"artifact": {"id": "art_old", "title": "Legacy"}},
+    }]
+    repository.get_artifact.return_value = {
+        "id": "art_old", "workspace_id": "workspace", "thread_id": "thread",
+        "source_run_id": "run", "title": "Stored title", **override,
+    }
+    item, = TaskCoordinator(repository, Mock())._run_evidence(
+        "workspace", {"id": "run", "thread_id": "thread"},
+    )
+    repository.get_artifact.assert_called_once_with("workspace", "art_old")
+    assert (item["resource_id"], item["label"]) == (
+        (None, "Legacy") if override else ("art_old", "Stored title")
+    )

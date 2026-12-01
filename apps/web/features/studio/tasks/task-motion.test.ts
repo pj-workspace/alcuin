@@ -27,3 +27,13 @@ test("ordinary chat produces no Task DOM", () => {
   assert.match(canvas, /if \(!task\) return null/);
   assert.doesNotMatch(canvas, /version|publish|deploy|embed/i);
 });
+
+test("document rows wrap to their panel width and keep keyboard and loading cues with reduced motion", () => {
+  const rows = readFileSync(new URL("./task-document-list.tsx", import.meta.url), "utf8");
+  assert.match(rows, /<button type="button"[^>]+aria-busy=\{busy\}/);
+  assert.match(rows, /busy \? opening : action/);
+  assert.match(css, /\.task-artifact-open\s*\{[^}]*min-height: 48px/);
+  assert.match(css, /\.task-artifact-open:focus-visible\s*\{[^}]*outline: 2px solid/);
+  assert.match(css, /@container \(max-width: 24rem\)[\s\S]*?"icon title" "icon action"/);
+  assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[^@]*?\.task-document-spinner\s*\{[^}]*animation: task-document-spin/);
+});

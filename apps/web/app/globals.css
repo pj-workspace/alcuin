@@ -495,7 +495,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color
 .canvas-tabs button span { margin-left: 3px; padding: 1px 4px; border-radius: 4px; background: var(--panel-hover); font-size: 8px; }
 .canvas-content { position: relative; flex: 1; min-height: 0; overflow: clip; }
 .canvas-panel { position: absolute; inset: 0; overflow: hidden auto; padding: 28px; opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(5px); transition: opacity 180ms ease, transform 220ms var(--ease-out), visibility 0s linear 220ms; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.canvas-panel.active { z-index: 1; opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0); transition-delay: 0s; }
+.canvas-panel.active { z-index: 1; opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0); transition-property: opacity, transform; transition-delay: 0s; }
 .canvas-panel.task-canvas-panel { padding: 0; overflow: hidden; }
 .canvas-footer { height: 35px; display: flex; align-items: center; justify-content: space-between; padding: 0 15px; border-top: 1px solid var(--line); color: var(--faint); font-size: 8.5px; }
 .canvas-footer[data-review-return] { flex-shrink: 0; }
@@ -963,6 +963,8 @@ pre.artifact-plain-content { padding: 14px; overflow: auto; border: 1px solid va
 
 @media (prefers-reduced-motion: reduce) {
   .run-stop-receipt { animation: none !important; transition: none !important; }
+  /* Nested transitions of inherited visibility can delay focus across several frames. */
+  .canvas-panel, .canvas-panel * { transition: none !important; }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   .brainstorm-label-sweep, .artifact-live-dot { display: none !important; }
   .conversation-turn[data-entering], .canvas-panel, .attachment-preview, .attachment-preview-backdrop, .composer-attachment, .message-image, .message-attachment-card, .composer-inline-notice, .composer-drop-overlay { animation: none !important; }

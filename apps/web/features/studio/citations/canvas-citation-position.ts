@@ -1,3 +1,5 @@
+import type { ArtifactResource } from "@alcuin/contracts";
+
 export type CanvasCitationPosition = {
   artifactId: string;
   eventId: string;
@@ -10,6 +12,7 @@ export type CanvasCitationPosition = {
 export type CanvasRewriteTarget = { version: number; start: number; end: number; text: string };
 
 export type CanvasCitationHandle = {
+  openTaskDocument(resource: ArtifactResource): "ready" | "editing" | "missing";
   selectDocument(artifactId: string, target?: CanvasRewriteTarget): "ready" | "editing" | "missing";
   selectForReturn(position: CanvasCitationPosition, anchor: HTMLElement): "ready" | "editing" | "missing";
 };

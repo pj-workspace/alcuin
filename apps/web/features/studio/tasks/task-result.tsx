@@ -8,6 +8,7 @@ import { MarkdownContent } from "@/shared/components/markdown-content";
 import { useI18n } from "@/shared/lib/i18n";
 import { CitationResponse } from "../citations/citation-response";
 import { hasCitationReferences } from "../citations/citation-cache";
+import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-list";
 import { taskCopy } from "./task-copy";
 import { taskResultModel } from "./task-result-model";
 import "./task-result-reading.css";
@@ -36,7 +37,7 @@ function StepReading({ step }: { step: NonNullable<ReturnType<typeof taskResultM
   </section>;
 }
 
-export function TaskResult({ task }: { task: Task }) {
+export function TaskResult({ task, ...documentProps }: TaskDocumentListProps & { task: Task }) {
   const { locale } = useI18n();
   const copy = taskCopy(locale);
   const display = taskResultModel(task);
@@ -48,6 +49,7 @@ export function TaskResult({ task }: { task: Task }) {
       <span>{task.status === "completed" ? <CheckCircle2 size={15}/> : <FileOutput size={15}/>}</span>
       <div>{title !== copy.result && <small>{copy.result}</small>}<h3 tabIndex={-1}>{title}</h3></div>
     </header>
+    <TaskDocumentList {...documentProps} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />
     {display.contentType === "application/json" ? <pre>{display.content}</pre>
       : display.contentType === "text/plain" ? <p className="task-result-plain">{display.content}</p>
         : <StepMarkdown content={display.content} runId={source?.runId} hasSources={source?.hasSources}/>}
