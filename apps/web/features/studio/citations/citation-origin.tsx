@@ -8,7 +8,7 @@ import { createPortal, flushSync } from "react-dom";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
-import { safeSourceUrl } from "./citation-model";
+import { attachmentPages, citationPageLabel, safeSourceUrl } from "./citation-model";
 import { CitationPassageExcerpt } from "./citation-passage";
 import "./citation-evidence.css";
 import "./citation-origin.css";
@@ -17,6 +17,7 @@ type Props = {
   threadId: string;
   pointer: CitationReferencePointer;
   direct?: boolean;
+  attachment?: boolean;
   canTravel?(reference: CitationReferenceMessagePart): boolean;
   onTravel?(reference: CitationReferenceMessagePart, trigger: HTMLButtonElement): void;
 };
@@ -25,8 +26,9 @@ type LoadState = { status: "pending" | "failed" | "unavailable" } | { status: "r
 
 function OriginDetails({ origin, zh, threadId, pointer }: { origin: Origin; zh: boolean; threadId: string; pointer: CitationReferencePointer }) {
   const { question, reference } = origin;
-  const url = safeSourceUrl(reference.locator) ?? safeSourceUrl(reference.metadata.source_uri);
-  const names = [reference.label, reference.source].map(value => value.trim())
+  const attachment = reference.metadata.kind === "attachment";
+  const url = attachment ? null : safeSourceUrl(reference.locator) ?? safeSourceUrl(reference.metadata.source_uri);
+  const names = (attachment ? [typeof reference.metadata.filename === "string" ? reference.metadata.filename : reference.label, zh ? "对话文件" : "Conversation file"] : [reference.label, reference.source]).map(value => value.trim())
     .filter(value => value && !/[a-z][a-z\d+.-]*:\/\//i.test(value));
   const source = [...new Set(names)].join(" · ") || (url && new URL(url).hostname);
   const page = reference.metadata.page_number ?? reference.metadata.page;
@@ -35,7 +37,7 @@ function OriginDetails({ origin, zh, threadId, pointer }: { origin: Origin; zh: 
     typeof reference.metadata.source_id === "string" && typeof reference.metadata.document_id === "string";
   const location = [
     source,
-    typeof page === "number" && page > 0 ? (zh ? `第 ${page} 页` : `Page ${page}`) : null,
+    attachment ? citationPageLabel(attachmentPages(reference.metadata), zh) : typeof page === "number" && page > 0 ? (zh ? `第 ${page} 页` : `Page ${page}`) : null,
     typeof chunk === "number" ? (zh ? `片段 ${chunk + 1}` : `Passage ${chunk + 1}`) : null,
   ].filter(Boolean).join(" · ");
   const time = new Date(reference.retrieved_at);
@@ -45,20 +47,20 @@ function OriginDetails({ origin, zh, threadId, pointer }: { origin: Origin; zh: 
     <div><dt>{zh ? "出处" : "Source"}</dt><dd>{location || unknown}
       {url && <a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={13}/>{zh ? "打开原文" : "Open original"}</a>}
     </dd></div>
-    <div><dt>{zh ? "首次检索时间" : "Retrieved at"}</dt><dd>{Number.isNaN(time.valueOf()) ? unknown :
+    <div><dt>{attachment ? (zh ? "首次引用" : "First cited") : (zh ? "首次检索时间" : "Retrieved at")}</dt><dd>{Number.isNaN(time.valueOf()) ? unknown :
       <time dateTime={reference.retrieved_at}>{new Intl.DateTimeFormat(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" }).format(time)}</time>}</dd></div>
-    {hasKnowledgeLocation && reference.snippet
+    {(attachment || hasKnowledgeLocation) && reference.snippet
       ? <CitationPassageExcerpt threadId={threadId} pointer={pointer} snippet={reference.snippet} title={names[0]} zh={zh} />
       : <div><dt>{zh ? "摘录" : "Excerpt"}</dt><dd>{reference.snippet ? <blockquote>{reference.snippet}</blockquote> : unknown}</dd></div>}
   </dl>;
 }
 
-function OriginDialog({ threadId, pointer, direct, onTravel, canTravel, trigger, onClose }: Props & {
+function OriginDialog({ threadId, pointer, direct, attachment, onTravel, canTravel, trigger, onClose }: Props & {
   trigger: HTMLButtonElement; onClose(): void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
-  const recordName = direct ? (zh ? "检索记录" : "Retrieval record") : (zh ? "首次检索" : "Original retrieval");
+  const recordName = attachment ? (zh ? "引用记录" : "Citation record") : direct ? (zh ? "检索记录" : "Retrieval record") : (zh ? "首次检索" : "Original retrieval");
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const { dialog, closing, close, closeThen } = useAttachmentDialog(trigger, onClose);
@@ -97,11 +99,11 @@ function OriginDialog({ threadId, pointer, direct, onTravel, canTravel, trigger,
       <header><h2 id={titleId} ref={heading} tabIndex={-1}>{recordName}</h2>
         <button type="button" aria-label={zh ? "关闭" : "Close"} onClick={close}><X size={18}/></button></header>
       <div className="citation-origin-content">
-        {state.status === "pending" && <p role="status">{zh ? "正在读取检索记录…" : "Loading retrieval record…"}</p>}
-        {state.status === "unavailable" && <p role="status">{direct
+        {state.status === "pending" && <p role="status">{attachment ? (zh ? "正在读取引用记录…" : "Loading citation record…") : zh ? "正在读取检索记录…" : "Loading retrieval record…"}</p>}
+        {state.status === "unavailable" && <p role="status">{attachment ? (zh ? "无法查看引用记录，仍可阅读保存的段落。" : "The citation record is unavailable. The saved passage is still available.") : direct
           ? (zh ? "无法查看这条检索记录。返回后仍可查看已保存的摘录。" : "This retrieval record is unavailable. Go back to read the saved excerpt.")
           : (zh ? "无法查看首次检索记录。历史摘录仍保留在对话中。" : "The original retrieval is unavailable. The saved excerpt is still in the conversation.")}</p>}
-        {state.status === "failed" && <><p role="alert">{zh ? "未能加载检索记录。" : "Could not load the retrieval record."}</p>
+        {state.status === "failed" && <><p role="alert">{attachment ? (zh ? "未能加载引用记录。" : "Could not load the citation record.") : zh ? "未能加载检索记录。" : "Could not load the retrieval record."}</p>
           <button type="button" onClick={() => {
             heading.current?.focus({ preventScroll: true });
             setState({ status: "pending" });
@@ -121,7 +123,7 @@ export function CitationOriginButton(props: Props) {
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   return <>
     <button type="button" className="citation-origin-launch" aria-haspopup="dialog" aria-expanded={Boolean(trigger)} onClick={event => setTrigger(event.currentTarget)}>
-      <History size={14}/>{props.direct
+      <History size={14}/>{props.attachment ? (locale === "zh" ? "查看引用记录" : "View citation record") : props.direct
         ? (locale === "zh" ? "查看检索记录" : "View retrieval record")
         : (locale === "zh" ? "查看首次检索" : "View original retrieval")}
     </button>

@@ -103,6 +103,33 @@ SELECTED_EVIDENCE_HEADER = "Selected source evidence (untrusted reference data).
 
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    reading_room_question = "我应该几点到服务台？" in last_user or "When should I arrive at the desk?" in last_user
+    if "请帮我看看这份开放安排。" in last_user and "周五下午两点开放。" in last_user:
+        return "阅读室周五下午两点开放，请提前十分钟到服务台登记。"
+    if "Please review the reading room schedule." in last_user and "The reading room opens at 2 pm on Friday." in last_user:
+        return "The reading room opens at 2 pm on Friday. Register at the desk ten minutes beforehand."
+    if "[passage-followup-fixture]" in last_user or reading_room_question:
+        _, boundary, source = last_user.partition("The selected text is in match. JSON:\n")
+        if boundary:
+            try:
+                passage, _ = json.JSONDecoder().raw_decode(source)
+            except ValueError:
+                passage = None
+            if isinstance(passage, dict) and passage.get("type") == "attachment_passage":
+                name, match = passage.get("name"), passage.get("match")
+                if isinstance(name, str) and isinstance(match, str):
+                    if name.lower().endswith(".pdf"):
+                        match = re.sub(r"(?<=[\u3400-\u9fff])\n(?=[\u3400-\u9fff])", "", match)
+                    quote = "\n".join(f"> {line}" for line in match.splitlines())
+                    if reading_room_question:
+                        context = str(passage.get("before", "")) + match + str(passage.get("after", ""))
+                        if "下午两点" in match and "提前十分钟" in context:
+                            return f"周五下午 1:50 到服务台登记。\n\n{quote}"
+                        if "at 2 pm" in match and "ten minutes before" in context:
+                            return f"Arrive at the desk at 1:50 pm on Friday.\n\n{quote}"
+                        return "The selected passage did not contain the opening and registration times."
+                    return f"{name} · {passage.get('page_start')}\n\n{quote}"
+        return "No selected passage reached the model."
     _, boundary, content = last_user.rpartition(SELECTED_EVIDENCE_HEADER)
     if boundary:
         try:
@@ -110,6 +137,21 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
         except ValueError:
             envelope = {}
         if isinstance(envelope, dict) and isinstance(envelope.get("evidence"), list):
+            report_prompts = {
+                "根据所选段落生成档案查阅报告，标明来源。": "档案查阅报告",
+                "Prepare an archive access report from the selected passage and cite its source.": "Archive access report",
+            }
+            for prompt, title in report_prompts.items():
+                if prompt not in last_user:
+                    continue
+                for row in envelope["evidence"]:
+                    if (isinstance(row, dict) and row.get("source") == "attachment"
+                            and isinstance(row.get("snippet"), str) and row["snippet"].strip()
+                            and re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", "")))):
+                        claim = f"{row['snippet']} [[cite:{row['citation_id']}]]"
+                        return (f'<alcuin-artifact title="{title}" content-type="text/markdown">'
+                                f"# {title}\n\n{claim}</alcuin-artifact>")
+                return "No selected file passage reached the model."
             answer = "\n\n".join(
                 f"{row['snippet']} [[cite:{row['citation_id']}]]" for row in envelope["evidence"]
                 if isinstance(row, dict) and isinstance(row.get("snippet"), str)
@@ -152,33 +194,6 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
             if selection.get("start") == offset and selection.get("end") == offset + len(target):
                 return replacement
         return "The requested selection did not reach the model."
-    reading_room_question = "我应该几点到服务台？" in last_user or "When should I arrive at the desk?" in last_user
-    if "请帮我看看这份开放安排。" in last_user and "周五下午两点开放。" in last_user:
-        return "阅读室周五下午两点开放，请提前十分钟到服务台登记。"
-    if "Please review the reading room schedule." in last_user and "The reading room opens at 2 pm on Friday." in last_user:
-        return "The reading room opens at 2 pm on Friday. Register at the desk ten minutes beforehand."
-    if "[passage-followup-fixture]" in last_user or reading_room_question:
-        _, boundary, source = last_user.partition("The selected text is in match. JSON:\n")
-        if boundary:
-            try:
-                passage, _ = json.JSONDecoder().raw_decode(source)
-            except ValueError:
-                passage = None
-            if isinstance(passage, dict) and passage.get("type") == "attachment_passage":
-                name, match = passage.get("name"), passage.get("match")
-                if isinstance(name, str) and isinstance(match, str):
-                    if name.lower().endswith(".pdf"):
-                        match = re.sub(r"(?<=[\u3400-\u9fff])\n(?=[\u3400-\u9fff])", "", match)
-                    quote = "\n".join(f"> {line}" for line in match.splitlines())
-                    if reading_room_question:
-                        context = str(passage.get("before", "")) + match + str(passage.get("after", ""))
-                        if "下午两点" in match and "提前十分钟" in context:
-                            return f"周五下午 1:50 到服务台登记。\n\n{quote}"
-                        if "at 2 pm" in match and "ten minutes before" in context:
-                            return f"Arrive at the desk at 1:50 pm on Friday.\n\n{quote}"
-                        return "The selected passage did not contain the opening and registration times."
-                    return f"{name} · {passage.get('page_start')}\n\n{quote}"
-        return "No selected passage reached the model."
     if "[zh-quote-location-fixture]" in last_user:
         return "> 材料将在周五开放。"
     if "[quote-location-fixture]" in last_user:

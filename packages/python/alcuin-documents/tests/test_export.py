@@ -6,6 +6,7 @@ from zipfile import ZipFile
 from docx import Document
 from docx.oxml.ns import qn
 from lxml import etree
+from markdown_it import MarkdownIt
 import pytest
 
 from alcuin_documents import DocumentExportError, export_artifact_docx
@@ -312,3 +313,67 @@ def test_export_strips_xml_control_characters_and_enforces_supported_types_and_s
 def test_matching_artifact_title_is_not_duplicated_in_document_body() -> None:
     _, _, xml = _export("# Alcuin 工作简报\n\nThe actual content.")
     assert _text(xml).count("Alcuin 工作简报") == 1
+
+
+@pytest.mark.parametrize(("pages", "expected"), [
+    ({"page_number": 3, "page_end": 3}, " · p. 3"),
+    ({"page_number": 3, "page_end": 4}, " · pp. 3–4"),
+    ({"chunk_index": 8}, ""),
+])
+def test_attachment_exports_use_recorded_file_pages_and_excerpt(pages, expected):
+    locator = "attachment://att_internal/passage/80-94"
+    content = (f"选段 [[cite:s1]] 与 [原文](alcuin-citation:s1)、[原件]({locator})。"
+               "未知 [引用](alcuin-citation:s8) 和 [文件](attachment://att_secret/passage/2-6)。"
+               "\n\n`[示例](alcuin-citation:s9)`\n\n~~~\n[[cite:s7]]\n~~~")
+    record = {"citation_id": "s1", "label": "Report.pdf", "locator": locator,
+              "metadata": {"kind": "attachment", **pages}, "snippet": "保存的摘录"}
+    markdown = export_artifact_markdown(content, citations=[record])
+    _, archive, xml = _export(content, citations=[record])
+    for text in (markdown, _text(xml)):
+        assert "选段 [1] 与 [1]、[1]。" in text
+        assert "未知 [来源未提供: s8] 和 [来源未提供]。" in text
+        assert f"[1] Report.pdf{expected}" in text
+        assert "保存的摘录" in text and "p. 8" not in text
+        assert "attachment://" not in text and "att_internal" not in text and "att_secret" not in text
+        assert "[示例](alcuin-citation:s9)" in text and "[[cite:s7]]" in text
+    assert b"attachment://" not in archive.read("word/_rels/document.xml.rels")
+
+
+def test_portable_reference_definitions_autolinks_and_unknown_files():
+    address = "attachment://att_registered/passage/4-9"
+    unknown = "attachment://att_unknown/passage/1-6"
+    code = f"`<{address}>`\n\n~~~md\n[example]: {unknown}\n~~~"
+    content = (
+        "文件 [**摘录**][file]、[file][]、[file]；"
+        f"<{address}>，[*重复*](<{address}> \"title\")。\n\n"
+        f"未登记 [失效][missing] 与 <{unknown}>。\n\n"
+        f"[file]:\n  <{address}>\n  \"internal title\"\n[missing]: {unknown}\n"
+        f"[unused]: {unknown}\n[external]: https://example.org\n\n{code}"
+    )
+    citation = {"citation_id": "s2", "label": "Report.pdf", "locator": address,
+                "metadata": {"kind": "attachment"}, "snippet": "quote"}
+    result = export_artifact_markdown(content, citations=[citation])
+    assert "文件 [1]、[1]、[1]；[1]，[1]。" in result
+    assert "未登记 [来源未提供] 与 [来源未提供]。" in result
+    assert code in result and "[external]: https://example.org" in result
+    assert "internal title" not in result
+    assert "attachment://" not in result.replace(code, "")
+
+def test_download_keeps_each_attachment_excerpt_line_as_literal_quoted_text():
+    lines = ["# A  heading", "- text", "1. first", "2) next", "> nested",
+             "    indented *text*  ", "===", "---", "&copy; [label](https://example.org)"]
+    snippet = "\n".join(lines)
+    record = {"citation_id": "s1", "label": "notes.md", "snippet": snippet,
+              "metadata": {"kind": "attachment"}, "locator": "attachment://private/passage/1-120"}
+    body = "# Actual heading\n\nSee [[cite:s1]]."
+    output = export_artifact_markdown(body, citations=[record])
+    assert output.startswith("# Actual heading\n\nSee [1].")
+    blocks = MarkdownIt("commonmark").parse(output)
+    start = next(i for i, token in enumerate(blocks) if token.type == "blockquote_open")
+    end = next(i for i, token in enumerate(blocks) if token.type == "blockquote_close")
+    assert [t.type for t in blocks[start + 1:end]] == ["paragraph_open", "inline", "paragraph_close"]
+    children = blocks[start + 2].children
+    assert all(t.type in {"text", "softbreak"} for t in children)
+    assert "".join("\n" if t.type == "softbreak" else t.content for t in children) == snippet
+    data, _, _ = _export(body, citations=[record])
+    assert any(p.style.name == "Quote" and p.text == snippet for p in Document(BytesIO(data)).paragraphs)

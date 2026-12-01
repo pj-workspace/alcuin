@@ -1,5 +1,19 @@
 import type { ArtifactResource, Task, TaskEvidence } from "@alcuin/contracts";
 
+export type ConversationDocument = Pick<ArtifactResource, "id" | "title">;
+
+export function conversationDocumentsByRun(resources: readonly ArtifactResource[], workspaceId: string, threadId: string | null) {
+  const byRun = new Map<string, ConversationDocument[]>();
+  for (const resource of resources) {
+    if (resource.workspace_id !== workspaceId || resource.thread_id !== threadId || !resource.source_run_id ||
+        !resource.title.trim() || !["text/markdown", "text/plain"].includes(resource.content_type)) continue;
+    const documents = byRun.get(resource.source_run_id) ?? [];
+    documents.push({ id: resource.id, title: resource.title });
+    byRun.set(resource.source_run_id, documents);
+  }
+  return byRun;
+}
+
 /** Task evidence is an invalidation hint, never an artifact body. */
 export function taskArtifactRefreshKey(task: (Task & { evidence?: TaskEvidence[] }) | null, threadId: string | null): string | null {
   if (!task || task.thread_id !== threadId) return null;

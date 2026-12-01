@@ -9,6 +9,7 @@ from alcuin_core.contracts import (
     CitationPassage,
     CitationReference,
     CitationReferenceInput,
+    attachment_passage_locator,
     citation_locator_kind,
     citation_reference_metadata,
 )
@@ -16,6 +17,7 @@ from alcuin_knowledge import chunk_document, normalize_document
 from alcuin_knowledge.service import legacy_excerpt_start
 from alcuin_storage import ControlPlaneRepository, RuntimeRepository
 
+from .document_passages import MAX_SOURCE_CHARS, citation_excerpt_offset, passage_excerpt
 from .security import redact_text
 
 _MAX_ORIGIN_HOPS = 64
@@ -44,7 +46,7 @@ def _event_reference(
     payload = event["payload"]
     locator = payload.get("locator")
     kind = citation_locator_kind(locator) if isinstance(locator, str) else None
-    if not kind:
+    if not kind or (kind == "attachment" and ("tool" in payload or "call_id" in payload)):
         raise _unavailable()
     raw = payload.get("metadata") or {}
     if not isinstance(raw, dict) or raw.get("kind", kind) != kind:
@@ -129,6 +131,8 @@ def resolve_citation_passage(
         reference, _ = _origin_reference(repository, workspace_id, thread_id, pointer, ())
     except HTTPException as exc:
         raise _passage_unavailable() from exc
+    if reference.metadata["kind"] == "attachment":
+        return _attachment_passage(repository, workspace_id, thread_id, reference, secrets)
     metadata = reference.metadata
     source = metadata.get("source_id")
     document = metadata.get("document_id")
@@ -164,3 +168,48 @@ def resolve_citation_passage(
     if before + excerpt + after != redact_text(content, secrets) or len(excerpt) > 1200:
         raise _passage_unavailable()
     return CitationPassage(before=before[-400:], excerpt=excerpt, after=after[:400])
+
+
+def _attachment_passage(
+    repository: ControlPlaneRepository, workspace_id: str, thread_id: str,
+    reference: CitationReference, secrets: tuple[str | None, ...],
+) -> CitationPassage:
+    run = repository.get_run(workspace_id, reference.run_id)
+    if not run or run["thread_id"] != thread_id or not run.get("input_message_id"):
+        raise _passage_unavailable()
+    message = repository.get_message(workspace_id, run["input_message_id"])
+    if (not message or message["thread_id"] != thread_id or message["run_id"] != reference.run_id
+            or message["role"] != "user"):
+        raise _passage_unavailable()
+    for part in message["parts"]:
+        if part.get("type") != "attachment_passage" or attachment_passage_locator(part) != reference.locator:
+            continue
+        attachment_id = part["attachment_id"]
+        binding = repository.get_passage_binding(workspace_id, thread_id, attachment_id)
+        if not binding or any(binding[key] != part[key] for key in ("name", "sha256", "source_message_id")):
+            raise _passage_unavailable()
+        record = repository.get_attachment_passage_source(workspace_id, attachment_id, MAX_SOURCE_CHARS + 1)
+        if not record or record["kind"] != "document" or record["name"] != binding["name"]:
+            raise _passage_unavailable()
+        text = record["extracted_text"]
+        if len(text) > MAX_SOURCE_CHARS or any(s and (s in text or s in record["name"]) for s in secrets):
+            raise _passage_unavailable()
+        pdf = record["name"].lower().endswith(".pdf")
+        spans = (record["metadata"].get("document") or {}).get("page_spans") if pdf else None
+        try:
+            actual = passage_excerpt(text, part["start"], part["end"], spans, pdf=pdf)
+        except ValueError as exc:
+            raise _passage_unavailable() from exc
+        offset = citation_excerpt_offset(actual["match"])
+        end = offset + 1200
+        if (any(actual[key] != part[key] for key in actual) or reference.snippet != actual["match"][offset:end]
+                or reference.label != binding["name"][:300]
+                or reference.metadata.get("page_number") != actual["page_start"]
+                or reference.metadata.get("page_end") != actual["page_end"]):
+            raise _passage_unavailable()
+        return CitationPassage(
+            before=(actual["before"] + actual["match"][:offset])[-400:],
+            excerpt=reference.snippet,
+            after=(actual["match"][end:] + actual["after"])[:400],
+        )
+    raise _passage_unavailable()

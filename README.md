@@ -142,6 +142,8 @@ Workspace knowledge uses the bundled Qdrant service at `http://localhost:6333` a
 
 ### Read the source of an answer
 
+To write a report from a PDF you have sent in Chat, open the file in your message. Select the passage you want to use, choose **Ask about this excerpt**, and ask for a Canvas report with sources. When the report is ready, choose its title in the reply to open that document in Canvas. Open its numbered reference and choose **Read in document** to return to that occurrence, even when another page has the same wording. References to selected text carry the filename, recorded PDF page or page range, and saved excerpt into Markdown and Word downloads.
+
 In an answer or Markdown Canvas document, open the numbered citation beside a claim. For a knowledge source, choose **Read in document** to see the cited words highlighted with the surrounding text. If Alcuin cannot locate them, you can still read the saved excerpt. On a phone, close the source sheet to return to the same line in the answer.
 
 Run the complete verification suite with:

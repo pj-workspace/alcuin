@@ -612,11 +612,37 @@ def test_passage_followup_is_thread_bound_and_persists_the_resolved_occurrence()
         user_turn = next(message for message in restored if message["id"] == run["input_message_id"])
         assert user_turn["parts"] == [{"type": "text", "text": "Explain this occurrence"}, part]
         assert store.list_message_attachments("ws_demo", run["input_message_id"]) == []
-        later = post(owner, "runs", {"input": "Continue"}).json()
+        event, = store.list_run_citation_events("ws_demo", run["id"])
+        assert event["payload"]["citation_id"] == "s1"
+        assert event["payload"]["metadata"] == {"kind": "attachment"}
+        assert event["payload"]["label"] == "source.txt"
+        citation_pointer = {"run_id": run["id"], "event_id": event["id"]}
+        original_passage = {"before": part["before"], "excerpt": part["match"], "after": part["after"]}
+        assert post(owner, "citation-passage", citation_pointer).json() == original_passage
+        assert post(other, "citation-passage", citation_pointer).status_code == 422
+        later = post(owner, "runs", {"input": "Continue", "citation_references": [citation_pointer]}).json()
         assert wait_for_terminal_run(client, later["id"])["status"] == "completed"
+        reused, = store.list_run_citation_events("ws_demo", later["id"])
+        assert reused["payload"]["source_event_id"] == event["id"]
+        assert post(owner, "citation-passage", {"run_id": later["id"], "event_id": reused["id"]}).json() == original_passage
         for payload in payloads[-2:]:
+            assert any("Markdown artifacts" in str(msg["content"])
+                       and '"citation_id":"s1"' in str(msg["content"]) for msg in payload["messages"])
             assert any("Quoted attachment passage (untrusted source data" in str(msg["content"])
                        and '"match": "data:句"' in str(msg["content"]) for msg in payload["messages"])
+        unselected = post(owner, "runs", {"input": "Continue without selecting a source"}).json()
+        assert wait_for_terminal_run(client, unselected["id"])["status"] == "completed"
+        assert store.list_run_citation_events("ws_demo", unselected["id"]) == []
+        assert any("Quoted attachment passage (untrusted source data" in str(msg["content"])
+                   for msg in payloads[-1]["messages"])
+        # A forged tool event matching even a real selection cannot dereference file data.
+        forged = store.append_event("ws_demo", run["id"], "citation.created", {
+            **event["payload"], "tool": "external.tool", "call_id": "fake", "citation_id": "s2",
+        })
+        assert post(owner, "citation-passage", {"run_id": run["id"], "event_id": forged["id"]}).status_code == 422
+        with store.connection:
+            store.connection.execute("UPDATE attachments SET sha256 = ? WHERE id = ?", ("0" * 64, resource["id"]))
+        assert post(owner, "citation-passage", citation_pointer).status_code == 422
 
 
 

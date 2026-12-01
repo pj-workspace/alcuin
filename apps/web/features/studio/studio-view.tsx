@@ -57,7 +57,7 @@ import { CitationThreadContext } from "./citations/citation-document";
 import type { CanvasCitationHandle, CanvasCitationPosition, CanvasRewriteTarget } from "./citations/canvas-citation-position";
 import { draftDocumentReference, useRewriteDraft } from "./use-source-recovery";
 import { ArtifactCanvas, isArtifactResource } from "@/features/studio/artifacts";
-import { taskArtifactRefreshKey } from "@/features/studio/artifacts/artifact-workspace-model";
+import { conversationDocumentsByRun, taskArtifactRefreshKey } from "@/features/studio/artifacts/artifact-workspace-model";
 import { ExtensionUIBlocks } from "@/features/studio/extension-ui-blocks";
 import { Toast } from "@/shared/components/ui";
 import { skillDisplayName } from "@/shared/lib/customization";
@@ -115,6 +115,7 @@ export function StudioView({
   const artifactPanelRef = useRef<HTMLDivElement>(null);
   const [referenceRefresh, setReferenceRefresh] = useState(0);
   const refreshCanvas = useCallback(() => setReferenceRefresh(value => value + 1), []);
+  const [canvasResources, setCanvasResources] = useState<ArtifactResource[]>([]);
   const [canvasTab, setCanvasTab] = useState<CanvasTab>("artifact");
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [mobileSurface, setMobileSurface] = useState<MobileSurface>("conversation");
@@ -376,6 +377,7 @@ export function StudioView({
     }
     return [...resources.values()];
   }, [state.turns]);
+  const conversationDocuments = useMemo(() => conversationDocumentsByRun(canvasResources, workspace.id, state.thread?.id ?? activeThreadId), [canvasResources, workspace.id, state.thread?.id, activeThreadId]);
   const artifactBelongsToLatestTurn = Boolean(latestTurn?.runId && artifactEvent?.run_id === latestTurn.runId);
   const artifactCitationEvents = useMemo(() => state.turns.flatMap((turn) => turn.events.filter((event) => event.type === "citation.created")), [state.turns]);
   const artifactEnabled = String(agent?.definition.output_schema.type ?? "artifact") === "artifact";
@@ -766,7 +768,7 @@ export function StudioView({
     <div className={clsx("studio-layout", !canvasOpen && "canvas-closed")}>
       <div className="mobile-studio-switch" role="tablist" aria-label={t("Studio panel")}>
         <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => setMobileSurface("conversation")}>{t("Chat")}{pendingQuestion && mobileSurface === "canvas" && <span className="question-tab-label">{locale === "zh" ? "待回答" : "Needs an answer"}</span>}</button>
-        <button id="mobile-canvas-tab" role="tab" aria-controls="studio-canvas-panel" aria-selected={mobileSurface === "canvas"} className={clsx(mobileSurface === "canvas" && "active")} onClick={() => { setCanvasOpen(true); setMobileSurface("canvas"); }}>{t("Canvas")}<span>{activeEvents.length + extensionBlocks.length + (taskSession.task ? 1 : 0)}</span></button>
+        <button id="mobile-canvas-tab" role="tab" aria-controls="studio-canvas-panel" aria-selected={mobileSurface === "canvas"} className={clsx(mobileSurface === "canvas" && "active")} onClick={() => { setCanvasOpen(true); setMobileSurface("canvas"); }}>{t("Canvas")}</button>
       </div>
       <section id="studio-conversation-panel" role="tabpanel" aria-labelledby="mobile-conversation-tab" className={clsx("conversation-pane", mobileSurface !== "conversation" && "mobile-surface-hidden")}>
         <header className="surface-header conversation-header">
@@ -801,7 +803,7 @@ export function StudioView({
               return true;
             },
           } : null}>
-          <ConversationTimeline onOpenDocument={openRewriteDocument} onRewriteApplied={refreshCanvas} originRun={origin.targetRun}
+          <ConversationTimeline documentsByRun={artifactEnabled ? conversationDocuments : undefined} onOpenDocument={openRewriteDocument} onRewriteApplied={refreshCanvas} originRun={origin.targetRun}
             turns={state.stop?.pending ? state.turns.map((turn) => turn.runId === state.stop?.runId ? { ...turn, status: "cancel_requested" as const } : turn) : state.turns}
             workspaceName={workspace.name}
             threadTitle={activeThreadTitle ?? state.thread?.title ?? t("New thread")}
@@ -962,7 +964,7 @@ export function StudioView({
         </header>
         <div className="canvas-content">
           <div ref={artifactPanelRef} tabIndex={-1} id="canvas-panel-artifact" role="tabpanel" aria-labelledby="canvas-tab-artifact" aria-hidden={canvasTab !== "artifact"} className={clsx("canvas-panel", canvasTab === "artifact" && "active")}>
-            <ArtifactCanvas workspaceId={workspace.id} citationReturnRef={citationReturnRef} onRewriteLookup={setLocatingRewrite} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
+            <ArtifactCanvas onResourcesChange={setCanvasResources} workspaceId={workspace.id} citationReturnRef={citationReturnRef} onRewriteLookup={setLocatingRewrite} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
             {hasProposal ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} onConfirm={() => void confirmPlan()} /> : <TaskCanvas

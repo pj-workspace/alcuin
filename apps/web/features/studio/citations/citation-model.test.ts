@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
-import { collectCitationSources, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, type CitationMarkdownNode } from "./citation-model.ts";
+import { citationPageLabel, collectCitationSources, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, type CitationMarkdownNode } from "./citation-model.ts";
 
 function citation(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `event-${sequence}`, type: "citation.created", run_id: "run-sources", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
@@ -172,4 +172,21 @@ test("identical text from distinct original retrievals resolves by marker while 
   }
   assert.equal(resolveCitationSource("alcuin-citation:s4", rows)?.eventId, second.id);
   assert.equal(resolveCitationSource(locator, rows), null);
+});
+
+test("conversation files retain paragraph breaks, exact locators and recorded pages", () => {
+  const locator = "attachment://file/passage/10-48";
+  const snippet = "First paragraph.\n\nSecond paragraph.";
+  const saved = { citation_id: "a1", label: "report.pdf", locator, snippet };
+  const metadata = { kind: "attachment", source_uri: "https://example.org/file" };
+  const [source] = collectCitationSources([citation(1, { ...saved, metadata: { ...metadata, page_number: 2, page_end: 4 } })]);
+  assert.equal(source.kind, "attachment");
+  assert.equal(source.title, "report.pdf");
+  assert.equal(source.snippet, snippet);
+  assert.equal(source.url, null);
+  assert.equal(resolveCitationSource(locator, [source]), source);
+  assert.equal(citationPageLabel(source, false), "Pages 2–4");
+  assert.equal(citationPageLabel(source, true), "第 2–4 页");
+  const [withoutPage] = collectCitationSources([citation(2, { ...saved, metadata })]);
+  assert.equal(citationPageLabel(withoutPage, false), "");
 });

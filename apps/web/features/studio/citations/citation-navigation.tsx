@@ -22,15 +22,16 @@ type Navigation = {
 export const CanvasCitationReturnContext = createContext<{ eventId: string; entry: "inline" | "list"; settled(): void } | null>(null);
 export const CitationNavigationContext = createContext<Navigation | null>(null);
 
-export function OriginalRetrieval({ pointer, anchor, onLeave, direct }: {
+export function OriginalRetrieval({ pointer, anchor, onLeave, direct, attachment }: {
   pointer: CitationReferencePointer;
   direct?: boolean;
+  attachment?: boolean;
   anchor?: HTMLElement;
   onLeave?(): void;
 }) {
   const navigation = useContext(CitationNavigationContext);
   if (!navigation) return null;
-  return <CitationOriginButton direct={direct} threadId={navigation.threadId} pointer={pointer} canTravel={navigation.canTravel}
+  return <CitationOriginButton attachment={attachment} direct={direct} threadId={navigation.threadId} pointer={pointer} canTravel={navigation.canTravel}
     onTravel={(reference, trigger) => {
       navigation.travel(reference, anchor ?? trigger);
       onLeave?.();

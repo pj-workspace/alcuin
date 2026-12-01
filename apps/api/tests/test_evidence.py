@@ -257,3 +257,21 @@ def test_recorded_chunk_scheme_survives_citation_registration(scheme, expected):
                           snippet="Recorded text", metadata={"kind": "knowledge", "chunk_scheme": scheme})
     event, = _register(RunCitationRegistry("run"), source).citation_events
     assert event["metadata"]["chunk_scheme"] == expected
+
+
+def test_selected_attachment_keeps_bounded_quote_pages_and_identity_across_resume():
+    passage = {"type": "attachment_passage", "name": "report.pdf", "attachment_id": "att_a",
+               "start": 123, "end": 2123, "match": "a" * 1200 + "private tail" * 20,
+               "page_start": 2, "page_end": 3}
+    result = RunCitationRegistry("run").register_references([passage])
+    source, = result.citation_events
+    assert source["metadata"] == {"kind": "attachment", "page_number": 2, "page_end": 3}
+    assert source["locator"] == "attachment://att_a/passage/123-2123"
+    assert source["snippet"] == "a" * 1200
+    assert "private tail" not in str(source) + result.model_content
+    registry = RunCitationRegistry("run", events=[
+        {"type": "citation.created", "run_id": "run", "payload": source}
+    ])
+    assert not registry.register_references([passage]).citation_events
+    assert not _register(registry, _citation(source["locator"], "forged")).citation_events
+    assert _register(registry, _citation("https://example.org")).citation_events[0]["citation_id"] == "s2"

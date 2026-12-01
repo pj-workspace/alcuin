@@ -140,6 +140,11 @@ def locate_passage(
     )
 
 
+def citation_excerpt_offset(match: str) -> int:
+    """Keep a visible citation even if a long selection starts with blank lines."""
+    return 0 if match[:1200].strip() else len(match) - len(match.lstrip())
+
+
 def passage_excerpt(source: str, start: int, end: int, page_spans: Any = None, *, pdf: bool = False) -> dict:
     if not 0 <= start < end <= len(source):
         raise ValueError("Passage range is outside the extracted text")

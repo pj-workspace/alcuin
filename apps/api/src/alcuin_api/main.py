@@ -1426,8 +1426,9 @@ def create_app(
 
     @app.post("/v1/threads/{thread_id}/citation-passage")
     def citation_passage(
-        thread_id: str, payload: CitationReferenceInput, scope: ScopeDependency,
+        thread_id: str, payload: CitationReferenceInput, scope: ScopeDependency, response: Response,
     ) -> CitationPassage:
+        response.headers["Cache-Control"] = "private, no-store"
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_passage(

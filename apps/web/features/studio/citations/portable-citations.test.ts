@@ -139,3 +139,53 @@ test("copied web excerpts retain each selected source number and original retrie
     assert.ok(output.includes(`Source ${index + 1}: Report — example.com · 2026-12-0${index + 1}T12:00:00Z\n\n> ${snippet}`));
   });
 });
+
+test("conversation file references copy a single saved excerpt, filenames and recorded ranges", () => {
+  const locator = "attachment://private-file-id/passage/10-58";
+  const sources = collectCitationSources([event(1, {
+    citation_id: "s1", locator, source: "attachment", label: "Report.pdf",
+    snippet: "First paragraph.\n\nSecond paragraph.", metadata: { kind: "attachment", page_number: 3, page_end: 5 },
+  })]);
+  const content = `Claim [[cite:s1]], [report][r], <${locator}>.\n\n[r]: ${locator}`;
+  const output = portableCitationMarkdown(content, sources);
+  assert.match(output, /Claim \(source 1\), report \(source 1\), \(source 1\)/);
+  assert.match(output, /Report.pdf — Conversation file · Pages 3–5\n\n> First paragraph\.\n> \n> Second paragraph\./);
+  assert.equal(output.match(/Report.pdf/g)?.length, 1);
+  assert.doesNotMatch(output, /attachment:\/\/|private-file-id/);
+  assert.match(portableCitationMarkdown(content, sources, "zh"), /对话文件 · 第 3–5 页/);
+  assert.equal(portableCitationMarkdown(`Example: \`${locator}\``, sources), `Example: \`${locator}\``);
+});
+
+test("unknown attachment links, conflicting event kinds and absent pages never invent evidence", () => {
+  const locator = "attachment://private-id/passage/0-8";
+  const sources = collectCitationSources([
+    event(1, { citation_id: "s1", locator, label: "Public claim", metadata: { kind: "knowledge", source_uri: "https://example.com" } }),
+    event(2, { citation_id: "s2", locator: "https://example.com/a", label: "Claimed file", metadata: { kind: "attachment" } }),
+  ]);
+  assert.equal(portableCitationMarkdown(`[[cite:s1]] [[cite:s2]] <${locator}>`, sources), "(unverified source) (unverified source) (unverified source)");
+  assert.equal(portableCitationMarkdown(`[caption](${locator})`, [], "zh"), "caption （引用来源未核验）");
+  const unknownPage = collectCitationSources([event(1, { citation_id: "s1", locator, label: "Scanned.pdf", snippet: "Text", metadata: { kind: "attachment" } })]);
+  const output = portableCitationMarkdown("[[cite:s1]]", unknownPage);
+  assert.match(output, /Scanned.pdf — Conversation file\n/);
+  assert.doesNotMatch(output, /Page|private-id/);
+});
+
+test("attachment excerpts preserve Markdown punctuation as readable text, beside authored Markdown", () => {
+  const snippet = "# Heading\n1. Ordered\n- Item\n+ Item\n---\n> Quote\n**literal** &amp;";
+  const sources = collectCitationSources([event(1, {
+    citation_id: "s1", locator: "attachment://file/passage/0-90", label: "Report.md", snippet, metadata: { kind: "attachment" },
+  })]);
+  for (const locale of ["en", "zh"] as const) {
+    const output = portableCitationMarkdown("# Authored heading\n\n- Authored item [[cite:s1]]", sources, locale);
+    assert.ok(output.includes(locale === "zh" ? "引用来源（已保存的摘录）" : "Sources (saved excerpts)"));
+    const nodes = fromMarkdown(output).children;
+    assert.equal(nodes[0].type, "heading");
+    assert.equal(nodes[1].type, "list");
+    const quote = nodes.at(-1);
+    assert.ok(quote?.type === "blockquote");
+    assert.equal(quote.children.length, 1);
+    const paragraph = quote.children[0];
+    assert.ok(paragraph.type === "paragraph");
+    assert.deepEqual(paragraph.children.map(node => node.type === "text" ? node.value : node.type), [snippet]);
+  }
+});

@@ -126,7 +126,7 @@ test("reads the real document from the citation marker and sources list, retries
     code: "citation_passage_unavailable", message: "The recorded excerpt could not be located in its original document.",
   } } }), { times: 1 });
   await listLaunch.click();
-  await expect(reader.getByRole("status")).toContainText(zh ? "保留了检索时的摘录" : "The saved excerpt is shown above");
+  await expect(reader.getByRole("status")).toContainText(zh ? "上方仍显示已保存的摘录" : "The saved excerpt is shown above");
   await expect(reader.getByRole("blockquote").first()).toHaveText(snippet);
   await expect(mark).toHaveCount(0);
   await expect(retry).toHaveCount(0);

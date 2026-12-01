@@ -17,6 +17,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import autolink, link
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
@@ -28,10 +29,6 @@ MAX_EXPORT_CHARS = 1_000_000
 _CITATION = re.compile(r"\[\[cite:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\]\]")
 _CITATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
-_PORTABLE_CITATION = re.compile(
-    r"\[\[cite:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\]\]"
-    r"|\[[^\]\n]*\]\(alcuin-citation:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\)"
-)
 
 
 class DocumentExportError(ValueError):
@@ -50,8 +47,7 @@ def export_artifact_markdown(
         single_line = re.sub(r"\s+", " ", _clean(value)).strip()
         return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
 
-    def marker(match: re.Match[str]) -> str:
-        identifier = match.group(1) or match.group(2)
+    def marker(identifier: str) -> str:
         record = registry.records.get(identifier)
         if record is None:
             return registry.unresolved(identifier)
@@ -72,16 +68,38 @@ def export_artifact_markdown(
             # Link-label lookahead must keep CommonMark's bracket nesting intact.
             if silent:
                 return False
-            match = _PORTABLE_CITATION.match(current.src, current.pos, current.posMax)
+            match = _CITATION.match(current.src, current.pos, current.posMax)
             if match is None:
                 return False
             if current is state and current.linkLevel == 0:
-                replacements.append((match.start(), match.end(), marker(match)))
+                replacements.append((match.start(), match.end(), marker(match[1])))
             token = current.push("text", "", 0)
             token.content = match.group()
             current.pos = match.end()
             return True
 
+        def capture_link(rule):
+            def parse(current: StateInline, silent: bool) -> bool:
+                start, first_token = current.pos, len(current.tokens)
+                if not rule(current, silent):
+                    return False
+                if silent or current is not state or current.linkLevel:
+                    return True
+                # CommonMark owns link syntax, including reference lookups, titles,
+                # nested emphasis and autolinks. Capture its original source span.
+                token = next(t for t in current.tokens[first_token:] if t.type == "link_open")
+                href = token.attrGet("href") or ""
+                if href.lower().startswith("attachment://"):
+                    replacements.append((start, current.pos, registry.attachment_marker(href)))
+                elif href.lower().startswith("alcuin-citation:"):
+                    identifier = href.split(":", 1)[1]
+                    replacement = marker(identifier) if _CITATION_ID.fullmatch(identifier) else "[来源未提供]"
+                    replacements.append((start, current.pos, replacement))
+                return True
+            return parse
+
+        parser.inline.ruler.at("link", capture_link(link))
+        parser.inline.ruler.at("autolink", capture_link(autolink))
         parser.inline.ruler.at("alcuin_citation", capture)
         parser.inline.tokenize(state)
         parts: list[str] = []
@@ -93,20 +111,24 @@ def export_artifact_markdown(
         return "".join(parts)
 
     lines = content.splitlines(keepends=True)
-    parser = MarkdownIt("commonmark")
+    parser = MarkdownIt("commonmark", {"inline_definitions": True})
     environment: dict[str, Any] = {}
     blocks = parser.parse(content, environment)
     parser.inline.ruler.before("link", "alcuin_citation", lambda _state, _silent: False)
     parts: list[str] = []
     cursor = 0
     for token in blocks:
-        if token.type != "inline" or not token.map:
+        private_definition = token.type == "definition" and token.meta["url"].lower().startswith(
+            ("attachment://", "alcuin-citation:")
+        )
+        if not token.map or (token.type != "inline" and not private_definition):
             continue
         start, end = token.map
         if start < cursor:
             continue
         parts.append("".join(lines[cursor:start]))
-        parts.append(inline("".join(lines[start:end])))
+        if not private_definition:
+            parts.append(inline("".join(lines[start:end])))
         cursor = end
     parts.append("".join(lines[cursor:]))
     result = "".join(parts)
@@ -119,15 +141,50 @@ def export_artifact_markdown(
             continue
         label = escape(record.get("label") or record.get("title") or identifier)
         locator = str(record.get("locator") or record.get("url") or "")
+        attachment = _is_attachment(record)
+        if attachment:
+            locator = ""
         href = _safe_link(locator)
         location = (
             f"<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>" if href else escape(locator)
         )
-        references.append(
-            f"- [{registry.numbers[identifier]}] {label}"
-            + (f" — {location}" if location else "")
-        )
+        label += _attachment_pages(record) if attachment else ""
+        reference = f"- [{registry.numbers[identifier]}] {label}" + (f" — {location}" if location else "")
+        snippet = record.get("snippet")
+        if attachment and isinstance(snippet, str) and snippet.strip():
+            quotation = "\n".join(f"  > {_attachment_excerpt_line(line)}" for line in snippet.splitlines())
+            reference += "\n\n" + quotation + "\n"
+        references.append(reference)
     return result.rstrip() + f"\n\n## {heading}\n\n" + "\n".join(references) + "\n"
+
+
+def _attachment_excerpt_line(line: str) -> str:
+    """Render the saved text literally inside a Markdown blockquote."""
+    text = re.sub(r"([\\`*_{}\[\]<>!|])", r"\\\1", _clean(line))
+    text = re.sub(r"&(?=#?[A-Za-z0-9]+;)", r"\\&", text)
+    text = re.sub(r"^([#=+~-])", r"\\\1", text)
+    text = re.sub(r"^(\d{1,9})([.)])(?=\s|$)", r"\1\\\2", text)
+    # Literal indentation and trailing spaces must not become code or a hard break.
+    return re.sub(r"^[ \t]+|[ \t]+$", lambda m: "".join(f"&#{ord(c)};" for c in m[0]), text)
+
+
+def _is_attachment(record: Mapping[str, Any]) -> bool:
+    metadata = record.get("metadata")
+    locator = str(record.get("locator") or record.get("url") or "")
+    return (isinstance(metadata, Mapping) and metadata.get("kind") == "attachment"
+            or locator.lower().startswith("attachment:"))
+
+
+def _attachment_pages(record: Mapping[str, Any]) -> str:
+    metadata = record.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return ""
+    first, last = metadata.get("page_number"), metadata.get("page_end")
+    if type(first) is not int or first < 1:
+        return ""
+    if type(last) is int and last > first:
+        return f" · pp. {first}–{last}"
+    return f" · p. {first}"
 
 
 def _clean(value: object) -> str:
@@ -283,6 +340,12 @@ class _Citations:
             else:
                 self.records[identifier] = record
 
+    def attachment_marker(self, locator: str) -> str:
+        matches = [key for key, record in self.records.items() if record.get("locator") == locator]
+        if len(matches) != 1:
+            return "[来源不明确]" if matches else "[来源未提供]"
+        return self.resolve(f"[[cite:{matches[0]}]]")
+
     def unresolved(self, identifier: str) -> str:
         reason = "来源不明确" if identifier in self.ambiguous else "来源未提供"
         return f"[{reason}: {identifier}]"
@@ -322,13 +385,19 @@ class _Citations:
             )
             paragraph = document.add_paragraph()
             _add_text(paragraph, f"[{number}] {label}")
-            page = record.get("page")
+            attachment = _is_attachment(record)
+            if attachment:
+                _add_text(paragraph, _attachment_pages(record))
+            page = None if attachment else record.get("page")
             if page is not None:
                 _add_text(paragraph, f" · p. {page}")
             locator = str(record.get("locator") or record.get("url") or "")
-            if locator:
+            if locator and not attachment:
                 paragraph.add_run(" — ")
                 _hyperlink(paragraph, locator, locator)
+            snippet = record.get("snippet")
+            if attachment and isinstance(snippet, str) and snippet.strip():
+                _add_text(document.add_paragraph(style="Quote"), snippet)
 
 
 def _inline(
@@ -345,8 +414,18 @@ def _inline(
             strike = token.type.endswith("open")
         elif token.type == "link_open":
             href = token.attrGet("href") or ""
+            if href.startswith(("alcuin-citation:", "attachment://")):
+                if href.startswith("attachment://"):
+                    marker = citations.attachment_marker(href)
+                else:
+                    identifier = href.removeprefix("alcuin-citation:")
+                    marker = citations.resolve(f"[[cite:{identifier}]]") if _CITATION_ID.fullmatch(identifier) else "[来源未提供]"
+                _add_text(paragraph, marker, bold=bold, italic=italic)
+
         elif token.type == "link_close":
             href = None
+        elif href is not None and href.startswith(("alcuin-citation:", "attachment://")):
+            continue
         elif token.type in {"softbreak", "hardbreak"}:
             paragraph.add_run().add_break()
         elif token.type == "image":
