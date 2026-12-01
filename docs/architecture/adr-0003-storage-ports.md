@@ -29,6 +29,17 @@ Each Run owns a persisted `next_event_sequence` cursor. The adapter increments t
 inserts the event in the same PostgreSQL transaction instead of calculating
 `MAX(sequence) + 1`.
 
+The workspace operator endpoint `GET /v1/runs` returns up to 30 Runs ordered by
+`created_at DESC, id DESC`. Set `needs_attention=true` to select
+`waiting_for_input` and `waiting_for_approval` before applying the page limit.
+Pass the last returned Run ID as `before` to read the next page. The cursor remains
+usable after that Run changes status. An unknown cursor or a cursor from another
+Workspace returns an empty array.
+
+A Run snapshot from `GET /v1/runs/{run_id}?after=N` includes current Run fields
+and only events with sequence greater than the nonnegative cursor. Omitting
+`after` reads from sequence zero.
+
 ## Verification gate
 
 The package contract suite runs on PostgreSQL 17 and proves that the Store satisfies the complete

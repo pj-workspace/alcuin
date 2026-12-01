@@ -10,3 +10,13 @@
   }
   @keyframes message-arrival { from { box-shadow: 0 0 0 0 transparent; } }
 }
+
+:is(.agent-question, .action-confirmation)[data-receipt-landing] {
+  border-color: var(--ultramarine);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.agent-question, .action-confirmation)[data-receipt-landing] {
+    animation: request-arrival 180ms ease-out;
+  }
+  @keyframes request-arrival { to { border-color: var(--line); } }
+}

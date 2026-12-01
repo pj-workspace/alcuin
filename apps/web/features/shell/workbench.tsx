@@ -546,7 +546,7 @@ export function Workbench({ surface }: { surface: Surface }) {
           const params = new URLSearchParams({ thread: hit.thread_id, run: hit.run_id, speaker: hit.role });
           const href = `/studio?${params}`;
           const current = new URL(window.location.href);
-          if (current.pathname === "/studio" && !current.searchParams.has("question") &&
+          if (current.pathname === "/studio" && !current.searchParams.has("question") && !current.searchParams.has("approval") &&
               [...params].every(([key, value]) => current.searchParams.get(key) === value)) {
             window.dispatchEvent(new Event("alcuin:reveal-message"));
           } else {

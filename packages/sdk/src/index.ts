@@ -180,7 +180,12 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     }),
   searchMessages: (query: string, signal?: AbortSignal, options: { quotableOnly?: boolean } = {}) =>
     request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify(options.quotableOnly ? { query, quotable_only: true } : { query }), signal, cache: "no-store" }),
-  listRuns: (signal?: AbortSignal) => request<Run[]>("/v1/runs", { signal }),
+  listRuns: (signal?: AbortSignal, options?: { needsAttention?: boolean; before?: string }) => {
+    const params = new URLSearchParams();
+    if (options?.needsAttention) params.set("needs_attention", "true");
+    if (options?.before !== undefined) params.set("before", options.before);
+    return request<Run[]>(params.size ? `/v1/runs?${params}` : "/v1/runs", { signal });
+  },
   startRealtimeVoice: (threadId: string, sdp: string, signal?: AbortSignal) =>
     request<{ sdp: string; model: string }>("/v1/media/realtime/sessions", {
       method: "POST", body: JSON.stringify({ thread_id: threadId, sdp }), signal, cache: "no-store",
@@ -195,7 +200,13 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       `/v1/threads/${resourceId(threadId)}/attachments/${resourceId(attachmentId)}/image-edits`,
       { method: "POST", body: JSON.stringify({ prompt }), cache: "no-store", signal },
     ),
-  getRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${runId}`, { signal }),
+  getRun: async (runId: string, signal?: AbortSignal, after?: number) => {
+    if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) {
+      throw new RangeError("after must be a nonnegative integer");
+    }
+    const path = `/v1/runs/${encodeURIComponent(runId)}`;
+    return request<Run & { events: ExecutionEvent[] }>(after === undefined ? path : `${path}?after=${after}`, { signal });
+  },
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),
   previewCitation: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
     request<CitationReferenceMessagePart>(`/v1/threads/${resourceId(threadId)}/citation-preview`, {

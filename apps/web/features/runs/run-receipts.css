@@ -57,3 +57,14 @@
   .activity-detail-header h2 { font-size: 19px; }.activity-actions .button { min-height: 44px; }.activity-filter select { min-height: 44px; }.activity-facts { gap: 25px; }
 }
 @media (prefers-reduced-motion: reduce) { .activity-surface *, .activity-surface *::before { animation: none !important; transition: none !important; } }
+
+.activity-requests { margin: 0 0 20px; padding: 16px; border: 1px solid var(--line); border-left: 3px solid var(--ultramarine); border-radius: 8px; background: var(--panel); }
+.activity-requests h3 { margin: 0 0 8px; font-size: 13px; }
+.activity-request + .activity-request { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.activity-request p { margin: 0 0 8px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.activity-request .button { min-height: 44px; }
+.activity-request .button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 3px; }
+
+.activity-page-controls:not(:empty) { padding: 12px 20px; font-size: 12px; color: var(--muted); }
+.activity-page-controls .button { min-height: 44px; }
+.activity-page-controls .button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 3px; }

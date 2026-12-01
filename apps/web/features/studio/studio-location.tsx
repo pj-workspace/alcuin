@@ -10,6 +10,7 @@ export const PositionedMessageContext = createContext<string | null>(null);
 
 export type StudioLocation = { threadId: string; runId: string } & (
   { kind: "question"; inputId: string } |
+  { kind: "approval"; approvalId: string } |
   { kind: "message"; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
 );
 
@@ -25,6 +26,7 @@ export function StudioRouteReader({ onRoute }: {
   const thread = params.get("thread");
   const run = params.get("run");
   const question = params.get("question");
+  const approval = params.get("approval");
   const speaker = params.get("speaker");
   const start = params.get("start"), end = params.get("end");
   const fromThread = params.get("fromThread"), fromRun = params.get("fromRun"), fromSpeaker = params.get("fromSpeaker");
@@ -34,6 +36,8 @@ export function StudioRouteReader({ onRoute }: {
   useEffect(() => {
     if (thread && question !== null) {
       onRoute(thread, { kind: "question", threadId: thread, runId: run ?? "", inputId: question });
+    } else if (thread && approval !== null) {
+      onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval });
     } else if (thread && run && (speaker === "assistant" || speaker === "user")) {
       const validRange = start !== null && end !== null && /^\d{1,10}$/.test(start) && /^\d{1,10}$/.test(end)
         && Number(end) > Number(start) && Number(end) - Number(start) <= 1200;
@@ -45,7 +49,7 @@ export function StudioRouteReader({ onRoute }: {
       window.addEventListener("alcuin:reveal-message", reveal);
       return () => window.removeEventListener("alcuin:reveal-message", reveal);
     } else onRoute(thread, null);
-  }, [thread, run, speaker, question, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
+  }, [thread, run, speaker, question, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
   return null;
 }
 
@@ -91,11 +95,14 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
       const turn = surface?.querySelector(`[data-run-id="${CSS.escape(destination.runId)}"]`);
       let focus: HTMLElement | null = null;
       let words: Range[] = [];
-      if (destination.kind === "question") {
-        target = turn?.querySelector<HTMLElement>(
-          `.agent-question[data-question-id="${CSS.escape(destination.inputId)}"]:is([data-state="answered"],[data-state="skipped"])`
-        ) ?? null;
-        focus = target?.querySelector<HTMLElement>("h3") ?? null;
+      if (destination.kind !== "message") {
+        if (destination.kind === "question") {
+          target = turn?.querySelector<HTMLElement>(`.agent-question[data-question-id="${CSS.escape(destination.inputId)}"]`) ?? null;
+          focus = target?.querySelector<HTMLElement>(target.dataset.state === "pending" ? ".agent-question-prompt" : "h3") ?? null;
+        } else {
+          target = turn?.querySelector<HTMLElement>(`.action-confirmation[data-approval-id="${CSS.escape(destination.approvalId)}"]`) ?? null;
+          focus = target?.querySelector<HTMLElement>(".action-confirmation-heading [role=status]") ?? null;
+        }
         if (target) target.dataset.receiptLanding = "true";
       } else {
         target = turn?.querySelector<HTMLElement>(destination.speaker === "user" ? ".user-turn" : ".agent-turn") ?? null;
@@ -125,7 +132,7 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
       const area = words[0]?.getClientRects()[0] ?? focus.getBoundingClientRect();
       surface.scrollTo({ top: surface.scrollTop + area.top - surface.getBoundingClientRect().top - 16, behavior: "instant" });
       focus.focus({ preventScroll: true });
-      timer = window.setTimeout(clearHighlight, destination.kind === "message" ? 3500 : 1500);
+      timer = window.setTimeout(clearHighlight, destination.kind === "message" ? 3500 : 180);
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -137,5 +144,6 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
   if (!missing) return null;
   return <p className="question-location-note" role="status">{destination.kind === "question"
     ? (zh ? "在这段对话中找不到这条回答记录。" : "We couldn’t find this answer in the conversation.")
+    : destination.kind === "approval" ? (zh ? "在这段对话中找不到这条确认请求。" : "We couldn’t find this approval in the conversation.")
     : (zh ? "这条消息已无法在当前对话中找到。" : "This message could not be found in the conversation.")}</p>;
 }

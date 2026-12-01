@@ -2693,9 +2693,10 @@ class SqlRepository(HumanInputStorage):
         )
         return self._run(row) if row else None
 
-    def list_runs(self, workspace_id: str, limit: int = 30) -> list[dict[str, Any]]:
-        rows = self._all(
-            """SELECT r.*, t.title, a.name AS agent_name,
+    def list_runs(
+        self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = """SELECT r.*, t.title, a.name AS agent_name,
             (SELECT m.id FROM messages m
              WHERE m.workspace_id = r.workspace_id AND m.run_id = r.id AND m.role = 'user'
              LIMIT 1) AS input_message_id,
@@ -2708,9 +2709,19 @@ class SqlRepository(HumanInputStorage):
             FROM runs r JOIN threads t ON t.id = r.thread_id
             JOIN agent_versions v ON v.id = r.agent_version_id
             JOIN agents a ON a.id = v.agent_id
-            WHERE r.workspace_id = ? ORDER BY r.created_at DESC LIMIT ?""",
-            (workspace_id, limit),
-        )
+            WHERE r.workspace_id = ?"""
+        params: list[Any] = [workspace_id]
+        if needs_attention:
+            query += " AND r.status IN ('waiting_for_input', 'waiting_for_approval')"
+        if before is not None:
+            query += """ AND (r.created_at, r.id) < (
+                SELECT cursor_run.created_at, cursor_run.id FROM runs cursor_run
+                WHERE cursor_run.workspace_id = ? AND cursor_run.id = ?
+            )"""
+            params.extend((workspace_id, before))
+        query += " ORDER BY r.created_at DESC, r.id DESC LIMIT ?"
+        params.append(limit)
+        rows = self._all(query, tuple(params))
         return [self._run(row) for row in rows]
 
     def list_thread_runs(

@@ -1,5 +1,8 @@
 import type { ExecutionEvent, Run } from "@alcuin/contracts";
 
+import { approvalRecords } from "../studio/approvals/approval-model.ts";
+import { questionRecords } from "../studio/questions/question-model.ts";
+
 export const RUN_FILTERS = ["all", "active", "needs_attention", "completed", "failed", "cancelled"] as const;
 export type RunFilter = (typeof RUN_FILTERS)[number];
 const terminal = new Set(["completed", "failed", "cancelled"]);
@@ -12,6 +15,16 @@ export function filterRuns(runs: readonly Run[], query = "", filter: RunFilter =
         : run.status === filter);
     return matches && (!needle || [run.title, run.input, run.agent_name, run.id].some((value) => value?.toLocaleLowerCase().includes(needle)));
   });
+}
+
+/** Retain lightweight list rows when a detail snapshot is polled. */
+export function syncRecordStatus(rows: Run[], snapshot: Run): Run[] {
+  const index = rows.findIndex((row) => row.id === snapshot.id && row.workspace_id === snapshot.workspace_id && row.thread_id === snapshot.thread_id);
+  const current = rows[index];
+  if (!current || (current.status === snapshot.status && current.completed_at === snapshot.completed_at)) return rows;
+  const updated = rows.slice();
+  updated[index] = { ...current, status: snapshot.status, completed_at: snapshot.completed_at };
+  return updated;
 }
 
 /** Wall time, including human waits. Missing completion time is never inferred. */
@@ -37,6 +50,7 @@ export interface ReceiptItem {
   label: string;
   status: ReceiptStatus;
   name?: string;
+  approvalId?: string;
   question?: { inputId: string; skipped: boolean };
 }
 export interface ToolReceipt {
@@ -53,6 +67,55 @@ function ownedEvents(run: Run, events: readonly ExecutionEvent[]): ExecutionEven
   // Legacy event contracts omit workspace_id; the scoped API and exact run ID
   // provide ownership. Any explicit workspace field must agree as well.
   return receiptEvents(run.id, events.filter((event) => !("workspace_id" in event) || event.workspace_id === run.workspace_id));
+}
+
+export type RecordSnapshot = Run & { events: ExecutionEvent[] };
+
+/** The effect owns one accumulator per selected run and full refresh. */
+export function mergeRecordSnapshot(scope: Pick<Run, "id" | "workspace_id" | "thread_id">, previous: RecordSnapshot | undefined, incoming: RecordSnapshot): RecordSnapshot {
+  if (incoming.id !== scope.id || incoming.workspace_id !== scope.workspace_id || incoming.thread_id !== scope.thread_id) throw new Error("Mismatched record");
+  const cursor = previous?.events.at(-1)?.sequence ?? -1;
+  const candidates = ownedEvents(incoming, incoming.events.filter((event) => event.id && Number.isSafeInteger(event.sequence) && event.sequence >= 0 && event.sequence > cursor));
+  if (!previous) return { ...incoming, events: candidates };
+  let events = previous.events;
+  if (candidates.length) {
+    const seen = new Set(previous.events.map((event) => event.id));
+    const appended = candidates.filter((event) => !seen.has(event.id));
+    if (appended.length) events = [...events, ...appended];
+  }
+  const fields = Object.keys(incoming) as (keyof RecordSnapshot)[];
+  if (events === previous.events && fields.every((field) => field === "events" || previous[field] === incoming[field])) return previous;
+  return { ...incoming, events };
+}
+
+/** Once a waiting run resumes, follow it through its durable terminal event. */
+export function shouldPollRecord(snapshot: RecordSnapshot, following: boolean): boolean {
+  if (snapshot.status === "waiting_for_input" || snapshot.status === "waiting_for_approval") return true;
+  if (!following) return false;
+  return !terminal.has(snapshot.status) || !snapshot.events.some((event) => event.type === `run.${snapshot.status}`);
+}
+
+export type PendingRequest = { kind: "question" | "approval"; id: string; title?: string };
+
+function approvalPreviewTitle(title: string, tool: string): string | undefined {
+  const customTitle = text(title);
+  if (customTitle && !["Approve tool execution", "Approve extension action"].includes(customTitle)) return customTitle;
+  const leaf = text(tool)?.split(/[./]/).at(-1);
+  const words = leaf?.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : undefined;
+}
+
+/** In-app request preview. Keep user-provided questions outside the portable receipt. */
+export function pendingRequests(run: Run, events: readonly ExecutionEvent[]): PendingRequest[] {
+  if (run.status !== "waiting_for_input" && run.status !== "waiting_for_approval") return [];
+  const owned = ownedEvents(run, events);
+  if (owned.some((event) => ["run.cancel_requested", "run.cancelled", "run.failed", "run.completed"].includes(event.type))) return [];
+  if (run.status === "waiting_for_input") {
+    return questionRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
+      .map((record) => ({ kind: "question", id: record.id, title: text(record.question) }));
+  }
+  return approvalRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
+    .map((record) => ({ kind: "approval", id: record.id, title: approvalPreviewTitle(record.title, record.tool) }));
 }
 
 function ownedArtifact(run: Run, event: ExecutionEvent): Record<string, unknown> | null {
@@ -133,7 +196,7 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
       const approvedCall = approvals.get(id(p.approval_id) ?? "");
       const tool = approvedCall ? tools.get(approvedCall) : undefined;
       if (tool) tool.permission = p.decision;
-      items.push({ ...base, kind: "approval", label: p.decision === "approved" ? "Permission granted" : "Permission denied", status: p.decision, name: tool?.name });
+      items.push({ ...base, kind: "approval", label: p.decision === "approved" ? "Permission granted" : "Permission denied", status: p.decision, name: tool?.name, approvalId: id(p.approval_id) });
     } else if (event.type === "input.required" || event.type === "input.answered") {
       const requested = event.type === "input.required";
       const skipped = p.skip === true;

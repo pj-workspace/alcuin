@@ -114,6 +114,12 @@ Open [http://localhost:3000/studio](http://localhost:3000/studio). The API and i
 
 No model credential is required for the domain-neutral Alcuin Starter preview. The preview records the request but never invokes a bound tool or invents a result. DeepSeek is the first configured provider preset: put the key in the ignored local `.env` as `ALCUIN_DEEPSEEK_API_KEY`; the default endpoint is `https://api.deepseek.com`, model is the experimental `deepseek-v4-flash-vision-exp`, and protocol is Chat Completions. Studio enables thinking and renders its native stream in a compact, collapsible trace before the final Markdown output; API clients can disable thinking per run. Studio accepts up to four PNG, JPEG, WebP, or GIF attachments of 5 MiB each and sends only the active run's image data to the configured provider. DeepSeek V4 Flash text remains selectable, while generic OpenAI-compatible endpoints remain available through the `ALCUIN_OPENAI_*` variables.
 
+### Pick up a request from your agent
+
+Open **Runs → Needs attention** to find conversations waiting for you. Select a record, then choose **Answer question** or **Review approval** to open that exact request in Studio. You can type an answer, skip a question, or inspect an action before choosing whether to allow it. On a phone, the Chat tab shows when a request is waiting while you read in Canvas.
+
+After the agent continues, open the work record again to see your saved answer or approval decision in context.
+
 ### Revise a passage in Canvas
 
 In a saved Markdown document, choose **Rewrite passage**. Select a paragraph or a few words, then describe the edit in Chat. **Review change** shows the original beside the suggestion, with individual changes marked when the wording overlaps. Choose **Apply change** to update that occurrence. **View in Canvas** takes you to the edited passage. You can return to the comparison from there, even after reopening the conversation. If the document changed before you applied the suggestion, select the passage again from the latest text.

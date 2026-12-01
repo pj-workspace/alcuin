@@ -236,9 +236,10 @@ Retrying uncertain actions still requires verification and the applicable approv
 ### User-facing work records
 
 The Runs surface projects persisted execution records into results, decisions,
-action outcomes, deliverables, and source evidence. Its list covers the latest
-30 Workspace-scoped Runs; search and status filters operate on that list, not
-the entire history. It does not report fabricated aggregate success rates,
+action outcomes, deliverables, and source evidence. The default list covers the
+latest 30 Workspace runs. Needs attention filters on the server and pages through
+older outstanding requests by cursor. Search applies to the rows loaded for
+the current filter. It does not report fabricated aggregate success rates,
 token usage, or latency. Total duration is recorded wall time including human
 waits; missing completion times remain unknown.
 
@@ -247,9 +248,10 @@ Thread identity. Event projections require the selected Run identity and reject
 explicit mismatched Workspace fields. Artifact projections additionally verify
 Workspace, Thread, and source Run ownership. Navigation aborts obsolete requests;
 bounded timeouts and explicit retry prevent failed or late requests from
-substituting another record. Refresh is manual, and open work is labelled as a
-snapshot rather than presented as a live feed. The shell no longer keeps an
-unscoped latest-Run event array for this surface.
+substituting another record. While a selected run is awaiting a person,
+the detail rechecks its status every five seconds, reading events after the last
+accepted sequence. After a decision, it continues through the terminal event.
+List refresh is manual.
 
 `features/runs/run-receipt-model` owns pure filtering, receipt projection, duration,
 and portable Markdown export. Authorization and execution results stay separate;
@@ -260,7 +262,12 @@ identifiers/locators, including document/page/chunk references where available;
 they omit answer transcripts, private reasoning, and raw tool inputs/results.
 This is a receipt, not a factuality guarantee or a full audit export.
 
-Links return to the original conversation for continuation and Artifact editing;
+Question and approval links carry the thread, run, and input or approval ID.
+Studio focuses the matching request or saved receipt after loading its thread.
+Navigation does not submit a decision. The composer and mobile Chat tab also
+provide a way back to the currently pending request.
+
+Other links return to the original conversation for continuation and Artifact editing;
 they do not replay an action or claim to deep-link a particular Artifact. Desktop
 uses a list/detail layout; mobile keeps one panel visible and restores list focus
 and position on return. Scoped 180ms entry motion cleans up on navigation and is
