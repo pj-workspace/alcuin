@@ -2697,6 +2697,18 @@ class SqlRepository(HumanInputStorage):
         )
         return [self._citation_event_projection(row) for row in rows]
 
+    def get_thread_citation_event(
+        self, workspace_id: str, thread_id: str, run_id: str, event_id: str
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            """SELECT e.* FROM events e JOIN runs r
+               ON r.id = e.run_id AND r.workspace_id = e.workspace_id
+               WHERE e.workspace_id = ? AND r.thread_id = ? AND e.run_id = ?
+                 AND e.id = ? AND e.type = 'citation.created'""",
+            (workspace_id, thread_id, run_id, event_id),
+        )
+        return self._citation_event_projection(row) if row else None
+
     def list_run_citation_events(
         self, workspace_id: str, run_id: str
     ) -> list[dict[str, Any]]:
@@ -3334,6 +3346,16 @@ class SqlRepository(HumanInputStorage):
             (workspace_id, document_id),
         )
         return self._knowledge_document(row) if row else None
+
+    def get_ready_knowledge_content(
+        self, workspace_id: str, source_id: str, document_id: str,
+    ) -> str | None:
+        row = self._one(
+            """SELECT content FROM knowledge_documents
+               WHERE workspace_id = ? AND source_id = ? AND id = ? AND status = 'ready'""",
+            (workspace_id, source_id, document_id),
+        )
+        return row["content"] if row else None
 
     def list_knowledge_documents(
         self,

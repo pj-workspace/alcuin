@@ -122,6 +122,14 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     if tool_name == "web_search":
         return "Web evidence confirms that Alcuin composes governed tools, knowledge, and portable Agent versions."
     if tool_name == "knowledge_search":
+        if "Saturday handover policy" in last_user or "周六交班知识手册" in last_user:
+            envelope = json.loads(str(tool_message["content"]))
+            for record in envelope.get("evidence", []):
+                if record.get("citation_id") and record.get("snippet"):
+                    paragraphs = record["snippet"].split("\n\n")
+                    text = paragraphs[1] if len(paragraphs) > 1 else paragraphs[0]
+                    return f"{text} [[cite:{record['citation_id']}]]"
+            return "No matching passage was found."
         return "The bound release policy requires a rollback owner, verified monitoring, and an approval record."
     if tool_name == "ops_update_ticket":
         try:

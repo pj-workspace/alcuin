@@ -178,3 +178,10 @@ def test_small_uncited_result_keeps_original_tool_data_without_inventing_sources
     assert registered.citation_events == ()
     assert json.loads(registered.model_content)["data"] == {"answer": 42}
     assert json.loads(registered.model_content)["evidence"] == []
+
+@pytest.mark.parametrize(("scheme", "expected"), [("contiguous-v1", "contiguous-v1"), ("future-v2", "unsupported")])
+def test_recorded_chunk_scheme_survives_citation_registration(scheme, expected):
+    source = ToolCitation(label="Manual", source="Knowledge", locator="knowledge://source/doc#chunk-0",
+                          snippet="Recorded text", metadata={"kind": "knowledge", "chunk_scheme": scheme})
+    event, = _register(RunCitationRegistry("run"), source).citation_events
+    assert event["metadata"]["chunk_scheme"] == expected

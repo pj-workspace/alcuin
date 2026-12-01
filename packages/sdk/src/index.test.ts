@@ -210,6 +210,22 @@ function sseResponse(...frames: string[]) {
   }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
+test("reading a document passage sends only the saved citation identity and keeps it out of caches", async () => {
+  const pointer = { run_id: "run_a", event_id: "event_a", snippet: "client-side text" };
+  const passage = { before: "Before. ", excerpt: "A saved sentence.", after: " After." };
+  const signal = new AbortController().signal;
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_reader", fetch: async (url, init) => {
+    assert.equal(String(url), "https://agents.example.test/v1/threads/thread%2Fa/citation-passage");
+    assert.equal(init?.method, "POST");
+    assert.equal(init?.cache, "no-store");
+    assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_reader");
+    assert.equal(init?.signal, signal);
+    assert.deepEqual(JSON.parse(String(init?.body)), { run_id: "run_a", event_id: "event_a" });
+    return Response.json(passage);
+  } });
+  assert.deepEqual(await client.citationPassage("thread/a", pointer, signal), passage);
+});
+
 test("citation history uses the bounded source-only endpoint with Workspace scope and encoded Run identity", async () => {
   let url = "";
   let workspace = "";

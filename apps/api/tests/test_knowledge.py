@@ -78,6 +78,12 @@ def test_chunk_document_is_bounded_and_deterministic() -> None:
     assert len(first) > 2
     assert [chunk.index for chunk in first] == list(range(len(first)))
     assert all(0 < len(chunk.content) <= 400 for chunk in first)
+    for chunk in first:
+        assert chunk.content == content[chunk.start:chunk.start + len(chunk.content)]
+    assert first[-1].start + len(first[-1].content) == len(content)
+    long_unbroken = chunk_document("汉" * 2400)
+    assert [chunk.start for chunk in long_unbroken] == [0, 1040, 2080]
+    assert [len(chunk.content) for chunk in long_unbroken] == [1200, 1200, 320]
 
 
 @pytest.mark.asyncio
@@ -117,7 +123,7 @@ async def test_ingestion_is_idempotent_and_failure_is_sanitized() -> None:
     )
     assert migrated_indexed is True
     assert migrated["id"] == first["id"]
-    assert migrated["index_revision"] == "test-v2"
+    assert migrated["index_revision"] == "test-v2:contiguous-v1"
     assert len(index.upserts) == 2
 
     index.fail_upsert = True
@@ -151,6 +157,7 @@ async def test_tool_intersects_agent_sources_with_workspace_ownership() -> None:
             chunk_index=0,
             content="Only workspace-owned content is visible.",
             score=0.75,
+            chunk_scheme="contiguous-v1",
         )
     ]
     service = KnowledgeService(store, index)
@@ -167,6 +174,7 @@ async def test_tool_intersects_agent_sources_with_workspace_ownership() -> None:
 
     assert index.searches[0]["source_ids"] == (owned["id"],)
     assert result.data["hits"][0]["content"].startswith("Only workspace")
+    assert result.citations[0].metadata["chunk_scheme"] == "contiguous-v1"
     assert result.citations[0].locator == (
         f"knowledge://{owned['id']}/kdoc_owned#chunk-0"
     )
@@ -196,6 +204,7 @@ class CapturingQdrantClient:
                         "title": "Scoped",
                         "chunk_index": 0,
                         "content": "Scoped result",
+                        "chunk_scheme": "contiguous-v1",
                         "metadata": {},
                     },
                 )
@@ -265,6 +274,7 @@ async def test_qdrant_hybrid_query_has_mandatory_scope_filter() -> None:
         limit=4,
     )
 
+    assert hits[0].chunk_scheme == "contiguous-v1"
     query_filter = client.query_kwargs["query_filter"]
     conditions = {condition.key: condition.match for condition in query_filter.must}
     assert conditions["workspace_id"].value == "ws_demo"

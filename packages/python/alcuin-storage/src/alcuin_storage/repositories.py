@@ -101,6 +101,10 @@ class ConversationRepository(Protocol):
         run_ids: list[str],
     ) -> list[Record]: ...
 
+    def get_thread_citation_event(
+        self, workspace_id: str, thread_id: str, run_id: str, event_id: str
+    ) -> Record | None: ...
+
     def list_run_citation_events(
         self,
         workspace_id: str,
@@ -395,6 +399,10 @@ class KnowledgeRepository(Protocol):
         workspace_id: str,
         document_id: str,
     ) -> Record | None: ...
+
+    def get_ready_knowledge_content(
+        self, workspace_id: str, source_id: str, document_id: str,
+    ) -> str | None: ...
 
     def list_knowledge_documents(
         self,

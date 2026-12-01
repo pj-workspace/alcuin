@@ -133,3 +133,43 @@ test("the actual Markdown renderer turns claim markers into source links but lea
   assert.match(html, /<pre><code class="language-text">\[\[cite:s3\]\]/);
   assert.doesNotMatch(html, /href="#alcuin-citation-s[23]"/);
 });
+
+test("staging the displayed excerpt uses its own event when a duplicate supplies missing text", () => {
+  const first = citation(1, { locator: "https://example.com/a", label: "Source", source_run_id: "older-run", source_event_id: "older-event" });
+  const duplicate = citation(2, { locator: "https://example.com/a", snippet: "Saved excerpt", source_run_id: "older-run", source_event_id: "older-event", retrieved_at: "2026-09-01T12:00:00Z" });
+  const [source] = collectCitationSources([first, duplicate]);
+  assert.equal(source.snippet, "Saved excerpt");
+  assert.equal(source.eventId, duplicate.id);
+  assert.equal(source.runId, duplicate.run_id);
+  assert.equal(source.retrievedAt, duplicate.payload.retrieved_at);
+  assert.equal(source.reused, true);
+});
+
+test("different excerpts from one URL keep their own markers and event pointers", () => {
+  const events = ["First excerpt", "Second excerpt", "Second excerpt"].map((snippet, i) =>
+    citation(i + 1, { locator: "https://example.com/a", citation_id: `s${i + 1}`, snippet }));
+  const sources = collectCitationSources(events);
+  assert.equal(sources.length, 2);
+  assert.equal(resolveCitationSource("alcuin-citation:s2", sources)?.eventId, events[1].id);
+  assert.equal(resolveCitationSource("alcuin-citation:s3", sources)?.snippet, "Second excerpt");
+  assert.equal(resolveCitationSource("https://example.com/a", sources), null);
+});
+
+test("identical text from distinct original retrievals resolves by marker while the bare URL stays ambiguous", () => {
+  const locator = "https://example.com/policy";
+  const base = { locator, snippet: "The policy is effective." };
+  const first = citation(1, { ...base, citation_id: "s1", source_run_id: "prior", source_event_id: "original-1", retrieved_at: "2026-09-01T10:00:00Z" });
+  const second = citation(2, { ...base, citation_id: "s2", source_run_id: "prior", source_event_id: "original-2", retrieved_at: "2026-09-07T10:00:00Z" });
+  const fresh = citation(3, { ...base, citation_id: "s3" });
+  const alias = citation(4, { ...second.payload, citation_id: "s4" });
+  const rows = collectCitationSources([first, second, fresh, alias]);
+  assert.equal(rows.length, 3);
+  assert.equal(new Set(rows.map(row => row.key)).size, 3);
+  for (const event of [first, second, fresh]) {
+    const row = resolveCitationSource("alcuin-citation:" + event.payload.citation_id, rows);
+    assert.equal(row?.eventId, event.id);
+    assert.equal(row?.retrievedAt, event.payload.retrieved_at ?? event.timestamp);
+  }
+  assert.equal(resolveCitationSource("alcuin-citation:s4", rows)?.eventId, second.id);
+  assert.equal(resolveCitationSource(locator, rows), null);
+});

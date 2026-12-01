@@ -250,7 +250,7 @@ test("Artifact copy exports portable Markdown references while preserving raw HT
   await expect(page.getByText("Response copied", { exact: true })).toBeHidden();
 });
 
-async function expectPopoverAnchored(page: Page, marker: Locator) {
+async function expectCitationPlacement(page: Page, marker: Locator) {
   const popup = page.locator(".citation-preview");
   await expect(popup).toBeVisible();
   await popup.evaluate(async (element) => { await Promise.all(element.getAnimations().map((animation) => animation.finished)); });
@@ -259,6 +259,10 @@ async function expectPopoverAnchored(page: Page, marker: Locator) {
     const box = await popup.boundingBox();
     const viewport = page.viewportSize();
     if (!anchor || !box || !viewport) return false;
+    if (viewport.width <= 820) {
+      return await popup.evaluate(el => el.matches("dialog:modal")) && Math.abs(box.x) < 2 &&
+        Math.abs(box.width - viewport.width) < 2 && Math.abs(box.y + box.height - viewport.height) < 2;
+    }
     const left = Math.max(12, Math.min(anchor.x, viewport.width - box.width - 12));
     const below = anchor.y + anchor.height + 8;
     const top = below + box.height <= viewport.height - 12 ? below : Math.max(12, anchor.y - box.height - 8);
@@ -266,12 +270,12 @@ async function expectPopoverAnchored(page: Page, marker: Locator) {
   }).toBe(true);
 }
 
-test("citation popovers stay anchored after opening, history updates, and responsive layout changes", async ({ page }) => {
+test("citations open beside the claim on desktop and as a bottom sheet after resizing", async ({ page }) => {
   await mockArtifactStudio(page, true, true);
   await page.goto("/studio?thread=thr_artifact_e2e");
   const responseMarker = page.locator(".conversation-pane .citation-inline").first();
   await responseMarker.click();
-  await expectPopoverAnchored(page, responseMarker);
+  await expectCitationPlacement(page, responseMarker);
   await page.keyboard.press("Escape");
   await expect(responseMarker).toBeFocused();
 
@@ -280,7 +284,7 @@ test("citation popovers stay anchored after opening, history updates, and respon
   const artifactMarker = page.locator(".artifact-document .citation-inline").first();
   await artifactMarker.click();
   await expect(page.getByRole("dialog")).toContainText("The earlier record had no reserve units.");
-  await expectPopoverAnchored(page, artifactMarker);
+  await expectCitationPlacement(page, artifactMarker);
   await page.keyboard.press("Escape");
   await expect(artifactMarker).toBeFocused();
 
@@ -288,7 +292,7 @@ test("citation popovers stay anchored after opening, history updates, and respon
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("tab", { name: /^Canvas/ }).click();
   await artifactMarker.click();
-  await expectPopoverAnchored(page, artifactMarker);
+  await expectCitationPlacement(page, artifactMarker);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.keyboard.press("Escape");
   await expect(artifactMarker).toBeFocused();

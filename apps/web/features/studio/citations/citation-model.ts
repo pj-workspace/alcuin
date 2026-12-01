@@ -14,7 +14,10 @@ export interface CitationSource {
   sourceId: string | null;
   chunkIndex: number | null;
   pageNumber: number | null;
+  runId: string;
+  eventId: string;
   retrievedAt: string;
+  reused: boolean;
 }
 
 export function safeSourceUrl(value: unknown): string | null {
@@ -48,7 +51,8 @@ function integer(value: unknown): number | null {
 export function collectCitationSources(events: ExecutionEvent[]): CitationSource[] {
   const sources: CitationSource[] = [];
   const seenEvents = new Set<string>();
-  const seenSources = new Map<string, CitationSource>();
+  const seenSources = new Map<string, CitationSource[]>();
+  const usedKeys = new Set<string>();
   for (const event of events.filter((event) => event.type === "citation.created").sort((left, right) => left.sequence - right.sequence)) {
     if (seenEvents.has(event.id)) continue;
     seenEvents.add(event.id);
@@ -58,32 +62,51 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
     const locator = nonempty(payload.locator) ?? "";
     const key = locator ? canonicalLocator(locator) : `event:${event.id}`;
     const id = nonempty(payload.citation_id);
-    const previous = seenSources.get(key);
+    const snippet = nonempty(payload.snippet);
+    const originalRun = nonempty(payload.source_run_id);
+    const originalEvent = nonempty(payload.source_event_id);
+    const reused = Boolean(originalRun && originalEvent);
+    // Ordinary results may repeat, but a selected snapshot belongs to one original retrieval.
+    const identity = JSON.stringify([key, originalRun, originalEvent]);
+    const candidates = seenSources.get(identity) ?? [];
+    const previous = candidates.find((source) => !snippet || !source.snippet || source.snippet === snippet);
+    const originalTime = reused ? nonempty(payload.retrieved_at) : null;
     if (previous) {
       if (id && !previous.ids.includes(id)) previous.ids.push(id);
-      previous.snippet ||= nonempty(payload.snippet);
+      if (!previous.snippet && snippet) {
+        previous.snippet = snippet;
+        previous.eventId = event.id;
+        previous.runId = event.run_id;
+        previous.retrievedAt = originalTime ?? event.timestamp;
+        previous.reused = reused;
+      }
       continue;
     }
     const knowledge = meta.kind === "knowledge" || locator.startsWith("knowledge://");
     const url = safeSourceUrl(knowledge ? meta.source_uri : locator);
     const source: CitationSource = {
-      key,
+      key: usedKeys.has(key) ? `event:${event.id}` : key,
       number: sources.length + 1,
       ids: id ? [id] : [],
       title: nonempty(payload.label) ?? nonempty(payload.source) ?? locator,
       publisher: nonempty(payload.source) ?? (url ? new URL(url).hostname : ""),
       locator,
       url,
-      snippet: nonempty(payload.snippet),
+      snippet,
       kind: knowledge ? "knowledge" : url ? "web" : "other",
       sourceId: nonempty(meta.source_id),
       documentId: nonempty(meta.document_id),
       chunkIndex: integer(meta.chunk_index),
       pageNumber: integer(meta.page_number) ?? integer(meta.page),
-      retrievedAt: event.timestamp,
+      runId: event.run_id,
+      eventId: event.id,
+      retrievedAt: originalTime ?? event.timestamp,
+      reused,
     };
     sources.push(source);
-    seenSources.set(key, source);
+    usedKeys.add(key);
+    candidates.push(source);
+    seenSources.set(identity, candidates);
   }
   return sources;
 }
@@ -117,7 +140,9 @@ export function resolveCitationSource(href: string, sources: CitationSource[]): 
     return matches.length === 1 ? matches[0] : null;
   }
   if (!safeSourceUrl(href) && !href.startsWith("knowledge://")) return null;
-  return sources.find((source) => canonicalLocator(source.locator) === canonicalLocator(href)) ?? null;
+  const locator = canonicalLocator(href);
+  const matches = sources.filter((source) => canonicalLocator(source.locator) === locator);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export interface CitationMarkdownNode {

@@ -70,6 +70,7 @@ class MemoryKnowledgeIndex:
                 document_id=row["document_id"],
                 title=row["title"],
                 chunk_index=row["chunk"].index,
+                chunk_scheme=row["chunk"].scheme,
                 content=row["chunk"].content,
                 score=1.0,
                 source_uri=row["source_uri"],
