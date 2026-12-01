@@ -6,6 +6,8 @@ Studio’s workspace search reads persisted conversation text through `POST /v1/
 
 Workspace operators can select up to four excerpts for a Chat Run. In selection mode (`quotable_only`), messages up to 240 Unicode code points are quoted in full. Longer messages use a bounded window around the search match. Each pointer identifies a persisted thread, run, speaker and half-open Unicode code-point range. Studio keeps pointers in the tab draft and rehydrates them through `POST /v1/search/messages/preview`. At submission, the API checks workspace ownership, source eligibility and the range again, then copies the original excerpt into an immutable user message part. This intentionally shares the selected words with the destination conversation’s readers. Other messages from the source thread stay outside the context. The preview and cross-thread import are operator operations.
 
+The draft reader calls `POST /v1/search/messages/context` with the same pointer. The operator-only response contains the verified reference, up to 800 Unicode code points on either side, and omission flags. Context is clipped at configured credentials and remains in the open reader. Adjusting an excerpt verifies the new pointer through the preview endpoint and updates that item in place. Submission still resolves the saved pointers independently.
+
 The context composer treats each selected excerpt as untrusted evidence for that Run. Its persisted `citation.created` event records the source thread, speaker, original time and range. Studio links the answer to the original visible words and back to its citation. Exported sources retain the quoted words and their attribution.
 
 ## Canvas draft recovery

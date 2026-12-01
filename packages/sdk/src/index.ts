@@ -22,6 +22,7 @@ import type {
   KnowledgeDocument,
   KnowledgeSource,
   MessageSearchHit,
+  MessageReferenceContext,
   MessageReferencePart,
   MessageReferencePointer,
   PluginInspection,
@@ -169,6 +170,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
 
   return {
   bootstrap: () => request<BootstrapPayload>("/v1/bootstrap"),
+  getMessageReferenceContext: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
+    request<MessageReferenceContext>("/v1/search/messages/context", {
+      method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
+    }),
   previewMessageReference: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
     request<MessageReferencePart>("/v1/search/messages/preview", {
       method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,

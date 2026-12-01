@@ -145,3 +145,24 @@ test("message excerpts keep ordered scoped pointers across promotion, reload and
   assert.equal(restored.addMessages(thread, [10, 20, 30].map(start => ({ ...first, start, end: start + 7 }))), false);
   assert.equal(restored.read(thread).messages.length, 2);
 });
+
+test("adjusting a quote keeps its order and draft, and persists only its new range", () => {
+  const { store, contents, reload } = fixture();
+  const pointer = { thread_id: "source", run_id: "run", role: "user" as const, start: 2, end: 8 };
+  const sibling = { ...pointer, start: 9, end: 12 };
+  store.writeText(key, "Compare decisions");
+  store.addMessages(key, [pointer, sibling]);
+  const [expected, other] = store.read(key).messages;
+  const part = { ...pointer, type: "message_reference" as const, start: 1, end: 4, excerpt: "🌿改动", thread_title: "Review", created_at: "2026-12-02T08:00:00Z" };
+  assert.equal(store.replaceMessage(key, expected!, { ...part, ...sibling }), false);
+  assert.equal(store.replaceMessage(key, expected!, { ...part, thread_id: "another" }), false);
+  assert.equal(store.replaceMessage(key, expected!, { ...part, excerpt: " " }), false);
+  assert.equal(store.replaceMessage(key, expected!, part), true);
+  assert.equal(store.read(key).text, "Compare decisions");
+  assert.equal(store.read(key).messages[0]!.snapshot, part);
+  assert.equal(store.read(key).messages[0]!.rowId, expected!.rowId);
+  assert.equal(store.read(key).messages[1], other);
+  assert.equal(store.replaceMessage(key, expected!, part), false);
+  assert.doesNotMatch(contents.get(key)!, /🌿|created_at|Review/);
+  assert.deepEqual(reload().read(key).messages.map(item => item.pointer), [{ ...pointer, start: 1, end: 4 }, sibling]);
+});

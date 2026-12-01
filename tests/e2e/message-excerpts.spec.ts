@@ -172,3 +172,180 @@ test("uses two conversation excerpts in a new chat and revisits each original me
     await expect(markers.nth(i)).toBeInViewport();
   }
 });
+
+test("reviews and adjusts a draft excerpt to the second occurrence in its original message", async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  const zh = info.project.name === "mobile";
+  const label = (en: string, cn: string) => zh ? cn : en;
+  const query = label("Evening shift decision", "晚班交接决定");
+  const revised = label("Hold three crates for the morning delivery.", "为明早的配送预留三箱货。");
+  const morning = label(
+    "Morning handover · Receiving dock\nThe first truck arrived before opening. We counted the cartons against the packing slip and moved the chilled stock into the north bay. The dispatcher left a provisional instruction for the warehouse team.",
+    "早班交接 · 收货月台\n第一辆货车在开门前抵达。我们对照装箱单清点了件数，将冷藏货物移入北侧库位。调度员在交接本上给仓库留了一条临时安排。");
+  const midday = label(
+    "🪷 Midday call\nThe driver called to move the collection forward. Two shops agreed to share the afternoon van. The next shift still needed to confirm whether the original allocation could stay in place.",
+    "🪷 午间来电\n司机来电，想把提货时间提前。两家门店同意合用下午的配送车。原先留给早班的货能否保留，还要等下一班与门店确认。");
+  const decision = label("Both shops confirmed their counts at closing.", "关店前，两家门店都确认了各自的收货数量。");
+  const followup = label(
+    "The keys are in the dispatch office. At opening, the duty lead will sign the loading sheet and check the seals with the driver before the crates leave the dock.",
+    "钥匙已交到调度室。明早开门后，由值班负责人签署装车单，并在货物离开月台前和司机一起核对封签。");
+  const original = [morning, revised, midday, query + "\n" + decision, revised, followup].join("\n\n");
+  const offset = original.lastIndexOf(revised);
+  const start = [...original.slice(0, offset)].length;
+  const end = start + [...revised].length;
+  const question = label("Which inventory should we reserve?", "应该预留哪部分库存？");
+  const { thread } = await seed(request, label("Receiving dock · Shift handover", "收货月台 · 班次交接"), original);
+
+  await page.addInitScript(({ locale, theme }) => {
+    localStorage.setItem("alcuin-locale", locale);
+    localStorage.setItem("alcuin-theme", theme);
+  }, { locale: label("en", "zh"), theme: label("light", "dark") });
+  if (zh) await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/studio?thread=new");
+  const draftUrl = page.url();
+  const editor = page.getByRole("textbox", { name: label("Message input", "消息输入") });
+  const activate = (el: Locator) => zh ? el.tap() : el.click();
+  await editor.fill(question);
+  const draftEditor = await editor.elementHandle();
+  await activate(page.getByRole("button", { name: zh ? "搜索或跳转" : /Search or jump to/i }));
+  const search = page.getByRole("dialog", { name: label("Search workspace", "搜索工作区") });
+  await activate(search.getByRole("button", { name: label("Select excerpts", "选择消息片段") }));
+  const result = page.waitForResponse(r => r.url().endsWith("/v1/search/messages") && r.request().postDataJSON()?.query === query);
+  await search.getByRole("combobox").fill(query);
+  const hits: MessageSearchHit[] = await (await result).json();
+  const index = hits.findIndex(item => item.thread_id === thread.id && item.role === "user");
+  expect(index).toBeGreaterThanOrEqual(0);
+  const hit = hits[index];
+  const matchingRow = search.getByRole("option").nth(index);
+  await expect(matchingRow).toContainText(thread.title);
+  await activate(matchingRow);
+  await activate(search.getByRole("button", { name: label("Add to draft", "加入草稿") }));
+  const entry = page.locator("details").filter({ hasText: thread.title });
+  const initial = [...original].slice(hit.start, hit.end).join("");
+  await activate(entry.locator("summary"));
+  const reviewName = label("Review original", "核对原文");
+  const trigger = entry.getByRole("button", { name: reviewName });
+  const reader = page.getByRole("dialog", { name: reviewName });
+  const adjust = reader.getByRole("button", { name: label("Adjust excerpt", "调整引文") });
+  const raw = reader.getByRole("textbox", { name: label("Select source text", "选择原文") });
+  async function enterAdjustment(captureReader = false) {
+    await activate(trigger);
+    await expect(reader.locator("mark")).toHaveText(initial);
+    await expect(page).toHaveURL(draftUrl);
+    expect(await draftEditor.evaluate(el => (el as HTMLTextAreaElement).value)).toBe(question);
+    if (captureReader) {
+      await page.screenshot({ path: info.outputPath("draft-source-reader.png"), scale: "css", animations: "disabled" });
+      const openOriginal = reader.getByRole("link", { name: label("Open original in new tab", "在新标签页查看原消息") });
+      await expect(openOriginal).toHaveAttribute("target", "_blank");
+      const destination = new URL((await openOriginal.getAttribute("href"))!, draftUrl);
+      expect(Object.fromEntries(destination.searchParams)).toMatchObject({
+        thread: thread.id, run: hit.run_id, speaker: hit.role, start: String(hit.start), end: String(hit.end),
+      });
+      if (!zh) {
+        const popup = page.waitForEvent("popup");
+        await openOriginal.click();
+        const sourcePage = await popup;
+        await expect(sourcePage).toHaveURL(destination.href);
+        const turn = sourcePage.locator(`.conversation-turn[data-run-id="${hit.run_id}"] .user-turn`);
+        await expect(turn).toBeFocused();
+        await expect.poll(() => turn.evaluate(el => {
+          const selected: string[] = [];
+          CSS.highlights.get("alcuin-message-match")?.forEach(range => {
+            if (range instanceof Range && el.contains(range.commonAncestorContainer)) selected.push(range.toString());
+          });
+          return selected;
+        })).toEqual([initial]);
+        await sourcePage.close();
+        await expect(page).toHaveURL(draftUrl);
+        await expect(reader.locator("mark")).toHaveText(initial);
+        expect(await draftEditor.evaluate(el => (el as HTMLTextAreaElement).value)).toBe(question);
+      }
+    }
+    await activate(adjust);
+    await expect(raw).toHaveValue(original);
+    await expect(raw).toBeFocused();
+    const selected = await raw.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd));
+    expect(selected).toBe(initial);
+  }
+  await enterAdjustment(true);
+  await raw.press("ArrowRight");
+  await raw.press("Shift+ArrowRight");
+  await raw.press("Escape");
+  await expect(reader).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(entry.locator("blockquote")).toHaveText(initial);
+  await enterAdjustment();
+  if (zh) {
+    const caret = offset + revised.indexOf("配送") + 1;
+    await raw.evaluate((el: HTMLTextAreaElement, pos) => el.setSelectionRange(pos, pos), caret);
+    await reader.getByRole("button", { name: "选整句", exact: true }).tap();
+    // The evening decision lies below the morning notes in this small viewport.
+    await expect.poll(() => raw.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  } else {
+    await raw.evaluate((el: HTMLTextAreaElement, pos) => el.setSelectionRange(pos, pos), offset);
+    for (const _ of revised) await raw.press("Shift+ArrowRight");
+  }
+  expect(await raw.evaluate((el: HTMLTextAreaElement) => ({
+    start: el.selectionStart, end: el.selectionEnd, text: el.value.slice(el.selectionStart, el.selectionEnd),
+  }))).toEqual({ start: offset, end: offset + revised.length, text: revised });
+  await page.screenshot({ path: info.outputPath("draft-reader-selection.png"), scale: "css", animations: "disabled" });
+  const useSelection = reader.getByRole("button", { name: label("Use selection", "使用选段") });
+  await page.route("**/v1/search/messages/preview", route => route.fulfill({
+    status: 503, json: { detail: "Preview temporarily unavailable" },
+  }), { times: 1 });
+  await activate(useSelection);
+  await expect(reader.getByRole("alert")).toContainText(label("Try again", "请重试"));
+  await expect(entry.locator("blockquote")).toHaveText(initial);
+  expect(await raw.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(revised);
+  const retry = page.waitForResponse(r => r.url().endsWith("/v1/search/messages/preview") && r.request().method() === "POST");
+  await activate(useSelection);
+  expect((await retry).ok()).toBe(true);
+  await expect(reader).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(entry.locator("blockquote")).toHaveText(revised);
+  await expect(page).toHaveURL(draftUrl);
+  await page.reload();
+  await expect(editor).toHaveValue(question);
+  await activate(entry.locator("summary"));
+  await expect(entry.locator("blockquote")).toHaveText(revised);
+  const receipt = page.waitForResponse(r => /\/v1\/threads\/[^/]+\/runs$/.test(r.url()) && r.request().method() === "POST");
+  await activate(page.getByRole("button", { name: label("Send message", "发送消息"), exact: true }));
+  const response = await receipt;
+  expect(response.status()).toBe(202);
+  const reference = { ...pointer(hit), start, end };
+  expect(response.request().postDataJSON()).toMatchObject({ input: question, message_references: [reference] });
+  expect(response.request().postDataJSON().message_references).toEqual([reference]);
+  expect(response.request().postData()).not.toContain(decision);
+  expect(response.request().postData()).not.toContain(followup);
+  const run = await completed(request, (await response.json()).id);
+  const citations = run.events.filter(e => e.type === "citation.created" && e.payload.source === "conversation");
+  expect(citations.map(e => e.payload)).toEqual([expect.objectContaining({
+    snippet: revised, metadata: expect.objectContaining(reference),
+  })]);
+  expect(JSON.stringify(citations)).not.toContain(decision);
+  expect(JSON.stringify(citations)).not.toContain(followup);
+  const detail = await request.get(api + "/threads/" + run.thread_id, { headers });
+  expect(detail.ok()).toBe(true);
+  const sent = (await detail.json() as { messages: ThreadMessage[] }).messages.find(m => m.run_id === run.id && m.role === "user");
+  expect(sent?.parts.filter(p => p.type === "message_reference")).toEqual([{
+    ...reference, type: "message_reference", thread_title: thread.title, created_at: hit.created_at, excerpt: revised,
+  }]);
+  await activate(page.locator(`.conversation-turn[data-run-id="${run.id}"] .agent-turn .citation-inline`).first());
+  const preview = page.getByRole("dialog").filter({ has: page.locator(".citation-excerpt") });
+  await expect(preview.locator("blockquote")).toHaveText(revised);
+  await activate(preview.getByRole("link", { name: label("Open original message", "查看原消息") }));
+  await expect(page).toHaveURL(url => url.searchParams.get("thread") === thread.id && url.searchParams.get("run") === hit.run_id &&
+    url.searchParams.get("speaker") === hit.role && url.searchParams.get("start") === String(start) && url.searchParams.get("end") === String(end));
+  const target = page.locator(`.conversation-turn[data-run-id="${hit.run_id}"] .user-turn`);
+  await expect(target).toBeFocused();
+  await expect.poll(() => target.evaluate(el => {
+    const matches: { text: string; start: number; end: number }[] = [];
+    CSS.highlights.get("alcuin-message-match")?.forEach(range => {
+      if (range instanceof Range && el.contains(range.commonAncestorContainer)) {
+        matches.push({ text: range.toString(), start: range.startOffset, end: range.endOffset });
+      }
+    });
+    return matches;
+  })).toEqual([{ text: revised, start: offset, end: offset + revised.length }]);
+  await page.screenshot({ path: info.outputPath("adjusted-original-highlight.png"), scale: "css", animations: "disabled" });
+});
