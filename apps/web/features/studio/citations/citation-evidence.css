@@ -91,9 +91,12 @@ dialog.citation-preview { inset: auto; margin: 0; }
 @keyframes citation-shade-in { from { opacity: 0; } }
 @keyframes citation-shade-out { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .citation-preview[data-sheet="true"][open], .citation-preview::backdrop,
-  .citation-preview, .citation-preview *, .citation-document-dialog, .citation-document-dialog *,
-  .citation-document-dialog::backdrop { animation: none; transition-property: none; }
+  :is(.citation-preview, .citation-document-dialog),
+  :is(.citation-preview, .citation-document-dialog) *,
+  :is(.citation-preview, .citation-document-dialog)::backdrop {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 .citation-document-launch, .citation-document-dialog button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 7px; border: 0; border-radius: 6px; color: var(--ultramarine); background: transparent; font: inherit; font-weight: 580; }
