@@ -191,3 +191,40 @@ test("session reducer preserves projection across reconnect and de-duplicates co
   assert.strictEqual(duplicate, state);
   assert.equal(state.pendingCommands.length, 1);
 });
+
+test("question boundaries preserve the original attempt and select the newly waiting step once", () => {
+  const base = task("running");
+  base.plan.steps[1].attempts = [{ id: "att", task_id: base.id, step_id: "step_2", run_id: "run", status: "running", number: 1 }];
+  const boundary = { input_id: "input", attempt_id: "att", run_id: "run" };
+  let session = taskSessionReducer(initialTaskSessionState, { type: "hydrate.completed", task: base });
+  session = taskSessionReducer(session, { type: "events.received", events: [event(1, "task.waiting_for_user", boundary, "step_2")] });
+  assert.equal(session.projection.task?.plan.steps[1].attempts[0].status, "waiting_for_user");
+  const waiting = { ...base, revision: 2, clarifications: [{
+    id: "input", attempt_id: "att", step_id: "step_2", run_id: "run", status: "pending" as const,
+    question: "Which group?", options: ["A"], answer: null, created_at: timestamp, answered_at: null,
+  }] };
+  session = taskSessionReducer(session, { type: "snapshot.received", task: waiting });
+  assert.equal(session.selectedStepId, "step_2");
+  session = taskSessionReducer(session, { type: "step.selected", stepId: "step_1" });
+  session = taskSessionReducer(session, { type: "snapshot.received", task: waiting });
+  assert.equal(session.selectedStepId, "step_1");
+  session = taskSessionReducer(session, { type: "events.received", events: [event(2, "task.resumed", boundary, "step_2")] });
+  const resumed = session.projection.task?.plan.steps[1];
+  assert.equal(resumed?.status, "running");
+  assert.deepEqual(resumed?.attempts.map(attempt => [attempt.id, attempt.status]), [["att", "running"]]);
+  assert.equal(taskSessionReducer(session, { type: "snapshot.received", task: base }), session);
+});
+
+test("an archived clarification can be selected without adding its step to the active plan", () => {
+  const edited = task("paused");
+  edited.current_step_id = "step_2";
+  edited.clarifications = [{ id: "input", step_id: "retired", step_title: "Original step",
+    attempt_id: "att", run_id: "run", status: "answered", question: "Which group?", options: [],
+    answer: "Readers", created_at: timestamp, answered_at: timestamp }];
+  let session = taskSessionReducer(initialTaskSessionState, { type: "hydrate.completed", task: edited });
+  session = taskSessionReducer(session, { type: "step.selected", stepId: "retired" });
+  session = taskSessionReducer(session, { type: "snapshot.received", task: edited });
+  assert.equal(session.selectedStepId, "retired");
+  assert.equal(session.projection.task?.current_step_id, "step_2");
+  assert.deepEqual(session.projection.task?.plan.steps.map(step => step.id), ["step_1", "step_2"]);
+});

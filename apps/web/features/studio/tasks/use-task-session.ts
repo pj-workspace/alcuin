@@ -26,8 +26,12 @@ type TaskControlCommand = Extract<TaskCommandName, "start" | "pause" | "resume" 
 export function useTaskSession({
   threadId,
   ensureThread,
+  targetTaskId,
+  workspaceId,
 }: {
   threadId: string | null;
+  targetTaskId?: string;
+  workspaceId?: string;
   ensureThread: () => Promise<Thread>;
 }) {
   const [state, dispatch] = useReducer(taskSessionReducer, initialTaskSessionState);
@@ -66,6 +70,19 @@ export function useTaskSession({
     const controller = new AbortController();
     const generation = generationRef.current;
     streamRef.current = { taskId: task.id, controller };
+    let detailRequest = 0;
+    let retryDetail: number | undefined;
+    const refreshClarifications = async () => {
+      const request = ++detailRequest;
+      window.clearTimeout(retryDetail);
+      const current = () => request === detailRequest && mountedRef.current && generation === generationRef.current && !controller.signal.aborted;
+      try {
+        const snapshot = await alcuinApi.getTask(task.id);
+        if (current()) commit({ type: "snapshot.received", task: snapshot });
+      } catch {
+        if (current()) retryDetail = window.setTimeout(() => void refreshClarifications(), TASK_RECONNECT_MS);
+      }
+    };
 
     void (async () => {
       try {
@@ -74,6 +91,8 @@ export function useTaskSession({
           (event: TaskEvent) => {
             if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted) return;
             commit({ type: "events.received", events: [event] });
+            if (typeof event.payload.input_id === "string" &&
+              (event.type === "task.waiting_for_user" || event.type === "task.resumed")) void refreshClarifications();
           },
           after,
           controller.signal,
@@ -102,6 +121,8 @@ export function useTaskSession({
           // Keep the reconnecting state visible; a user refresh will retry hydration.
         }
       } finally {
+        detailRequest += 1;
+        window.clearTimeout(retryDetail);
         if (streamRef.current?.controller === controller) streamRef.current = null;
       }
     })();
@@ -114,9 +135,9 @@ export function useTaskSession({
     stopStream();
     commit({ type: "hydrate.started" });
     try {
-      const tasks = await alcuinApi.listTasks({ threadId: requestedThreadId, limit: 50 });
-      const latest = latestTaskForThread(tasks);
-      const snapshot = latest ? await alcuinApi.getTask(latest.id) : null;
+      const target = targetTaskId ?? latestTaskForThread(await alcuinApi.listTasks({ threadId: requestedThreadId, limit: 50 }))?.id;
+      const detail = target ? await alcuinApi.getTask(target) : null;
+      const snapshot = detail?.thread_id === requestedThreadId && (!workspaceId || detail.workspace_id === workspaceId) ? detail : null;
       if (!mountedRef.current || generation !== generationRef.current) return;
       commit({ type: "hydrate.completed", task: snapshot });
       if (snapshot && !isTaskTerminal(snapshot.status)) connect(snapshot, 0);
@@ -127,7 +148,7 @@ export function useTaskSession({
         message: error instanceof Error ? error.message : "Unable to load Task",
       });
     }
-  }, [commit, connect, stopStream]);
+  }, [commit, connect, stopStream, targetTaskId, workspaceId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -151,6 +172,27 @@ export function useTaskSession({
     commit({ type: "snapshot.received", task });
     if (!isTaskTerminal(task.status)) connect(task, stateRef.current.projection.lastSequence);
   }, [commit, connect]);
+
+  const answerClarification = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean) => {
+    const task = stateRef.current.projection.task;
+    if (!task?.clarifications?.some(item => item.id === inputId && item.run_id === runId && item.status === "pending")) {
+      throw new Error("This question is closed");
+    }
+    const generation = generationRef.current;
+    const isCurrent = () => generation === generationRef.current && mountedRef.current && stateRef.current.projection.task?.id === task.id;
+    try {
+      await alcuinApi.answerInput(runId, inputId, answer, skip);
+    } finally {
+      if (isCurrent()) {
+        try {
+          const snapshot = await alcuinApi.getTask(task.id);
+          if (isCurrent()) syncTask(snapshot);
+        } catch {
+          // The Task stream also reconciles this receipt and its step status.
+        }
+      }
+    }
+  }, [syncTask]);
 
   const sendCommand = useCallback(async (
     command: TaskControlCommand,
@@ -338,6 +380,7 @@ export function useTaskSession({
     if (threadId) await hydrate(threadId);
   }, [hydrate, threadId]);
 
+  const selectStep = useCallback((stepId: string) => commit({ type: "step.selected", stepId }), [commit]);
   const task = state.projection.task;
   const activeTask = task && !isTaskTerminal(task.status) ? task : null;
   return {
@@ -352,10 +395,11 @@ export function useTaskSession({
     changePlanDraft,
     cancelPlanEdit,
     savePlan,
-    selectStep: (stepId: string) => commit({ type: "step.selected", stepId }),
+    selectStep,
     clearError: () => commit({ type: "error.cleared" }),
     refresh,
     syncTask,
+    answerClarification,
   };
 }
 

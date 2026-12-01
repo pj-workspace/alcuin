@@ -622,6 +622,8 @@ class TaskRepository(Protocol):
 
     def get_task(self, workspace_id: str, task_id: str) -> Record | None: ...
 
+    def get_task_status(self, workspace_id: str, task_id: str) -> str | None: ...
+
     def list_tasks(
         self,
         workspace_id: str,
@@ -766,7 +768,7 @@ class TaskRepository(Protocol):
         lease_seconds: int = 30,
     ) -> bool: ...
 
-    def wake_task_dispatch(self, workspace_id: str, task_id: str) -> bool: ...
+    def wake_task_dispatch(self, workspace_id: str, task_id: str, *, run_id: str | None = None) -> bool: ...
 
     def request_task_cancel(
         self,

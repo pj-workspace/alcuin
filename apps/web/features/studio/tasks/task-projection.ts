@@ -141,6 +141,15 @@ function applyTaskEvent(current: TaskProjectionRecord | null, event: TaskEvent):
   ) next = applyStepEvent(next, event);
   if (event.type.startsWith("task.attempt.")) next = applyAttemptEvent(next, event);
 
+  if (typeof event.payload.input_id === "string" && event.step_id) {
+    if (event.type === "task.resumed") next = applyStepEvent(next, { ...event, type: "task.step.started" });
+    const step = next.plan.steps.find(candidate => candidate.id === event.step_id);
+    const attempt = step?.attempts.find(candidate => candidate.id === (event.attempt_id ?? event.payload.attempt_id));
+    if (attempt && (attempt.status === "running" || attempt.status === "waiting_for_user")) {
+      if (event.type === "task.waiting_for_user") attempt.status = "waiting_for_user";
+      if (event.type === "task.resumed") attempt.status = "running";
+    }
+  }
   if (event.type === "task.evidence.added") {
     const evidence = evidenceFromRecord(asRecord(event.payload.evidence) ?? event.payload, next.id, event.step_id, event.timestamp);
     if (evidence) next = appendEvidence(next, evidence);

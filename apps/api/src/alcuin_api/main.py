@@ -1928,6 +1928,8 @@ def create_app(
         if not run:
             raise missing("Run")
         require_run_agent(scope, run)
+        if scope.embed and repository.get_task_run_link(scope.workspace_id, run_id):
+            raise HTTPException(status_code=403, detail="Task orchestration is unavailable to embedded sessions")
         answer = payload.model_dump()
         answer["answer"] = redact_text(answer["answer"], configured_secrets(settings))
         try:
@@ -1938,7 +1940,15 @@ def create_app(
             raise HTTPException(status_code=422, detail="Do not include credentials in an answer") from exc
         if record is None:
             raise missing("Question")
-        task = app.state.runtime.run_controls.schedule(scope.workspace_id, run_id, lambda: app.state.runtime.resume_after_input(record))
+        async def resume_input() -> None:
+            try:
+                await app.state.runtime.resume_after_input(record)
+            finally:
+                if task_id := record.get("task_id"):
+                    repository.wake_task_dispatch(scope.workspace_id, task_id, run_id=run_id)
+                    app.state.task_coordinator.schedule(scope.workspace_id, task_id)
+
+        task = app.state.runtime.run_controls.schedule(scope.workspace_id, run_id, resume_input)
         app.state.tasks.add(task)
         task.add_done_callback(app.state.tasks.discard)
         return {"input_id": input_id, "run_id": run_id, "status": record["status"]}

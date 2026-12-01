@@ -56,7 +56,7 @@
 .task-control:disabled { opacity: .46; cursor: wait; }
 .task-control-spinner { animation: task-spin 900ms linear infinite; }
 
-.task-canvas { min-height: 100%; display: flex; flex-direction: column; color: var(--ink); background: var(--surface-strong); animation: task-canvas-enter var(--task-motion-slow) var(--task-ease-out) both; }
+.task-canvas { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--ink); background: var(--surface-strong); animation: task-canvas-enter var(--task-motion-slow) var(--task-ease-out) both; }
 .task-canvas-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 20px 20px 16px; border-bottom: 1px solid var(--line-soft); }
 .task-canvas-heading { min-width: 0; display: flex; align-items: flex-start; gap: 10px; }
 .task-canvas-mark { width: 30px; height: 30px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 9px; color: var(--ultramarine); background: var(--ultramarine-soft); }
@@ -258,3 +258,81 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+.task-canvas-heading .task-question-step {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  color: var(--ultramarine);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.task-conversation-start .user-message small { display: block; margin-bottom: 2px; color: var(--muted); font-size: 11px; }
+.task-conversation-start .task-inline-status { width: 100%; margin: 0; }
+.task-canvas-header, .task-canvas-tabs, .task-canvas-footer { flex-shrink: 0; }
+
+/* Size the plan against its own canvas, which can be narrow on a wide screen. */
+.task-canvas { container: task-canvas / inline-size; }
+@container task-canvas (max-width: 490px) {
+  .task-plan-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .task-step-list { max-block-size: 11rem; overflow-y: auto; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .task-step-row button { min-height: 44px; }
+  .task-step-copy strong { font-size: 13px; }
+  .task-step-copy > span, .task-step-description { font-size: 12px; }
+  .task-canvas-tabs { height: 44px; }
+  .task-canvas-tabs button { height: 44px; font-size: 12px; }
+  .task-step-detail .agent-question-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  }
+  .task-step-detail .agent-question textarea { height: 3.1rem; min-height: 44px; font-size: 16px; }
+  .task-step-detail .agent-question .agent-question-actions { margin-top: 8px; }
+  .task-step-detail .agent-question-actions .button { min-height: 44px; }
+}
+.task-plan-toolbar { justify-content: flex-end; }
+.task-question-source { min-width: 0; }
+.task-evidence-open {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  text-align: start;
+  color: var(--ink);
+  background: var(--surface);
+  cursor: pointer;
+}
+.task-evidence-open svg { color: var(--ultramarine); }
+.task-evidence-open:hover { background: var(--panel-hover); }
+.task-evidence-open .task-evidence-copy strong { white-space: normal; font-size: 13px; line-height: 1.45; }
+.task-evidence-open .task-evidence-copy > span { font-size: 12px; overflow-wrap: anywhere; }
+.task-evidence-open:focus-visible, .task-question-jump:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+.task-question-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ultramarine);
+  background: var(--ultramarine-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.task-canvas[data-task-status="waiting_for_user"] .task-canvas-footer { flex-direction: row; align-items: center; }
+.task-canvas[data-task-status="waiting_for_user"] .task-canvas-footer .task-controls { margin-left: auto; width: auto; }
+.task-step-detail [data-task-input-id] { scroll-margin-block: 12px; }
+.task-step-detail .agent-question { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.task-step-detail .agent-question-actions { flex-wrap: wrap; }
+
+.task-history-source { display: grid; gap: 4px; text-align: start; width: 100%; padding: 10px; background: var(--surface); color: inherit; border: 1px solid var(--line-soft); border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }

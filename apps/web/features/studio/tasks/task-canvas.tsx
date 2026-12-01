@@ -1,9 +1,10 @@
 "use client";
 
-import { CircleAlert, FileOutput, Flag, ListChecks, PencilLine, ShieldCheck } from "lucide-react";
+import { CircleAlert, FileOutput, Flag, ListChecks, MessageCircleQuestion, PencilLine, ShieldCheck } from "lucide-react";
 import { clsx } from "clsx";
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { QuestionCard } from "../questions/question-card";
 import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
@@ -19,6 +20,8 @@ type TaskCanvasTab = "plan" | "evidence" | "result";
 export function TaskCanvas({
   session,
   onSelectStep,
+  onAnswer,
+  landing,
   onBeginPlanEdit,
   onPlanDraftChange,
   onSavePlan,
@@ -27,6 +30,8 @@ export function TaskCanvas({
   onDismissError,
 }: {
   session: TaskSessionState;
+  landing?: { inputId: string; stepId: string } | null;
+  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   onSelectStep: (stepId: string) => void;
   onBeginPlanEdit: () => void;
   onPlanDraftChange: (draft: TaskPlanDraft) => void;
@@ -40,18 +45,61 @@ export function TaskCanvas({
   const [tab, setTab] = useState<TaskCanvasTab>("plan");
   const task = session.projection.task;
 
+  const [evidenceLanding, setEvidenceLanding] = useState<typeof landing>(null);
+  const surface = useRef<HTMLElement>(null);
+  const pending = task?.clarifications?.find(input => input.status === "pending");
+  const pendingId = pending?.id;
+  const pendingStepId = pending?.step_id;
+  const [visiblePrompt, setVisiblePrompt] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pendingId || tab !== "plan" || session.selectedStepId !== pendingStepId) return;
+    const panel = surface.current?.querySelector(".task-canvas-body");
+    const prompt = panel?.querySelector(`[data-task-input-id="${CSS.escape(pendingId)}"] .agent-question-prompt`);
+    if (!panel || !prompt) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      setVisiblePrompt(entry?.isIntersecting ? pendingId : null);
+    }, { root: panel });
+    observer.observe(prompt);
+    return () => observer.disconnect();
+  }, [pendingId, pendingStepId, tab, session.selectedStepId]);
+  useEffect(() => {
+    setEvidenceLanding(landing);
+  }, [landing]);
+  const focusedLanding = useRef<typeof landing>(null);
+  useEffect(() => {
+    if (evidenceLanding) setTab("plan");
+  }, [evidenceLanding]);
+  useLayoutEffect(() => {
+    if (!evidenceLanding || focusedLanding.current === evidenceLanding || tab !== "plan"
+      || evidenceLanding.stepId !== session.selectedStepId) return;
+    const card = surface.current?.querySelector<HTMLElement>(`[data-task-input-id="${CSS.escape(evidenceLanding.inputId)}"] .agent-question`);
+    const focus = card?.querySelector<HTMLElement>(card.dataset.state === "pending" ? ".agent-question-prompt" : "h3");
+    if (!focus || !card) return;
+    focus.focus({ preventScroll: true });
+    const body = card.closest<HTMLElement>(".task-canvas-body");
+    if (body) body.scrollTo({ top: body.scrollTop + card.getBoundingClientRect().top - body.getBoundingClientRect().top - 12, behavior: "instant" });
+    focusedLanding.current = evidenceLanding;
+  }, [evidenceLanding, tab, session.selectedStepId, task?.clarifications]);
+
   // A conversational turn must not gain Task UI until the server creates a Task.
   if (!task) return null;
 
   const selectedStep = task.plan.steps.find((step) => step.id === session.selectedStepId) ?? null;
+  const selectedQuestions = task.clarifications?.filter(item => item.step_id === session.selectedStepId) ?? [];
+  const earlierQuestions = task.clarifications?.filter(item => !task.plan.steps.some(step => step.id === item.step_id)) ?? [];
+  const historical = selectedStep ? undefined : selectedQuestions[0];
   const progress = session.projection.progress;
+  const pendingStepNumber = pending ? task.plan.steps.findIndex(step => step.id === pending.step_id) + 1 : 0;
+  const stepContext = pendingStepNumber
+    ? `${locale === "zh" ? `第 ${pendingStepNumber} 步` : `Step ${pendingStepNumber}`} · ${task.plan.steps[pendingStepNumber - 1].title}`
+    : null;
 
   return (
-    <section className="task-canvas" data-task-canvas data-task-status={task.status}>
+    <section ref={surface} className="task-canvas" data-task-canvas data-task-status={task.status}>
       <header className="task-canvas-header">
         <div className="task-canvas-heading">
           <span className="task-canvas-mark"><ListChecks size={15} /></span>
-          <div><small>{copy.task}</small><h2>{task.goal}</h2></div>
+          <div><small className={stepContext ? "task-question-step" : undefined} title={stepContext ?? undefined}>{stepContext ?? copy.task}</small><h2>{task.goal}</h2></div>
         </div>
         <div className="task-canvas-progress" aria-label={`${copy.progress}: ${progress.percent}%`}>
           <span><strong>{progress.completed}</strong> / {progress.total}</span>
@@ -61,7 +109,7 @@ export function TaskCanvas({
 
       <nav className="task-canvas-tabs" role="tablist" aria-label={copy.taskActivity}>
         <button type="button" role="tab" aria-selected={tab === "plan"} className={clsx(tab === "plan" && "active")} onClick={() => setTab("plan")}><ListChecks size={13} />{copy.plan}<span>{task.plan.steps.length}</span></button>
-        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{task.evidence.length}</span></button>
+        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{task.evidence.length + earlierQuestions.length}</span></button>
         <button type="button" role="tab" aria-selected={tab === "result"} className={clsx(tab === "result" && "active")} onClick={() => setTab("result")}><FileOutput size={13} />{copy.result}</button>
       </nav>
 
@@ -84,15 +132,26 @@ export function TaskCanvas({
             />
           ) : (
             <div className="task-plan-surface">
-              <div className="task-plan-toolbar">
-                <div><small>{copy.currentStep}</small><strong>{selectedStep?.title ?? copy.noCurrentStep}</strong></div>
-                {!session.planSaving && ["draft", "planning", "ready", "paused"].includes(task.status) && (
+              {!session.planSaving && ["draft", "planning", "ready", "paused"].includes(task.status) && (
+                <div className="task-plan-toolbar">
                   <button type="button" onClick={onBeginPlanEdit}><PencilLine size={12} />{copy.editPlan}</button>
-                )}
-              </div>
+                </div>
+              )}
               <div className="task-plan-layout">
                 <TaskStepList steps={task.plan.steps} selectedStepId={session.selectedStepId} currentStepId={task.current_step_id} onSelect={onSelectStep} />
-                <TaskStepDetail step={selectedStep} />
+                <TaskStepDetail step={selectedStep} historical={historical} clarifications={task.clarifications}>
+                  {selectedQuestions.map(item => (
+                    <div key={item.id} data-task-input-id={item.id}>
+                      <QuestionCard
+                        record={{ id: item.id, question: item.question, options: item.options,
+                          state: item.status === "cancelled" ? "closed" : item.status,
+                          answer: item.answer ?? undefined, answeredAt: item.answered_at ?? undefined }}
+                        draftScope={{ workspaceId: task.workspace_id, threadId: task.thread_id, runId: item.run_id }}
+                        onAnswer={(answer, skip) => onAnswer(item.run_id, item.id, answer, skip)}
+                      />
+                    </div>
+                  ))}
+                </TaskStepDetail>
               </div>
             </div>
           )
@@ -105,13 +164,33 @@ export function TaskCanvas({
                 <ol>{task.checkpoints.map((checkpoint) => <li key={checkpoint.id}><span>{checkpoint.sequence}</span><strong>{checkpoint.after_step_id ? task.plan.steps.find((step) => step.id === checkpoint.after_step_id)?.title ?? copy.checkpoint : copy.checkpoint}</strong><small>{new Date(checkpoint.created_at).toLocaleString(locale === "zh" ? "zh-CN" : "en")}</small></li>)}</ol>
               </section>
             )}
-            <TaskEvidenceList evidence={task.evidence} />
+            {earlierQuestions.length > 0 && <section aria-label={copy.earlierPlan}>
+              <h3>{copy.earlierPlan}</h3>
+              <ul className="task-evidence-list">{earlierQuestions.map(input => (
+                <li key={input.id} data-resource-id={input.id}>
+                  <button type="button" className="task-history-source" onClick={() => {
+                    onSelectStep(input.step_id);
+                    setEvidenceLanding({ inputId: input.id, stepId: input.step_id });
+                  }}><strong>{input.step_title ?? copy.previousStep}</strong><span>{input.question}</span></button>
+                </li>
+              ))}</ul>
+            </section>}
+            <TaskEvidenceList empty={earlierQuestions.length === 0} evidence={task.evidence} clarifications={task.clarifications} onOpenClarification={(inputId, stepId) => {
+              onSelectStep(stepId);
+              setEvidenceLanding({ inputId, stepId });
+            }} />
           </div>
         )}
         {tab === "result" && <TaskResult result={task.result} completed={task.status === "completed"} />}
       </div>
 
       <footer className="task-canvas-footer">
+        {pending && (visiblePrompt !== pending.id || tab !== "plan" || session.selectedStepId !== pending.step_id) && (
+          <button className="task-question-jump" type="button" onClick={() => {
+            onSelectStep(pending.step_id);
+            setEvidenceLanding({ inputId: pending.id, stepId: pending.step_id });
+          }}><MessageCircleQuestion size={16} aria-hidden />{copy.answerQuestion}</button>
+        )}
         {task.pending_intervention && <span className="task-intervention-chip"><i />{task.pending_intervention.message}</span>}
         <TaskControls
           status={task.status}

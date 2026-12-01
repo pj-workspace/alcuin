@@ -9,7 +9,7 @@ import "./studio-location.css";
 export const PositionedMessageContext = createContext<string | null>(null);
 
 export type StudioLocation = { threadId: string; runId: string } & (
-  { kind: "question"; inputId: string } |
+  { kind: "question"; inputId: string; taskId?: string } |
   { kind: "approval"; approvalId: string } |
   { kind: "message"; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
 );
@@ -26,6 +26,7 @@ export function StudioRouteReader({ onRoute }: {
   const thread = params.get("thread");
   const run = params.get("run");
   const question = params.get("question");
+  const task = params.get("task");
   const approval = params.get("approval");
   const speaker = params.get("speaker");
   const start = params.get("start"), end = params.get("end");
@@ -35,7 +36,7 @@ export function StudioRouteReader({ onRoute }: {
   const visit = useRef(0);
   useEffect(() => {
     if (thread && question !== null) {
-      onRoute(thread, { kind: "question", threadId: thread, runId: run ?? "", inputId: question });
+      onRoute(thread, { kind: "question", threadId: thread, runId: run ?? "", inputId: question, ...(task ? { taskId: task } : {}) });
     } else if (thread && approval !== null) {
       onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval });
     } else if (thread && run && (speaker === "assistant" || speaker === "user")) {
@@ -49,7 +50,7 @@ export function StudioRouteReader({ onRoute }: {
       window.addEventListener("alcuin:reveal-message", reveal);
       return () => window.removeEventListener("alcuin:reveal-message", reveal);
     } else onRoute(thread, null);
-  }, [thread, run, speaker, question, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
+  }, [thread, run, speaker, question, task, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
   return null;
 }
 

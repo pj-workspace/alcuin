@@ -11,7 +11,7 @@ test("Task surfaces are state-driven and absent from ordinary conversation DOM",
   assert.match(inlineStatus, /if \(!task\) return null/);
   assert.match(studio, /\{\(taskSession\.task \|\| hasProposal\) && <button id="canvas-tab-task"/);
   assert.match(studio, /\{\(taskSession\.task \|\| hasProposal\) && <div id="canvas-panel-task"/);
-  assert.match(studio, /hasProposal \? <TaskProposalPanel/);
+  assert.match(studio, /hasProposal && !taskDestination \? <TaskProposalPanel/);
 });
 
 test("Task commands refresh canonical CAS state and use unique idempotency keys", () => {

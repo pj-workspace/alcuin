@@ -86,7 +86,7 @@ It preserves step/tool budgets and attachment references without mutating the
 live transcript. Clarification and ordinary Studio model-generated approval
 boundaries share this preparation and restore mechanism.
 
-Ordinary Studio Runs advertise the intrinsic `human.ask` tool. A necessary question pauses at `input.required` / `waiting_for_input`; the user can select a suggestion, write an answer, or explicitly skip. `POST /v1/runs/{run_id}/inputs/{input_id}` atomically records `input.answered`, claims the pending question, and queues continuation of the **same Run**. The adapter restores its private transcript, step cursor, and per-tool budgets; already executed tools are not replayed. Remaining sibling calls in the paused batch receive truthful deferred responses and are not executed. At most three questions are allowed per Run, subject to the original step budget.
+Studio conversation Runs and sequential Task step Runs advertise the intrinsic `human.ask` tool. A necessary question pauses at `input.required` / `waiting_for_input`; the user can select a suggestion, write an answer, or explicitly skip. `POST /v1/runs/{run_id}/inputs/{input_id}` atomically records `input.answered`, claims the pending question, and queues continuation of the **same Run**. The adapter restores its private transcript, step cursor, and per-tool budgets; already executed tools are not replayed. Remaining sibling calls in the paused batch receive truthful deferred responses and are not executed. At most three questions are allowed per Run, subject to the original step budget.
 
 `alcuin-core/human_input.py` owns the question/answer contract. The storage human-input mixin owns the scoped transaction; the runtime owns continuation; Studio's `questions` module owns the inline card and receipt. Pending questions survive refresh and API restart. If a worker dies after claiming an answer, startup recovery fails the interrupted Run instead of replaying uncertain work. This is single-worker continuation, not distributed failover.
 
@@ -94,7 +94,25 @@ Private checkpoints are never returned by Thread/Run/SSE APIs. Images remain wor
 
 Studio scopes pending answer drafts by workspace, thread, run and input ID. Suggested answers store an option index. Ordinary custom answers use AES-GCM with scope-bound additional data and a per-write nonce. Ciphertext lives in session storage. IndexedDB holds a non-extractable key with a 24-hour lifetime, looked up through the tab’s key identifier. Recognized credential values, sensitive prompts, and browsers without the required storage keep edits in memory. This mechanism supports local recovery of ordinary answers. The answer submission API and its credential policy apply when the user sends the form.
 
-The composer links to the pending question without sending or clearing the text currently in the main message box. Question cards retain edits on submission failures and allow recovery retry. The card clears its draft when it observes a confirmed answer, skip, or terminal run. Keyboard users can select a suggestion, edit it, and continue at the saved receipt. The receipt precedes the resulting answer. English/Chinese labels and dark/light themes share the existing Studio system; 180ms GSAP opacity/translation transitions respect reduced motion and clean up on unmount. Durable Task steps and the frozen Embed surface do not advertise this tool yet: they need their own suspension boundary.
+The composer links to the pending question without sending or clearing the text currently in the main message box. Question cards retain edits on submission failures and allow recovery retry. The card clears its draft when it observes a confirmed answer, skip, or terminal run. Keyboard users can select a suggestion, edit it, and continue at the saved receipt. The receipt precedes the resulting answer. English/Chinese labels and dark/light themes share the existing Studio system; 180ms GSAP opacity/translation transitions respect reduced motion and clean up on unmount. The Embed surface does not advertise this tool.
+
+For a Task step, a question puts the Task, step and attempt in `waiting_for_user`
+and the linked Run in `waiting_for_input`. The answer endpoint claims the same
+input, Run and attempt. Later steps wait for that attempt to finish. The Task
+detail includes public `clarifications` linked by step, attempt, Run and input
+ID. A step’s evidence references the input ID so its original question and decision
+can be reopened. Detail also carries the original step title after a plan edit.
+Task list responses omit clarification bodies. Task SSE carries the IDs and
+decision status, and Studio retrieves the scoped detail for the question card.
+
+A pending question already suspends execution. Ordinary pause, interrupt and
+resume commands at that boundary return a conflict and preserve the pending
+input. The operator can answer, explicitly skip, or stop the Task. Stopping
+closes the input and expires its private continuation.
+
+Work records label Task Runs with their step title. For Task clarifications,
+the Studio link carries the Task, Thread, Run and input IDs, which identifies
+the original step even after a newer Task starts in the same Thread.
 
 Runs links each submitted answer or skip to its original question card using thread, run, and input IDs. Studio checks the loaded workspace and run before focusing the card. Downloaded work receipts omit the answer text.
 

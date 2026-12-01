@@ -1,7 +1,7 @@
 "use client";
 
-import { ExternalLink, FileText, Flag, Hammer, Link2, StickyNote } from "lucide-react";
-import type { TaskEvidence } from "@alcuin/contracts";
+import { ChevronRight, ExternalLink, FileText, Flag, Hammer, Link2, MessageCircleQuestion, StickyNote } from "lucide-react";
+import type { TaskClarification, TaskEvidence } from "@alcuin/contracts";
 
 import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
@@ -9,8 +9,12 @@ import { taskCopy } from "./task-copy";
 export function TaskEvidenceList({
   evidence,
   empty = true,
+  clarifications,
+  onOpenClarification,
 }: {
   evidence: TaskEvidence[];
+  clarifications?: readonly TaskClarification[];
+  onOpenClarification?: (inputId: string, stepId: string) => void;
   empty?: boolean;
 }) {
   const { locale } = useI18n();
@@ -23,9 +27,21 @@ export function TaskEvidenceList({
   return (
     <ol className="task-evidence-list" aria-label={copy.evidence}>
       {evidence.map((item) => {
+        const input = clarifications?.find(candidate => candidate.id === item.resource_id && candidate.step_id === item.step_id);
+        if (input && onOpenClarification) {
+          return <li className="task-question-source" data-resource-id={item.resource_id} key={item.id}>
+            <button type="button" className="task-evidence-open" onClick={() => onOpenClarification(input.id, input.step_id)}>
+              <MessageCircleQuestion size={16} aria-hidden />
+              <span className="task-evidence-copy"><strong>{input.question}</strong>
+                <span>{input.status === "skipped" ? (locale === "zh" ? "已跳过" : "Skipped") : input.answer}</span>
+              </span>
+              <ChevronRight size={16} aria-hidden />
+            </button>
+          </li>;
+        }
         const href = safeHref(item.source_uri);
         return (
-          <li className="task-evidence-item" data-kind={item.kind} key={item.id}>
+          <li className="task-evidence-item" data-kind={item.kind} data-resource-id={item.resource_id} key={item.id}>
             <span className="task-evidence-icon"><EvidenceIcon kind={item.kind} /></span>
             <span className="task-evidence-copy">
               <strong>{item.label}</strong>

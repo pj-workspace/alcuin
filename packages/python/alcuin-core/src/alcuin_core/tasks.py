@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 from pydantic import Field, model_validator
 
@@ -301,7 +301,22 @@ class TaskCommand(StrictModel):
         return self
 
 
+class TaskClarification(StrictModel):
+    step_title: str | None = None
+    id: str
+    run_id: str
+    step_id: str
+    attempt_id: str
+    status: Literal["pending", "answered", "skipped", "cancelled"]
+    question: str
+    options: list[str]
+    answer: str | None
+    created_at: str
+    answered_at: str | None
+
+
 class Task(StrictModel):
+    clarifications: list[TaskClarification] = Field(default_factory=list)
     id: str = Field(min_length=1, max_length=160)
     workspace_id: str = Field(min_length=1, max_length=160)
     thread_id: str = Field(min_length=1, max_length=160)

@@ -149,13 +149,13 @@ def create_task_router(service: TaskService) -> APIRouter:
         _ensure_operator(scope)
         scope.require("run:read")
         try:
-            initial = service.get(scope.workspace_id, task_id)
+            service.get(scope.workspace_id, task_id)
         except TaskNotFound as exc:
             raise _task_error(exc) from exc
         cursor = _event_cursor(after, last_event_id)
 
         async def event_stream():
-            nonlocal cursor, initial
+            nonlocal cursor
             idle_ticks = 0
             while True:
                 if await request.is_disconnected():
@@ -177,8 +177,8 @@ def create_task_router(service: TaskService) -> APIRouter:
                         )
                 else:
                     idle_ticks += 1
-                    initial = service.get(scope.workspace_id, task_id)
-                    if initial["status"] in {"cancelled", "completed", "failed"}:
+                    current_status = service.repository.get_task_status(scope.workspace_id, task_id)
+                    if current_status in {"cancelled", "completed", "failed"}:
                         terminal_events = service.repository.list_task_events(
                             scope.workspace_id,
                             task_id,

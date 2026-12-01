@@ -619,6 +619,7 @@ export interface Run {
   context_assembly_id?: string | null;
   title?: string;
   agent_name?: string;
+  task_step_title?: string | null;
   created_at: string;
   completed_at?: string | null;
 }

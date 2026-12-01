@@ -146,6 +146,20 @@ export interface TaskPlanUpdate {
   steps: TaskStepDraft[];
 }
 
+export interface TaskClarification {
+  id: string;
+  step_title?: string | null;
+  run_id: string;
+  step_id: string;
+  attempt_id: string;
+  status: "pending" | "answered" | "skipped" | "cancelled";
+  question: string;
+  options: string[];
+  answer: string | null;
+  created_at: string;
+  answered_at: string | null;
+}
+
 export interface TaskEvidence {
   id: string;
   task_id: string;
@@ -237,6 +251,7 @@ export interface Task {
   current_step_id?: string | null;
   result?: Record<string, unknown> | null;
   latest_checkpoint?: TaskCheckpoint | null;
+  clarifications?: TaskClarification[];
   pending_intervention?: TaskIntervention | null;
   /** Internal compare-and-swap guard, not a product version. */
   revision: number;

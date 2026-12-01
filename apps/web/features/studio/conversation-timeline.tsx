@@ -28,6 +28,7 @@ export function ConversationTimeline({
   onOpenDocument,
   onRewriteApplied,
   onAnswer,
+  canvasQuestions,
   emptyState,
 }: {
   turns: ConversationTurnModel[];
@@ -47,6 +48,7 @@ export function ConversationTimeline({
   threadId: string | null;
   onOpenDocument: OpenReviewDocument;
   onRewriteApplied: () => void;
+  canvasQuestions?: ReadonlyMap<string, string[]>;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   emptyState?: ReactNode;
 }) {
@@ -78,6 +80,7 @@ export function ConversationTimeline({
           threadId={threadId}
           onOpenDocument={onOpenDocument}
           onRewriteApplied={onRewriteApplied}
+          canvasQuestions={turn.runId ? canvasQuestions?.get(turn.runId) : undefined}
           onAnswer={onAnswer}
         />
       ))}

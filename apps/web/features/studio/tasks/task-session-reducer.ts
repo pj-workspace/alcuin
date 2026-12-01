@@ -79,12 +79,16 @@ export function taskSessionReducer(
     case "hydrate.failed":
       return { ...state, phase: "error", error: action.message };
     case "snapshot.received": {
+      const current = state.projection.task;
+      if (current?.id === action.task.id && current.revision > action.task.revision) return state;
       const projection = projectTaskEvents(initialTaskProjection(action.task), state.projection.events);
+      const pending = action.task.clarifications?.find(item => item.status === "pending");
+      const newlyWaiting = pending && !state.projection.task?.clarifications?.some(item => item.id === pending.id);
       return {
         ...state,
         phase: "ready",
         projection,
-        selectedStepId: selectedStepAfterProjection(state.selectedStepId, projection),
+        selectedStepId: newlyWaiting ? pending.step_id : selectedStepAfterProjection(state.selectedStepId, projection),
         error: null,
       };
     }
@@ -103,7 +107,7 @@ export function taskSessionReducer(
     case "step.selected":
       return {
         ...state,
-        selectedStepId: action.stepId && state.projection.task?.plan.steps.some((step) => step.id === action.stepId)
+        selectedStepId: action.stepId && hasStepReference(state.projection.task, action.stepId)
           ? action.stepId
           : null,
       };
@@ -179,13 +183,18 @@ export function taskHasPendingCommand(
   return state.pendingCommands.some((item) => item.command === command);
 }
 
+function hasStepReference(task: Task | null, stepId: string): boolean {
+  return Boolean(task && (task.plan.steps.some(step => step.id === stepId)
+    || task.clarifications?.some(input => input.step_id === stepId)));
+}
+
 function selectedStepAfterProjection(
   selectedStepId: string | null,
   projection: TaskProjection,
 ): string | null {
   const task = projection.task;
   if (!task) return null;
-  if (selectedStepId && task.plan.steps.some((step) => step.id === selectedStepId)) return selectedStepId;
+  if (selectedStepId && hasStepReference(task, selectedStepId)) return selectedStepId;
   return task.current_step_id
     ?? task.plan.steps.find((step) => step.status === "running" || step.status.startsWith("waiting_"))?.id
     ?? task.plan.steps[0]?.id
