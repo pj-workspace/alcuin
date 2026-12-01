@@ -119,10 +119,42 @@ class AgentVersionCreate(StrictModel):
 
 
 class MessageSearchRequest(StrictModel):
+    quotable_only: bool = Field(default=False, strict=True)
     query: str = Field(min_length=1, max_length=200)
 
 
+class MessageReferenceInput(StrictModel):
+    """Half-open Unicode code point offsets in the saved public text parts."""
+
+    thread_id: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00]+$", strict=True)
+    run_id: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00]+$", strict=True)
+    role: Literal["user", "assistant"]
+    start: int = Field(ge=0, lt=2**31, strict=True)
+    end: int = Field(gt=0, lt=2**31, strict=True)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "MessageReferenceInput":
+        if not 0 < self.end - self.start <= 1200:
+            raise ValueError("Select between 1 and 1200 characters")
+        return self
+
+
+class MessageReference(MessageReferenceInput):
+    type: Literal["message_reference"]
+    thread_title: str = Field(max_length=300, strict=True)
+    created_at: str = Field(min_length=1, max_length=80, strict=True)
+    excerpt: str = Field(min_length=1, max_length=1200, strict=True)
+
+    @model_validator(mode="after")
+    def validate_excerpt(self) -> "MessageReference":
+        if len(self.excerpt) != self.end - self.start or not self.excerpt.strip():
+            raise ValueError("Excerpt does not match the selected range")
+        return self
+
+
 class MessageSearchResult(StrictModel):
+    start: int
+    end: int
     thread_id: str
     thread_title: str
     run_id: str
@@ -391,6 +423,7 @@ class AttachmentPassage(PassageReferenceInput):
 
 
 class RunCreate(StrictModel):
+    message_references: list[MessageReferenceInput] = Field(default_factory=list, max_length=4)
     passage_reference: PassageReferenceInput | None = None
     citation_references: list[CitationReferenceInput] = Field(default_factory=list, max_length=4)
     input: str = Field(default="", max_length=40_000)
@@ -408,6 +441,13 @@ class RunCreate(StrictModel):
 
     @model_validator(mode="after")
     def validate_content(self) -> "RunCreate":
+        if self.message_references:
+            if not self.input.strip() or self.requested_tool:
+                raise ValueError("message references require an explicit question in a regular run")
+            pointers = {(ref.thread_id, ref.run_id, ref.role, ref.start, ref.end)
+                        for ref in self.message_references}
+            if len(pointers) != len(self.message_references):
+                raise ValueError("message references must be unique")
         if self.citation_references:
             if not self.input.strip() or self.requested_tool:
                 raise ValueError("citation references require an explicit question in a regular run")

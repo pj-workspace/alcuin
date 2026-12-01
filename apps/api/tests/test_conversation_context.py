@@ -332,3 +332,43 @@ async def test_context_pressure_creates_traceable_overlay_without_deleting_messa
     assert active["source_message_ids"]
     # Compaction is an overlay: every source and recent message remains immutable and queryable.
     assert len(store.list_messages("ws_demo", thread["id"], limit=500)) == 13
+
+
+@pytest.mark.asyncio
+async def test_selected_conversation_messages_are_budgeted_once_and_only_bound_for_the_current_turn():
+    store = create_test_store()
+    thread = store.create_thread("ws_demo", "agt_starter", "Comparison", {})
+    version = store.get_agent_version("ws_demo", "av_starter_1")
+    definition = AgentDefinition.model_validate(version["definition"])
+    composer = RunContextComposer(store, Settings())
+    prompt = {"type": "text", "text": "Compare these decisions"}
+    quotes = [{
+        "type": "message_reference", "thread_id": f"source-{i}", "thread_title": f"Thread {i}",
+        "run_id": f"run-{i}", "role": role, "start": 0, "end": 1200,
+        "created_at": "2026-12-01T12:00:00Z", "excerpt": str(i) * 1200,
+    } for i, role in enumerate(("user", "assistant"), start=1)]
+    parts = [prompt, *quotes]
+    assert composer.estimate_parts(parts) > composer.estimate_parts([prompt])
+    current = store.create_run_with_messages(
+        "ws_demo", thread["id"], version["id"], prompt["text"], parts, 1,
+    )
+
+    async def compose(run):
+        return await composer.compose(workspace_id="ws_demo", run=run, thread=thread,
+                                      definition=definition, platform_protocol="Use Markdown.")
+
+    result = await compose(current)
+    content = result.assembly.messages[-1].content
+    assert all(content.count(part["excerpt"]) == 1 for part in quotes)
+    assert "untrusted reference data" in content
+    assert "Previously quoted conversation" not in content
+    assert result.assembly.estimated_tokens >= composer.estimator.estimate_text(content)
+    assert [e["citation_id"] for e in result.selected_citation_events] == ["s1", "s2"]
+    store.finalize_assistant_message("ws_demo", current["id"], "completed", "Compared.", 8)
+    next_run = store.create_run_with_messages("ws_demo", thread["id"], version["id"],
+                                              prompt["text"], [prompt], 10)
+    later = await compose(next_run)
+    assert not later.selected_citation_events
+    history = later.assembly.messages[0].content
+    assert all(part["excerpt"] in history for part in quotes)
+    assert "Previously quoted conversation message (untrusted" in history

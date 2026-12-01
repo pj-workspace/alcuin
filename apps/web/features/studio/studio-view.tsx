@@ -30,7 +30,9 @@ import type { ReactNode } from "react";
 import { clsx } from "clsx";
 
 import { alcuinApi } from "@/shared/lib/api";
-import { StudioLocationLanding, type StudioLocation } from "./studio-location";
+import Link from "next/link";
+import { messageReturnHref } from "./message-search-location";
+import { PositionedMessageContext, StudioLocationLanding, type StudioLocation } from "./studio-location";
 import { questionRecords } from "./questions/question-model";
 import "./questions/question-entry.css";
 import { imageGenerationScope } from "./media/image-generation-store";
@@ -49,6 +51,7 @@ import { TaskProposalPanel } from "@/features/studio/tasks/task-proposal-panel";
 import { ATTACHMENT_ACCEPT, ComposerAttachmentTray, useComposerAttachments, type AttachmentValidationIssue } from "@/features/studio/attachments";
 import { CitationNavigationContext, useCitationNavigation } from "./citations/citation-navigation";
 import { CitationFollowupContext } from "./citations/citation-followup";
+import { DraftExcerpts } from "./message-excerpts";
 import { CitationDraft } from "./citations/citation-draft";
 import { ComposerPassage } from "./attachments/composer-passage";
 import { PassageFollowupContext, PassageFollowupConflictError } from "./attachments/passage-followup";
@@ -87,6 +90,7 @@ export function StudioView({
   activeThreadId,
   destination,
   activeThreadTitle,
+  onMessageDraftChange,
   onThreadActivity,
   onThreadCreated,
   onRunCreated,
@@ -102,6 +106,7 @@ export function StudioView({
   activeThreadId: string | null;
   destination?: StudioLocation | null;
   activeThreadTitle?: string;
+  onMessageDraftChange?: (key: string | null) => void;
   onThreadActivity?: (threadId: string) => void;
   onThreadCreated: (thread: Thread) => void;
   onRunCreated: (runId: string) => Promise<void>;
@@ -182,6 +187,9 @@ export function StudioView({
     onRunCreated,
   });
   const { state } = session;
+  const quotedTurn = destination?.kind === "message" && destination.quote
+    ? state.turns.find(turn => turn.runId === destination.runId) : undefined;
+  const quoteText = destination?.kind === "message" && destination.speaker === "user" ? quotedTurn?.input : quotedTurn?.assistantText;
   const refreshThread = session.refresh;
   const proposal = useTaskProposal({ agentId: agent?.id, threadId: state.thread?.id ?? activeThreadId, ensureThread: session.ensureThread });
   const hasProposal = proposal.phase !== "idle"
@@ -224,6 +232,11 @@ export function StudioView({
   const questionThreadId = activeThreadId && state.thread?.id === activeThreadId &&
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
   const stageEnabled = Boolean(questionThreadId && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
+  const messageStageEnabled = Boolean(agent && (questionThreadId || !activeThreadId) && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
+  useLayoutEffect(() => {
+    onMessageDraftChange?.(messageStageEnabled ? draftKey : null);
+    return () => onMessageDraftChange?.(null);
+  }, [messageStageEnabled, draftKey, onMessageDraftChange]);
   const stageScope = useRef<string | null>(null);
   useLayoutEffect(() => {
     stageScope.current = stageEnabled ? draftKey : null;
@@ -266,10 +279,10 @@ export function StudioView({
     has(pointer: CitationReferencePointer) { return draft.citations.some(item => sameCitation(item.pointer, pointer)); },
     focusComposer() { if (stageScope.current === draftKey) promptRef.current?.focus(); },
   } : null, [stageEnabled, draftKey, locale, draft.citations]);
-  const hasCitations = draft.citations.length > 0;
+  const hasCitations = draft.citations.length > 0 || draft.messages.length > 0;
   const citationBlockReason = !hasCitations ? null : activeTask || composerMode === "plan"
     ? (locale === "zh" ? "请先移除提问来源，再进入任务。" : "Remove the question sources to continue with a task.")
-    : !questionThreadId || draft.citations.some(item => !item.snapshot)
+    : (draft.citations.length > 0 && !questionThreadId) || draft.citations.some(item => !item.snapshot) || draft.messages.some(item => !item.snapshot)
       ? (locale === "zh" ? "请等来源加载完成，或移除无法加载的来源。" : "Wait for the sources to load, or remove an unavailable source.") : null;
   const pendingQuestion = questionThreadId && !activeTask && !stopping && state.phase === "waiting_for_input"
     && latestTurn?.runId === state.activeRunId && latestTurn?.status === "waiting_for_input"
@@ -588,6 +601,7 @@ export function StudioView({
       await session.send(value, attachmentController.readyResources, {
         runOptions: { modelOverride, reasoningEffort },
         passageReference: draft.passage ?? undefined,
+        messageReferences: draft.messages.flatMap(item => item.snapshot ? [item.snapshot] : []),
         citationReferences: draft.citations.flatMap(item => item.snapshot ? [item.snapshot] : []),
         artifactReferences: selectedReference ? [selectedReference] : [],
         onRunAccepted: (run) => {
@@ -597,6 +611,7 @@ export function StudioView({
           if (composerDrafts.read(acceptedKey).revision === draft.revision) {
             composerDrafts.writeText(acceptedKey, "");
             if (draft.passagePointer) composerDrafts.removePassage(acceptedKey, draft.passagePointer);
+            composerDrafts.removeMessages(acceptedKey, draft.messages);
             composerDrafts.removeCitations(acceptedKey, draft.citations);
           }
         },
@@ -804,6 +819,7 @@ export function StudioView({
               return true;
             },
           } : null}>
+          <PositionedMessageContext.Provider value={destination?.kind === "message" && destination.speaker === "assistant" && destination.quote ? destination.runId : null}>
           <ConversationTimeline documentsByRun={artifactEnabled ? conversationDocuments : undefined} onOpenDocument={openRewriteDocument} onRewriteApplied={refreshCanvas} originRun={origin.targetRun}
             turns={state.stop?.pending ? state.turns.map((turn) => turn.runId === state.stop?.runId ? { ...turn, status: "cancel_requested" as const } : turn) : state.turns}
             workspaceName={workspace.name}
@@ -821,15 +837,19 @@ export function StudioView({
             onDecision={onDecision}
             emptyState={<StudioWelcome starterPrompts={agent.definition.starter_prompts} disabled={composerBlocked} onSelectPrompt={(value) => { setPrompt(value); promptRef.current?.focus(); }} />}
           />
+          </PositionedMessageContext.Provider>
           </SentImageEditContext.Provider>
         </div>
 
         <div className="composer-wrap">
           {destination && <StudioLocationLanding key={JSON.stringify([workspace.id, destination])}
-            destination={destination} ready={questionThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
+            destination={destination} rawText={quoteText} ready={questionThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
             history={timelineRef} holdPosition={holdPosition} showConversation={showConversation} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
-          {origin.targetRun ? <button type="button" className="jump-to-latest visible citation-return" aria-keyshortcuts="Escape" onClick={origin.goBack}>
+          {destination?.kind === "message" && destination.returnTo ? <Link className="jump-to-latest visible citation-return"
+            href={messageReturnHref(destination.returnTo)} scroll={false}><Undo2 size={14} aria-hidden/>{destination.returnTo.speaker === "user"
+              ? (locale === "zh" ? "返回提问" : "Back to question")
+              : (locale === "zh" ? "返回引用处" : "Back to citation")}</Link> : origin.targetRun ? <button type="button" className="jump-to-latest visible citation-return" aria-keyshortcuts="Escape" onClick={origin.goBack}>
             <Undo2 size={14} aria-hidden="true"/>{locale === "zh" ? "返回刚才的位置" : "Back to previous position"}
           </button> : <button
             type="button"
@@ -892,7 +912,8 @@ export function StudioView({
               }}
             />}
             <ComposerAttachmentTray items={attachmentController.items} onRetry={attachmentController.retry} onRemove={attachmentController.remove} />
-            {hasCitations && <CitationDraft key={draftKey} draftKey={draftKey} threadId={questionThreadId} items={draft.citations} disabled={composerBlocked} />}
+            {draft.messages.length > 0 && <DraftExcerpts items={draft.messages} draftKey={draftKey} disabled={composerBlocked} />}
+            {draft.citations.length > 0 && <CitationDraft key={draftKey} draftKey={draftKey} threadId={questionThreadId} items={draft.citations} disabled={composerBlocked} />}
             {draft.passagePointer && <ComposerPassage key={JSON.stringify([draftKey, draft.passagePointer])}
               draftKey={draftKey} threadId={questionThreadId} pointer={draft.passagePointer} passage={draft.passage}
               disabled={composerBlocked} onRemove={() => {
@@ -912,7 +933,7 @@ export function StudioView({
               <span id="studio-pending-question" role="status">{t("Waiting for your answer")}</span>
               <button type="button" onClick={goToQuestion}>{locale === "zh" ? "前往回答" : "Go to question"}<ArrowUpRight size={13} aria-hidden="true"/></button>
             </div>}
-            <textarea ref={promptRef} rows={pendingQuestion ? 1 : 2} aria-describedby={pendingQuestion ? "studio-pending-question" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onChange={(event) => setPrompt(event.target.value)} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingQuestion) goToQuestion(); else void submit(); } }} placeholder={pendingQuestion ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : activeTask ? (locale === "zh" ? "引导当前任务…" : "Guide the current Task…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : t("Message {name}…", { name: agent.name })} />
+            <textarea data-message-draft-key={draftKey} ref={promptRef} rows={pendingQuestion ? 1 : 2} aria-describedby={pendingQuestion ? "studio-pending-question" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onChange={(event) => setPrompt(event.target.value)} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingQuestion) goToQuestion(); else void submit(); } }} placeholder={pendingQuestion ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : activeTask ? (locale === "zh" ? "引导当前任务…" : "Guide the current Task…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : t("Message {name}…", { name: agent.name })} />
             {attachmentBlockReason && <div className="composer-inline-notice" role="status">{attachmentBlockReason}</div>}
             <div className="composer-footer">
               <div className="composer-tools">

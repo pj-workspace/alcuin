@@ -115,7 +115,7 @@ export interface CitationPassage {
   after: string;
 }
 
-export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart;
+export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 
@@ -548,12 +548,25 @@ export interface ToolCatalogEntry {
   status: "available" | "disabled" | "unchecked" | "unhealthy" | "adapter_missing";
 }
 
-export interface MessageSearchHit {
-  created_at: string;
+/** Half-open Unicode code point offsets within the saved public message text. */
+export interface MessageReferencePointer {
   thread_id: string;
-  thread_title: string;
   run_id: string;
   role: "user" | "assistant";
+  start: number;
+  end: number;
+}
+
+export interface MessageReferencePart extends MessageReferencePointer {
+  type: "message_reference";
+  thread_title: string;
+  created_at: string;
+  excerpt: string;
+}
+
+export interface MessageSearchHit extends MessageReferencePointer {
+  created_at: string;
+  thread_title: string;
   excerpt: string;
 }
 

@@ -1,0 +1,40 @@
+.tray { max-height: 26dvh; overflow-y: auto; overscroll-behavior: contain; }
+.excerpt { min-width: 0; padding-inline: 8px; border-inline-start: 2px solid var(--line); text-align: start; color: var(--ink); }
+.excerpt summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; min-height: 44px; padding: 4px 0; cursor: pointer; list-style: none; user-select: none; }
+.excerpt summary, .remove { -webkit-tap-highlight-color: transparent; }
+.excerpt summary:active, .remove:active { background: var(--panel); }
+.excerpt summary:focus-visible, .remove:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; border-radius: 4px; }
+.excerpt summary::-webkit-details-marker { display: none; }
+.excerpt summary strong, .preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.excerpt summary strong { font-size: 13px; font-weight: 600; }
+.excerpt summary small { color: var(--muted); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chevron { color: var(--muted); }
+.excerpt[open] .chevron { transform: rotate(90deg); }
+.preview { grid-column: 2 / -1; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.excerpt[open] .preview { display: none; }
+.excerpt blockquote { margin: 4px 0 4px 21px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; user-select: text; }
+.excerpt a { display: inline-flex; align-items: center; min-height: 36px; margin-inline-start: 21px; font-size: 13px; color: var(--ultramarine); }
+.draft { display: flex; align-items: start; gap: 2px; padding: 2px 0; }
+.draft + .draft { border-block-start: 1px solid var(--line-soft); }
+.draft > :first-child { flex: 1; min-width: 0; }
+.draft button { flex: none; padding: 6px; color: var(--muted); background: transparent; border: 0; font: inherit; font-size: 13px; }
+.draft .remove { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 8px; }
+@media (hover: hover) { .remove:hover { color: var(--ink); background: var(--panel); } }
+@media (pointer: coarse) { .draft button, .excerpt a { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .chevron { transition: transform 150ms ease-out; }
+  .draft, .excerpt[open] blockquote { animation: reveal 145ms ease-out; }
+  @keyframes reveal { from { opacity: 0; transform: translateY(-2px); } }
+}
+
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  @media (prefers-reduced-motion: no-preference) {
+    .excerpt::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      transition: block-size 160ms ease-out, content-visibility 160ms allow-discrete;
+    }
+    .excerpt[open]::details-content { block-size: auto; }
+  }
+}

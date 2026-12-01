@@ -1,4 +1,4 @@
-import type { ExecutionEvent } from "@alcuin/contracts";
+import type { ExecutionEvent, MessageReferencePointer } from "@alcuin/contracts";
 
 export interface CitationSource {
   key: string;
@@ -9,7 +9,9 @@ export interface CitationSource {
   locator: string;
   url: string | null;
   snippet: string | null;
-  kind: "web" | "knowledge" | "attachment" | "other";
+  kind: "web" | "knowledge" | "attachment" | "conversation_message" | "other";
+  messageReference?: MessageReferencePointer;
+  messageCreatedAt?: string;
   documentId: string | null;
   sourceId: string | null;
   chunkIndex: number | null;
@@ -22,7 +24,7 @@ export interface CitationSource {
 }
 
 export function isInternalCitationUrl(value: string): boolean {
-  return value.startsWith("knowledge://") || value.startsWith("attachment://");
+  return value.startsWith("knowledge://") || value.startsWith("attachment://") || value.startsWith("conversation://");
 }
 
 export function safeSourceUrl(value: unknown): string | null {
@@ -65,6 +67,20 @@ export function citationPageLabel(source: Pick<CitationSource, "pageNumber" | "p
   return zh ? `第 ${range} 页` : `${pageEnd ? "Pages" : "Page"} ${range}`;
 }
 
+function conversationPointer(meta: Record<string, unknown>, locator: string): MessageReferencePointer | undefined {
+  const { thread_id, run_id, role, start, end } = meta;
+  if (meta.kind !== "conversation_message" || typeof thread_id !== "string" || typeof run_id !== "string" ||
+      !thread_id || !run_id || (role !== "user" && role !== "assistant") ||
+      typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 ||
+      typeof end !== "number" || !Number.isSafeInteger(end) || end <= start || end - start > 1200) return;
+  const parts = /^conversation:\/\/([^/]+)\/([^/]+)\/(user|assistant)\/(\d+)-(\d+)$/.exec(locator);
+  if (!parts || parts[3] !== role || Number(parts[4]) !== start || Number(parts[5]) !== end) return;
+  try {
+    if (decodeURIComponent(parts[1]) !== thread_id || decodeURIComponent(parts[2]) !== run_id) return;
+  } catch { return; }
+  return { thread_id, run_id, role, start, end };
+}
+
 /** IDs belong to this run's persisted source events, never to model-created numbering. */
 export function collectCitationSources(events: ExecutionEvent[]): CitationSource[] {
   const sources: CitationSource[] = [];
@@ -80,7 +96,8 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
     const locator = nonempty(payload.locator) ?? "";
     const key = locator ? canonicalLocator(locator) : `event:${event.id}`;
     const id = nonempty(payload.citation_id);
-    const snippet = nonempty(payload.snippet);
+    const messageReference = conversationPointer(meta, locator);
+    const snippet = messageReference && typeof payload.snippet === "string" ? payload.snippet : nonempty(payload.snippet);
     const originalRun = nonempty(payload.source_run_id);
     const originalEvent = nonempty(payload.source_event_id);
     const reused = Boolean(originalRun && originalEvent);
@@ -102,17 +119,18 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
       continue;
     }
     const knowledge = meta.kind === "knowledge" || locator.startsWith("knowledge://");
-    const url = attachment ? null : safeSourceUrl(knowledge ? meta.source_uri : locator);
+    const url = attachment || messageReference ? null : safeSourceUrl(knowledge ? meta.source_uri : locator);
     const source: CitationSource = {
       key: usedKeys.has(key) ? `event:${event.id}` : key,
       number: sources.length + 1,
       ids: id ? [id] : [],
       title: attachment ? nonempty(meta.filename) ?? nonempty(payload.label) ?? "" : nonempty(payload.label) ?? nonempty(payload.source) ?? locator,
-      publisher: attachment ? "" : nonempty(payload.source) ?? (url ? new URL(url).hostname : ""),
+      publisher: attachment || messageReference ? "" : nonempty(payload.source) ?? (url ? new URL(url).hostname : ""),
       locator,
       url,
       snippet,
-      kind: attachment ? "attachment" : knowledge ? "knowledge" : url ? "web" : "other",
+      ...(messageReference ? { messageReference, messageCreatedAt: nonempty(meta.message_created_at) ?? undefined } : {}),
+      kind: messageReference ? "conversation_message" : attachment ? "attachment" : knowledge ? "knowledge" : url ? "web" : "other",
       sourceId: nonempty(meta.source_id),
       documentId: nonempty(meta.document_id),
       chunkIndex: integer(meta.chunk_index),

@@ -275,3 +275,31 @@ def test_selected_attachment_keeps_bounded_quote_pages_and_identity_across_resum
     assert not registry.register_references([passage]).citation_events
     assert not _register(registry, _citation(source["locator"], "forged")).citation_events
     assert _register(registry, _citation("https://example.org")).citation_events[0]["citation_id"] == "s2"
+
+
+def test_conversation_ranges_remain_bound_to_distinct_messages_on_resume():
+    part = {
+        "type": "message_reference", "thread_id": "thread-a", "run_id": "run-a",
+        "role": "user", "start": 3, "end": 7, "excerpt": "😃 演示",
+        "thread_title": "Original", "created_at": "2026-12-01T12:00:00Z",
+    }
+    other = {**part, "thread_id": "thread-b", "run_id": "run-b", "role": "assistant"}
+    result = RunCitationRegistry("current").register_references([part, other, part])
+    rows = json.loads(result.model_content.split("JSON:\n", 1)[1])["evidence"]
+    assert rows == list(result.citation_events)
+    for i, (source, row) in enumerate(zip((part, other), rows, strict=True), start=1):
+        assert row["citation_id"] == f"s{i}"
+        assert row["locator"] == f"conversation://{source['thread_id']}/{source['run_id']}/{source['role']}/3-7"
+        assert row["snippet"] == source["excerpt"] and row["label"] == source["thread_title"]
+        assert row["metadata"] == {
+            **{key: source[key] for key in ("thread_id", "run_id", "role", "start", "end")},
+            "kind": "conversation_message", "message_created_at": source["created_at"],
+        }
+    resumed = RunCitationRegistry("current", events=[
+        {"type": "citation.created", "run_id": "current", "payload": payload} for payload in rows
+    ])
+    replay = resumed.register_references([part, other])
+    assert not replay.citation_events and replay.model_content == result.model_content
+    forged = _register(resumed, _citation(rows[0]["locator"], "forged"))
+    assert not json.loads(forged.model_content)["evidence"]
+    assert _register(resumed, _citation("https://example.org")).citation_events[0]["citation_id"] == "s3"

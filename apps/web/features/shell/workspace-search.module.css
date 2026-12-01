@@ -43,3 +43,15 @@
   .field > button, .feedback button { min-height: 44px; min-width: 44px; }
   .result { min-height: 44px; }
 }
+
+.selection { padding: 8px 17px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-bottom: 1px solid var(--line-soft); }
+.selection small { flex-basis: 100%; line-height: 1.4; color: var(--muted); }
+.selection span { color: var(--muted); font-size: 12px; }
+.result[data-active] { outline: 1px solid var(--line); outline-offset: -1px; }
+.result[aria-disabled="true"] { opacity: .6; }
+@media (pointer: coarse) { .selection button { min-height: 44px; } }
+.selection .confirm { margin-inline-start: auto; padding: 7px 13px; border: 1px solid var(--ink); border-radius: 7px; background: var(--ink); color: var(--surface-strong); font: inherit; font-weight: 600; font-size: 13px; }
+.selection .confirm:disabled { opacity: .45; }
+.selection .retry[aria-pressed="true"] { color: var(--ink); border-color: var(--line); background: transparent; }
+.selection strong, .result { user-select: none; }
+@media (pointer: coarse) { .result > span { font-size: 14px; } }

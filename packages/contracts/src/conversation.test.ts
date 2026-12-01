@@ -1,11 +1,27 @@
 import type {
   ContextAssembly,
   MessagePart,
+  MessageReferencePart,
+  MessageReferencePointer,
+  MessageSearchHit,
   ThreadDetail,
   ThreadMessage,
 } from "./index";
 
+const selectedMessage = {
+  thread_id: "thr_source", run_id: "run_source", role: "assistant", start: 7, end: 10,
+} satisfies MessageReferencePointer;
+
+const searchHit = {
+  ...selectedMessage, thread_title: "History", created_at: "2026-12-02T05:00:00Z", excerpt: "…🚀选中…",
+} satisfies MessageSearchHit;
+
+const quotedMessage = {
+  ...searchHit, type: "message_reference", excerpt: "🚀选中",
+} satisfies MessageReferencePart;
+
 const parts = [
+  quotedMessage,
   { type: "text", text: "Review the attached report." },
   {
     type: "attachment",

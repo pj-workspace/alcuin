@@ -94,6 +94,8 @@ from alcuin_core.contracts import (
     ReasoningEffort,
     RequestedToolCall,
     RunCreate,
+    MessageReference,
+    MessageReferenceInput,
     MessageSearchRequest,
     MessageSearchResult,
     ThreadCreate,
@@ -1213,6 +1215,41 @@ def create_app(
             str(version_id),
         )
 
+    def overlaps_secret(text: str, start: int, end: int, secrets: tuple[str | None, ...]) -> bool:
+        # Only occurrences intersecting the half-open selection are confidential.
+        # Check each secret independently, including overlapping or nested values.
+        return any(
+            secret and text.find(secret, max(0, start - len(secret) + 1),
+                                 end + len(secret) - 1) >= 0
+            for secret in secrets
+        )
+
+    def resolve_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> MessageReference:
+        source = repository.resolve_message_reference(scope.workspace_id, **pointer.model_dump())
+        if source is None:
+            raise missing("Message excerpt")
+        text = source["source_text"]
+        excerpt = text[pointer.start:pointer.end]
+        secrets = configured_secrets(settings)
+        if overlaps_secret(text, pointer.start, pointer.end, secrets):
+            raise missing("Message excerpt")
+        title = source["thread_title"]
+        if any(secret and secret in title for secret in secrets):
+            title = "[REDACTED]"
+        return MessageReference(
+            type="message_reference", **pointer.model_dump(), excerpt=excerpt,
+            thread_title=title[:300], created_at=source["created_at"],
+        )
+
+    @app.post("/v1/search/messages/preview", response_model=MessageReference)
+    def preview_message_reference(
+        payload: MessageReferenceInput, scope: ScopeDependency, response: Response,
+    ) -> MessageReference:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        return resolve_message_reference(scope, payload)
+
     @app.post("/v1/search/messages", response_model=list[MessageSearchResult])
     def search_messages(
         payload: MessageSearchRequest, scope: ScopeDependency, response: Response
@@ -1222,7 +1259,22 @@ def create_app(
         query = payload.query.strip()
         if not query or "\x00" in query:
             return []
-        return repository.search_messages(scope.workspace_id, query)
+        secrets = configured_secrets(settings) if payload.quotable_only else ()
+        padding = max((len(secret) for secret in secrets if secret), default=0)
+        hits = repository.search_messages(scope.workspace_id, query, quotable_only=payload.quotable_only,
+                                          guard_chars=padding)
+        visible = []
+        for hit in hits:
+            # The private window includes both edges, so even a partial credential is excluded.
+            window = hit.pop("guard_text")
+            if window is not None:
+                start = min(hit["start"], padding)
+                if overlaps_secret(window, start, start + hit["end"] - hit["start"], secrets):
+                    continue
+                if any(secret and secret in hit["thread_title"] for secret in secrets):
+                    hit["thread_title"] = "[REDACTED]"
+            visible.append(hit)
+        return visible
 
     @app.get("/v1/threads")
     async def list_threads(scope: ScopeDependency) -> list[dict]:
@@ -1453,7 +1505,7 @@ def create_app(
         thread_id: str, payload: RunCreate, scope: ScopeDependency
     ) -> dict:
         scope.require("run:create")
-        if payload.citation_references:
+        if payload.citation_references or payload.message_references:
             require_workspace_operator(scope)
             scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1517,6 +1569,9 @@ def create_app(
                 resolve_citation_reference(repository, scope.workspace_id, thread_id, pointer, secrets).model_dump()
                 for pointer in payload.citation_references
             )
+        message_parts.extend(
+            resolve_message_reference(scope, pointer).model_dump() for pointer in payload.message_references
+        )
         message_parts.extend(artifact_references)
         if payload.passage_reference:
             message_parts.append(resolve_passage(scope, thread_id, payload.passage_reference).model_dump())

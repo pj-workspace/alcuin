@@ -16,6 +16,7 @@ from alcuin_core.contracts import (
     ArtifactSelection,
     AttachmentPassage,
     CitationReference,
+    MessageReference,
     ExtensionManifest,
     KnowledgeSourceCreate,
     utc_now,
@@ -167,6 +168,9 @@ class SqlRepository(HumanInputStorage):
                 # Only these two verified scalar strings are document text. All
                 # identifiers/metadata still pass the ordinary recursive check.
                 checked = {key: value for key, value in part.items() if key not in {"content", "title"}}
+            elif part.get("type") == "message_reference":
+                MessageReference.model_validate(part)
+                checked = {key: value for key, value in part.items() if key not in {"excerpt", "thread_title"}}
             elif part.get("type") == "citation_reference":
                 CitationReference.model_validate(part)
                 checked = {key: value for key, value in part.items() if key not in {"snippet", "label"}}
@@ -899,10 +903,16 @@ class SqlRepository(HumanInputStorage):
         )
         return [self._thread(row) for row in rows]
 
-    def search_messages(self, workspace_id: str, query: str) -> list[dict[str, Any]]:
+    def search_messages(self, workspace_id: str, query: str, *, quotable_only: bool = False, guard_chars: int = 0) -> list[dict[str, Any]]:
         """Search the same ordered text parts rendered by the conversation view."""
         return [dict(row) for row in self._all(
             """SELECT m.thread_id, t.title AS thread_title, m.run_id, m.role, m.created_at,
+                      CASE WHEN guard.padding > 0 THEN substring(body.content
+                           FROM bounds.first_char - guard.padding
+                           FOR bounds.last_char - bounds.first_char + 1 + 2 * guard.padding)
+                      END AS guard_text,
+                      bounds.first_char - 1 AS start,
+                      least(bounds.last_char, char_length(body.content)) AS "end",
                       (CASE WHEN bounds.first_char > 1 THEN '…' ELSE '' END)
                       || substring(body.content FROM bounds.first_char
                                    FOR bounds.last_char - bounds.first_char + 1)
@@ -916,16 +926,49 @@ class SqlRepository(HumanInputStorage):
                    FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
                    WHERE part->>'type' = 'text'
                ) body
-               CROSS JOIN LATERAL (SELECT strpos(lower(body.content), lower(?::text)) AS pos) hit
                CROSS JOIN LATERAL (
-                   SELECT greatest(1, hit.pos - 64) AS first_char,
-                          hit.pos + char_length(?::text) - 1 + 64 AS last_char
+                   SELECT regexp_instr(body.content, ?::text, 1, 1, 0, 'iq') AS pos
+               ) hit
+               CROSS JOIN (SELECT ?::boolean AS selecting) mode
+               CROSS JOIN LATERAL (
+                   SELECT mode.selecting AND char_length(body.content) <= 240 AS whole_message
+               ) selection
+               CROSS JOIN LATERAL (
+                   SELECT CASE WHEN selection.whole_message THEN 1 ELSE greatest(1, hit.pos - 64) END AS first_char,
+                          CASE WHEN selection.whole_message THEN char_length(body.content)
+                               ELSE hit.pos + char_length(?::text) - 1 + 64 END AS last_char
                ) bounds
-               WHERE m.workspace_id = ? AND m.role IN ('user', 'assistant') AND hit.pos > 0
+               CROSS JOIN (SELECT ?::integer AS padding) guard
+               WHERE m.workspace_id = ? AND hit.pos > 0 AND m.role IN ('user', 'assistant')
+                 AND (NOT mode.selecting OR (m.status = 'completed' AND (m.role = 'user' OR r.status = 'completed')))
                ORDER BY m.created_at DESC, m.thread_id, m.sequence DESC
                LIMIT 30""",
-            (query, query, workspace_id),
+            (query, quotable_only, query, guard_chars, workspace_id),
         )]
+
+    def resolve_message_reference(
+        self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            """SELECT t.title AS thread_title, m.created_at,
+                      body.content AS source_text
+               FROM messages m
+               JOIN threads t ON t.workspace_id = m.workspace_id AND t.id = m.thread_id
+               JOIN runs r ON r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id AND r.id = m.run_id
+               CROSS JOIN LATERAL (
+                   SELECT string_agg(part->>'text', '' ORDER BY ordinal) AS content
+                   FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
+                   WHERE part->>'type' = 'text'
+               ) body
+               WHERE m.workspace_id = ? AND m.thread_id = ? AND m.run_id = ? AND m.role = ?
+                 AND m.status = 'completed'
+                 AND (m.role = 'user' OR (m.role = 'assistant' AND r.status = 'completed'))
+                 AND ? <= char_length(body.content)""",
+            (workspace_id, thread_id, run_id, role, end),
+        )
+        if not row or not row["source_text"][start:end].strip():
+            return None
+        return dict(row)
 
     def thread_title_candidates(self, workspace_id: str, thread_id: str) -> list[dict[str, Any]]:
         """Read only accepted user text parts and confirmed Task goals, oldest first."""

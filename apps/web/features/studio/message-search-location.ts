@@ -1,4 +1,5 @@
-import type { MessageSearchHit } from "@alcuin/contracts";
+import { markdownQuoteRanges } from "@/shared/lib/markdown-dom-range";
+import type { MessageReferencePointer, MessageSearchHit } from "@alcuin/contracts";
 
 type SelectedMessage = Pick<MessageSearchHit, "thread_id" | "run_id" | "role">;
 let lastMatch: { message: SelectedMessage; query: string } | null = null;
@@ -38,4 +39,58 @@ export function matchedWords(article: HTMLElement, role: SelectedMessage["role"]
     offset = next;
   }
   return null;
+}
+
+export type MessageReturnLocation = {
+  threadId: string;
+  runId: string;
+  speaker: "user" | "assistant";
+  citation?: { id: string; occurrence: number };
+};
+
+export function messageReferenceHref(pointer: MessageReferencePointer, returnTo?: MessageReturnLocation) {
+  const params = new URLSearchParams({
+    thread: pointer.thread_id, run: pointer.run_id, speaker: pointer.role,
+    start: String(pointer.start), end: String(pointer.end),
+  });
+  if (returnTo) {
+    params.set("fromThread", returnTo.threadId);
+    params.set("fromRun", returnTo.runId);
+    params.set("fromSpeaker", returnTo.speaker);
+    if (returnTo.citation) {
+      params.set("fromCite", returnTo.citation.id);
+      params.set("fromOccurrence", String(returnTo.citation.occurrence));
+    }
+  }
+  return `/studio?${params}`;
+}
+
+export function messageReturnHref(location: MessageReturnLocation) {
+  const params = new URLSearchParams({ thread: location.threadId, run: location.runId, speaker: location.speaker });
+  if (location.citation) {
+    params.set("cite", location.citation.id);
+    params.set("occurrence", String(location.citation.occurrence));
+  }
+  return `/studio?${params}`;
+}
+
+export function quotedWords(article: HTMLElement, role: SelectedMessage["role"], raw: string, start: number, end: number) {
+  // Server positions count Unicode code points; DOM Range uses UTF-16 offsets.
+  let from = -1, to = -1, position = 0, utf16 = 0;
+  for (const char of raw) {
+    if (position === start) from = utf16;
+    utf16 += char.length;
+    if (++position === end) { to = utf16; break; }
+  }
+  if (from < 0 || to <= from) return [];
+  if (role === "assistant") {
+    const markdown = article.querySelector(".citation-response > .markdown-content");
+    return markdown ? markdownQuoteRanges(markdown, raw, from, to) : [];
+  }
+  const text = article.querySelector(".user-message > p")?.firstChild;
+  if (text?.nodeType !== Node.TEXT_NODE || text.textContent !== raw) return [];
+  const range = document.createRange();
+  range.setStart(text, from);
+  range.setEnd(text, to);
+  return [range];
 }

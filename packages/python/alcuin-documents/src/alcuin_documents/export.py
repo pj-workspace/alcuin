@@ -28,6 +28,7 @@ DOCX_MEDIA_TYPE = (
 MAX_EXPORT_CHARS = 1_000_000
 _CITATION = re.compile(r"\[\[cite:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\]\]")
 _CITATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
+_PRIVATE_LOCATORS = ("attachment://", "conversation://")
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
@@ -54,7 +55,7 @@ def export_artifact_markdown(
         registry.used.add(identifier)
         number = registry.numbers[identifier]
         href = _safe_link(str(record.get("locator") or record.get("url") or ""))
-        if href:
+        if href and not _is_conversation(record):
             return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
         return f"[{number}]"
 
@@ -89,8 +90,8 @@ def export_artifact_markdown(
                 # nested emphasis and autolinks. Capture its original source span.
                 token = next(t for t in current.tokens[first_token:] if t.type == "link_open")
                 href = token.attrGet("href") or ""
-                if href.lower().startswith("attachment://"):
-                    replacements.append((start, current.pos, registry.attachment_marker(href)))
+                if href.lower().startswith(_PRIVATE_LOCATORS):
+                    replacements.append((start, current.pos, registry.private_locator_marker(href)))
                 elif href.lower().startswith("alcuin-citation:"):
                     identifier = href.split(":", 1)[1]
                     replacement = marker(identifier) if _CITATION_ID.fullmatch(identifier) else "[来源未提供]"
@@ -119,7 +120,7 @@ def export_artifact_markdown(
     cursor = 0
     for token in blocks:
         private_definition = token.type == "definition" and token.meta["url"].lower().startswith(
-            ("attachment://", "alcuin-citation:")
+            (*_PRIVATE_LOCATORS, "alcuin-citation:")
         )
         if not token.map or (token.type != "inline" and not private_definition):
             continue
@@ -142,23 +143,29 @@ def export_artifact_markdown(
         label = escape(record.get("label") or record.get("title") or identifier)
         locator = str(record.get("locator") or record.get("url") or "")
         attachment = _is_attachment(record)
-        if attachment:
+        conversation = _is_conversation(record)
+        if attachment or conversation:
             locator = ""
         href = _safe_link(locator)
         location = (
             f"<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>" if href else escape(locator)
         )
-        label += _attachment_pages(record) if attachment else ""
+        if conversation:
+            details = _conversation_details(record, zh=heading == "引用来源")
+            if details:
+                label += " · " + escape(details)
+        elif attachment:
+            label += _attachment_pages(record)
         reference = f"- [{registry.numbers[identifier]}] {label}" + (f" — {location}" if location else "")
         snippet = record.get("snippet")
-        if attachment and isinstance(snippet, str) and snippet.strip():
-            quotation = "\n".join(f"  > {_attachment_excerpt_line(line)}" for line in snippet.splitlines())
+        if (attachment or conversation) and isinstance(snippet, str) and snippet.strip():
+            quotation = "\n".join(f"  > {_quoted_excerpt_line(line)}" for line in snippet.splitlines())
             reference += "\n\n" + quotation + "\n"
         references.append(reference)
     return result.rstrip() + f"\n\n## {heading}\n\n" + "\n".join(references) + "\n"
 
 
-def _attachment_excerpt_line(line: str) -> str:
+def _quoted_excerpt_line(line: str) -> str:
     """Render the saved text literally inside a Markdown blockquote."""
     text = re.sub(r"([\\`*_{}\[\]<>!|])", r"\\\1", _clean(line))
     text = re.sub(r"&(?=#?[A-Za-z0-9]+;)", r"\\&", text)
@@ -173,6 +180,23 @@ def _is_attachment(record: Mapping[str, Any]) -> bool:
     locator = str(record.get("locator") or record.get("url") or "")
     return (isinstance(metadata, Mapping) and metadata.get("kind") == "attachment"
             or locator.lower().startswith("attachment:"))
+
+
+def _is_conversation(record: Mapping[str, Any]) -> bool:
+    metadata = record.get("metadata")
+    locator = str(record.get("locator") or record.get("url") or "")
+    return (isinstance(metadata, Mapping) and metadata.get("kind") == "conversation_message"
+            or locator.lower().startswith("conversation:"))
+
+
+def _conversation_details(record: Mapping[str, Any], *, zh: bool) -> str:
+    metadata = record.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return ""
+    roles = {"user": "用户" if zh else "User", "assistant": "助手" if zh else "Assistant"}
+    role = roles.get(str(metadata.get("role")), "")
+    date = metadata.get("message_created_at")
+    return " · ".join(value for value in (role, date) if isinstance(value, str) and value)
 
 
 def _attachment_pages(record: Mapping[str, Any]) -> str:
@@ -340,7 +364,7 @@ class _Citations:
             else:
                 self.records[identifier] = record
 
-    def attachment_marker(self, locator: str) -> str:
+    def private_locator_marker(self, locator: str) -> str:
         matches = [key for key, record in self.records.items() if record.get("locator") == locator]
         if len(matches) != 1:
             return "[来源不明确]" if matches else "[来源未提供]"
@@ -363,15 +387,9 @@ class _Citations:
     def append_sources(self, document: DocumentObject) -> None:
         if not self.used:
             return
-        document.add_heading(
-            "引用来源"
-            if any(
-                re.search(r"[\u4e00-\u9fff]", str(record.get("label", "")))
-                for record in self.records.values()
-            )
-            else "Sources",
-            level=1,
-        )
+        chinese = any(re.search(r"[\u4e00-\u9fff]", str(record.get("label", "")))
+                      for record in self.records.values())
+        document.add_heading("引用来源" if chinese else "Sources", level=1)
         for identifier in self.records:
             if identifier not in self.used:
                 continue
@@ -386,17 +404,22 @@ class _Citations:
             paragraph = document.add_paragraph()
             _add_text(paragraph, f"[{number}] {label}")
             attachment = _is_attachment(record)
-            if attachment:
+            conversation = _is_conversation(record)
+            if conversation:
+                details = _conversation_details(record, zh=chinese)
+                if details:
+                    _add_text(paragraph, " · " + details)
+            elif attachment:
                 _add_text(paragraph, _attachment_pages(record))
             page = None if attachment else record.get("page")
             if page is not None:
                 _add_text(paragraph, f" · p. {page}")
             locator = str(record.get("locator") or record.get("url") or "")
-            if locator and not attachment:
+            if locator and not (attachment or conversation):
                 paragraph.add_run(" — ")
                 _hyperlink(paragraph, locator, locator)
             snippet = record.get("snippet")
-            if attachment and isinstance(snippet, str) and snippet.strip():
+            if (attachment or conversation) and isinstance(snippet, str) and snippet.strip():
                 _add_text(document.add_paragraph(style="Quote"), snippet)
 
 
@@ -414,9 +437,9 @@ def _inline(
             strike = token.type.endswith("open")
         elif token.type == "link_open":
             href = token.attrGet("href") or ""
-            if href.startswith(("alcuin-citation:", "attachment://")):
-                if href.startswith("attachment://"):
-                    marker = citations.attachment_marker(href)
+            if href.lower().startswith(("alcuin-citation:", *_PRIVATE_LOCATORS)):
+                if href.lower().startswith(_PRIVATE_LOCATORS):
+                    marker = citations.private_locator_marker(href)
                 else:
                     identifier = href.removeprefix("alcuin-citation:")
                     marker = citations.resolve(f"[[cite:{identifier}]]") if _CITATION_ID.fullmatch(identifier) else "[来源未提供]"
@@ -424,7 +447,7 @@ def _inline(
 
         elif token.type == "link_close":
             href = None
-        elif href is not None and href.startswith(("alcuin-citation:", "attachment://")):
+        elif href is not None and href.lower().startswith(("alcuin-citation:", *_PRIVATE_LOCATORS)):
             continue
         elif token.type in {"softbreak", "hardbreak"}:
             paragraph.add_run().add_break()

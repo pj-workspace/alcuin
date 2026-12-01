@@ -377,3 +377,33 @@ def test_download_keeps_each_attachment_excerpt_line_as_literal_quoted_text():
     assert "".join("\n" if t.type == "softbreak" else t.content for t in children) == snippet
     data, _, _ = _export(body, citations=[record])
     assert any(p.style.name == "Quote" and p.text == snippet for p in Document(BytesIO(data)).paragraphs)
+
+
+def test_conversation_sources_export_names_roles_dates_literal_quotes_and_private_link_numbers():
+    sources = []
+    for i, (title, role, excerpt) in enumerate([
+        ("Planning", "user", "  <script> &amp;  "),
+        ("Decision", "assistant", "1. [link](https://evil.example)"),
+    ], start=1):
+        sources.append({
+            "citation_id": f"s{i}", "label": title, "source": "conversation",
+            "snippet": excerpt, "locator": f"conversation://thread-{i}/run-{i}/{role}/0-{len(excerpt)}",
+            "metadata": {"kind": "conversation_message", "role": role, "thread_id": f"thread-{i}",
+                         "run_id": f"run-{i}", "start": 0, "end": len(excerpt),
+                         "message_created_at": f"2026-12-0{i}T10:00:00Z"},
+        })
+    body = f"Compare [[cite:s2]], [first][one], and [[cite:s1]].\n\n[one]: {sources[0]['locator']}"
+    md = export_artifact_markdown(body, citations=sources)
+    data, archive, xml = _export(body, citations=sources)
+    for output in (md, _text(xml)):
+        assert "Compare [2], [1], and [1]." in output
+        assert "[1] Planning · User · 2026-12-01T10:00:00Z" in output
+        assert "[2] Decision · Assistant · 2026-12-02T10:00:00Z" in output
+        assert all(key not in output for key in ("conversation://", "thread-", "run-"))
+    assert b"evil.example" not in archive.read("word/_rels/document.xml.rels")
+    assert [p.text for p in Document(BytesIO(data)).paragraphs if p.style.name == "Quote"] == [s["snippet"] for s in sources]
+    tokens = MarkdownIt("commonmark").parse(md)
+    quotes = [tokens[i + 2].children for i, token in enumerate(tokens) if token.type == "blockquote_open"]
+    assert [[(token.type, token.content) for token in children] for children in quotes] == [
+        [("text", source["snippet"])] for source in sources
+    ]

@@ -1,6 +1,34 @@
-import type { ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import type { MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 
 export type SavedPassage = AttachmentPassagePointer & { name: string };
+
+export interface DraftMessageReference {
+  pointer: MessageReferencePointer;
+  snapshot: MessageReferencePart | null;
+  failed: boolean;
+}
+
+export function messagePointer({ thread_id, run_id, role, start, end }: MessageReferencePointer): MessageReferencePointer {
+  return { thread_id, run_id, role, start, end };
+}
+
+export function messagePointerKey(pointer: MessageReferencePointer) {
+  return JSON.stringify(messagePointer(pointer));
+}
+
+function restoredMessages(value: unknown): DraftMessageReference[] {
+  if (!Array.isArray(value)) return [];
+  const items: DraftMessageReference[] = [];
+  for (const p of value.slice(0, 4)) {
+    if (!p || typeof p.thread_id !== "string" || typeof p.run_id !== "string" ||
+        !["user", "assistant"].includes(p.role) || !Number.isSafeInteger(p.start) ||
+        !Number.isSafeInteger(p.end) || p.start < 0 || p.end <= p.start || p.end - p.start > 1200) continue;
+    if (!items.some(item => messagePointerKey(item.pointer) === messagePointerKey(p))) {
+      items.push({ pointer: messagePointer(p), snapshot: null, failed: false });
+    }
+  }
+  return items;
+}
 
 export interface DraftCitation {
   pointer: CitationReferencePointer;
@@ -61,6 +89,7 @@ export interface ComposerDraft {
   passagePointer: SavedPassage | null;
   passage: AttachmentPassageMessagePart | null;
   citations: DraftCitation[];
+  messages: DraftMessageReference[];
   text: string;
   revision: number;
   memoryOnly: boolean;
@@ -70,7 +99,7 @@ export function composerDraftKey(workspaceId: string, agentId: string, threadId:
   return "alcuin:citation-draft:v1:" + JSON.stringify([workspaceId, agentId, threadId]);
 }
 
-export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { reference: null, rewriteSource: null, passagePointer: null, passage: null, citations: [], text: "", revision: 0, memoryOnly: false };
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { reference: null, rewriteSource: null, passagePointer: null, passage: null, citations: [], messages: [], text: "", revision: 0, memoryOnly: false };
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -89,7 +118,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (raw) {
         const data = JSON.parse(raw);
         if (typeof data?.text === "string") {
-          draft = { ...EMPTY_COMPOSER_DRAFT, rewriteSource: restoredRewrite(data.sources), citations: restoredCitations(data.citations), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text };
+          draft = { ...EMPTY_COMPOSER_DRAFT, rewriteSource: restoredRewrite(data.sources), citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text };
         }
       }
     } catch { /* Draft edits still work if the browser refuses storage. */ }
@@ -102,8 +131,8 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     try {
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
-      if (!draft.text && !draft.rewriteSource && !draft.passagePointer && !draft.citations.length) storage.removeItem(key);
-      else storage.setItem(key, JSON.stringify({ text: draft.text, sources: draft.rewriteSource ? [draft.rewriteSource] : undefined, passage: draft.passagePointer ?? undefined, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
+      if (!draft.text && !draft.rewriteSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length) storage.removeItem(key);
+      else storage.setItem(key, JSON.stringify({ text: draft.text, messages: draft.messages.map(item => item.pointer), sources: draft.rewriteSource ? [draft.rewriteSource] : undefined, passage: draft.passagePointer ?? undefined, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
     } catch { memoryOnly = true; }
     entries.set(key, draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly });
   }
@@ -147,6 +176,28 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     },
     removePassage(key: string, expected: SavedPassage) {
       if (read(key).passagePointer === expected) update(key, { passage: null, passagePointer: null });
+    },
+    addMessages(key: string, pointers: MessageReferencePointer[]) {
+      const current = read(key).messages;
+      const incoming = restoredMessages(pointers);
+      if (pointers.length > 4 || incoming.length !== new Set(pointers.map(messagePointerKey)).size) return false;
+      const added = incoming.filter(item =>
+        !current.some(existing => messagePointerKey(existing.pointer) === messagePointerKey(item.pointer)));
+      if (current.length + added.length > 4) return false;
+      if (added.length) update(key, { messages: [...current, ...added] });
+      return true;
+    },
+    resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null) {
+      const current = read(key).messages;
+      if (!current.includes(expected)) return;
+      if (snapshot && messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)) snapshot = null;
+      update(key, { messages: current.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) });
+    },
+    retryMessage(key: string, expected: DraftMessageReference) {
+      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failed: false } : item) });
+    },
+    removeMessages(key: string, expected: DraftMessageReference[]) {
+      update(key, { messages: read(key).messages.filter(item => !expected.includes(item)) });
     },
     addCitation(key: string, pointer: CitationReferencePointer) {
       const { citations } = read(key);

@@ -2,14 +2,21 @@
 
 import { preinit } from "react-dom";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { matchedWords, takeMessageMatch } from "./message-search-location";
+import { createContext, useEffect, useRef, useState, type RefObject } from "react";
+import { matchedWords, quotedWords, takeMessageMatch, type MessageReturnLocation } from "./message-search-location";
 import "./studio-location.css";
+
+export const PositionedMessageContext = createContext<string | null>(null);
 
 export type StudioLocation = { threadId: string; runId: string } & (
   { kind: "question"; inputId: string } |
-  { kind: "message"; speaker: "user" | "assistant"; visit: number }
+  { kind: "message"; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
 );
+
+function citationLocation(id: string | null, occurrence: string | null) {
+  if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || (occurrence !== null && !/^\d{1,6}$/.test(occurrence))) return;
+  return { id, occurrence: Number(occurrence ?? 0) };
+}
 
 export function StudioRouteReader({ onRoute }: {
   onRoute: (thread: string | null, destination: StudioLocation | null) => void;
@@ -19,22 +26,32 @@ export function StudioRouteReader({ onRoute }: {
   const run = params.get("run");
   const question = params.get("question");
   const speaker = params.get("speaker");
+  const start = params.get("start"), end = params.get("end");
+  const fromThread = params.get("fromThread"), fromRun = params.get("fromRun"), fromSpeaker = params.get("fromSpeaker");
+  const cite = params.get("cite"), occurrence = params.get("occurrence");
+  const fromCite = params.get("fromCite"), fromOccurrence = params.get("fromOccurrence");
   const visit = useRef(0);
   useEffect(() => {
     if (thread && question !== null) {
       onRoute(thread, { kind: "question", threadId: thread, runId: run ?? "", inputId: question });
     } else if (thread && run && (speaker === "assistant" || speaker === "user")) {
-      const reveal = () => onRoute(thread, { kind: "message", threadId: thread, runId: run, speaker, visit: ++visit.current });
+      const validRange = start !== null && end !== null && /^\d{1,10}$/.test(start) && /^\d{1,10}$/.test(end)
+        && Number(end) > Number(start) && Number(end) - Number(start) <= 1200;
+      const returnTo: MessageReturnLocation | undefined = fromThread && fromRun && (fromSpeaker === "assistant" || fromSpeaker === "user")
+        ? { threadId: fromThread, runId: fromRun, speaker: fromSpeaker, citation: citationLocation(fromCite, fromOccurrence) } : undefined;
+      const reveal = () => onRoute(thread, { kind: "message", threadId: thread, runId: run, speaker, visit: ++visit.current,
+        citation: citationLocation(cite, occurrence), quote: validRange ? { start: Number(start), end: Number(end) } : undefined, returnTo });
       reveal();
       window.addEventListener("alcuin:reveal-message", reveal);
       return () => window.removeEventListener("alcuin:reveal-message", reveal);
     } else onRoute(thread, null);
-  }, [thread, run, speaker, question, onRoute]);
+  }, [thread, run, speaker, question, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
   return null;
 }
 
-export function StudioLocationLanding({ destination, ready, history, holdPosition, showConversation, zh }: {
+export function StudioLocationLanding({ destination, ready, history, holdPosition, showConversation, rawText, zh }: {
   destination: StudioLocation;
+  rawText?: string;
   ready: boolean;
   history: RefObject<HTMLDivElement | null>;
   holdPosition: () => void;
@@ -73,7 +90,7 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
       const surface = history.current;
       const turn = surface?.querySelector(`[data-run-id="${CSS.escape(destination.runId)}"]`);
       let focus: HTMLElement | null = null;
-      let words: Range | null = null;
+      let words: Range[] = [];
       if (destination.kind === "question") {
         target = turn?.querySelector<HTMLElement>(
           `.agent-question[data-question-id="${CSS.escape(destination.inputId)}"]:is([data-state="answered"],[data-state="skipped"])`
@@ -86,17 +103,26 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
         const phrase = takeMessageMatch(destination.threadId, destination.runId, destination.speaker);
         if (target) {
           target.dataset.searchTarget = "true";
-          words = matchedWords(target, destination.speaker, phrase);
-          if (words && typeof Highlight !== "undefined" && CSS.highlights) {
+          if (destination.citation) {
+            const markers = target.querySelectorAll<HTMLButtonElement>(`.citation-response > .markdown-content [data-citation-id="${CSS.escape(destination.citation.id)}"]`);
+            focus = markers[destination.citation.occurrence] ?? target;
+            if (focus !== target) target.dataset.phraseHighlight = "true";
+          } else if (destination.quote) {
+            words = quotedWords(target, destination.speaker, rawText ?? "", destination.quote.start, destination.quote.end);
+          } else {
+            const found = matchedWords(target, destination.speaker, phrase);
+            if (found) words.push(found);
+          }
+          if (words.length && typeof Highlight !== "undefined" && CSS.highlights) {
             target.dataset.phraseHighlight = "true";
-            highlight = new Highlight(words);
+            highlight = new Highlight(...words);
             CSS.highlights.set("alcuin-message-match", highlight);
           }
         }
       }
       if (!surface || !target || !focus) { setMissing(true); return; }
       holdPosition();
-      const area = words?.getClientRects()[0] ?? target.getBoundingClientRect();
+      const area = words[0]?.getClientRects()[0] ?? focus.getBoundingClientRect();
       surface.scrollTo({ top: surface.scrollTop + area.top - surface.getBoundingClientRect().top - 16, behavior: "instant" });
       focus.focus({ preventScroll: true });
       timer = window.setTimeout(clearHighlight, destination.kind === "message" ? 3500 : 1500);
@@ -106,7 +132,7 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
       window.clearTimeout(timer);
       clearHighlight();
     };
-  }, [destination, ready, history, holdPosition]);
+  }, [destination, ready, history, holdPosition, rawText]);
 
   if (!missing) return null;
   return <p className="question-location-note" role="status">{destination.kind === "question"

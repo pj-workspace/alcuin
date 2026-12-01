@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import { remarkCitationMarkers } from "../../features/studio/citations/citation-model.ts";
 import { prepareArtifactMarkdown } from "./markdown.ts";
 import { artifactSourceBlocks } from "./markdown-source-blocks.ts";
-import { markdownDomRange, markdownVisibleOverlap } from "./markdown-dom-range.ts";
+import { markdownDomRange, markdownQuoteRanges, markdownVisibleOverlap } from "./markdown-dom-range.ts";
 
 function render(content: string) {
   const { markdown, sourceOffset } = prepareArtifactMarkdown(content);
@@ -72,4 +72,17 @@ test("decoded entity has visible block overlap, without an invented character of
   const { blocks: [block] } = render(content);
   assert.ok(markdownVisibleOverlap(block!, 7, 12));
   assert.equal(markdownDomRange(block!, content, 7, 12), null);
+});
+
+test("conversation excerpts highlight selected visible words across formatted paragraphs", () => {
+  const content = "🌙 again **again**\n\nNext [[cite:s1]] until noon";
+  const { blocks, endpoints, range } = render(content);
+  const root = { querySelectorAll: () => blocks, ownerDocument: { createRange: () => range } } as unknown as Element;
+  const ranges = markdownQuoteRanges(root, content, content.indexOf("**"), content.indexOf("noon"));
+  assert.equal(ranges.length, 3);
+  assert.deepEqual(endpoints, [
+    ["again", 0], ["again", 5],
+    ["Next ", 0], ["Next ", 5],
+    [" until noon", 0], [" until noon", 7],
+  ]);
 });

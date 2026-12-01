@@ -1,6 +1,6 @@
 "use client";
 
-import type { Agent, AttachmentPassageMessagePart, ArtifactReferenceMessagePart, CitationReferenceMessagePart, AttachmentResource, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
+import type { MessageReferencePart, Agent, AttachmentPassageMessagePart, ArtifactReferenceMessagePart, CitationReferenceMessagePart, AttachmentResource, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
 import type { CreateRunOptions } from "@alcuin/sdk";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
@@ -21,6 +21,7 @@ type SendOptions = {
   onAccepted?: (thread: Thread) => void;
   runOptions?: CreateRunOptions;
   passageReference?: AttachmentPassageMessagePart;
+  messageReferences?: MessageReferencePart[];
   citationReferences?: CitationReferenceMessagePart[];
   artifactReferences?: ArtifactReferenceMessagePart[];
 };
@@ -321,12 +322,13 @@ export function useThreadSession({
     let connectedRun: Run | null = null;
     const references = options.artifactReferences ?? [];
     const citations = options.citationReferences ?? [];
-    const hasReferences = Boolean(options.passageReference) || references.length > 0 || citations.length > 0;
+    const messages = options.messageReferences ?? [];
+    const hasReferences = messages.length > 0 || Boolean(options.passageReference) || references.length > 0 || citations.length > 0;
     if (hasReferences && !value) return;
     const scope = scopeRef.current;
     let targetThreadId: string | null = null;
     const current = () => isCurrentSubmissionScope(scope, scopeRef.current, mountedRef.current, targetThreadId);
-    dispatch({ type: "turn.submitted", turn: optimisticTurn(optimisticId, value, attachments, references, citations, options.passageReference) });
+    dispatch({ type: "turn.submitted", turn: optimisticTurn(optimisticId, value, attachments, references, citations, options.passageReference, messages) });
     try {
       const thread = await ensureThread();
       targetThreadId = thread.id;
@@ -334,6 +336,7 @@ export function useThreadSession({
       const run = await alcuinApi.createRun(thread.id, value, attachments.map((attachment) => attachment.id), {
         ...options.runOptions,
         passageReference: options.passageReference,
+        messageReferences: messages.map(({ thread_id, run_id, role, start, end }) => ({ thread_id, run_id, role, start, end })),
         citationReferences: citations.map(({ run_id, event_id }) => ({ run_id, event_id })),
         ...(references.length ? { artifactReferences: references.map((reference) => ({ artifact_id: reference.artifact_id, expected_version: reference.version, ...(reference.selection ? { selection: reference.selection } : {}) })) } : {}),
       });

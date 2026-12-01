@@ -94,6 +94,7 @@ export function Workbench({ surface }: { surface: Surface }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [messageDraftKey, setMessageDraftKey] = useState<string | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandKey, setCommandKey] = useState("Ctrl");
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -429,6 +430,7 @@ export function Workbench({ surface }: { surface: Surface }) {
       case "embed": return <EmbedView agent={activeAgent} />;
       default: return (
         <StudioView
+          onMessageDraftChange={setMessageDraftKey}
           workspace={data.workspace}
           agent={activeAgent}
           extensions={data.extensions}
@@ -536,7 +538,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         </div>
       )}
 
-      {commandOpen && <WorkspaceSearch pages={nav} threads={data?.threads ?? []}
+      {commandOpen && <WorkspaceSearch key={messageDraftKey ?? "navigation"} draftKey={surface === "studio" ? messageDraftKey : null} pages={nav} threads={data?.threads ?? []}
         onClose={() => setCommandOpen(false)} onPage={navigate} onThread={selectThread}
         onMessage={(hit, query) => {
           rememberMessageMatch(hit, query);
