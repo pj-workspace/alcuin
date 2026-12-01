@@ -1,4 +1,5 @@
 import type {
+  AttachmentPassageMessagePart,
   ArtifactReferenceMessagePart,
   CitationReferenceMessagePart,
   AttachmentKind,
@@ -29,6 +30,7 @@ export type ConversationTurn = {
   runId: string | null;
   input: string;
   attachments: ConversationAttachment[];
+  passageReference?: AttachmentPassageMessagePart;
   citationReferences?: CitationReferenceMessagePart[];
   artifactReferences?: ArtifactReferenceMessagePart[];
   assistantText: string;
@@ -134,7 +136,7 @@ export function threadSessionReducer(
         || action.message.run_id !== action.runId || action.message.role !== "user") return state;
       const references = artifactReferencesFromMessage(action.message);
       return { ...state, turns: state.turns.map((turn) => turn.runId === action.runId
-        ? { ...turn, artifactReferences: references, citationReferences: citationsFromMessage(action.message) } : turn) };
+        ? { ...turn, artifactReferences: references, passageReference: passageFromMessage(action.message), citationReferences: citationsFromMessage(action.message) } : turn) };
     }
     case "run.created":
       return {
@@ -239,11 +241,13 @@ export function optimisticTurn(
   attachments: AttachmentResource[],
   references: ArtifactReferenceMessagePart[] = [],
   citations: CitationReferenceMessagePart[] = [],
+  passageReference?: AttachmentPassageMessagePart,
 ): ConversationTurn {
   return {
     id,
     runId: null,
     input,
+    passageReference: passageReference && { ...passageReference },
     citationReferences: citations,
     artifactReferences: references.map((reference) => ({ ...reference })),
     attachments: attachments.map((attachment) => ({
@@ -324,6 +328,7 @@ export function turnsFromThreadDetail(
       input: textFromMessage(userMessage),
       attachments: attachmentsFromMessage(userMessage),
       artifactReferences: artifactReferencesFromMessage(userMessage),
+      passageReference: passageFromMessage(userMessage),
       citationReferences: citationsFromMessage(userMessage),
       assistantText: textFromMessage(assistantMessage),
       events: [],
@@ -347,6 +352,7 @@ function turnFromMessages(
     input: textFromMessage(userMessage) || run.input,
     attachments: attachmentsFromMessage(userMessage),
     artifactReferences: artifactReferencesFromMessage(userMessage),
+    passageReference: passageFromMessage(userMessage),
     citationReferences: citationsFromMessage(userMessage),
     assistantText: assistantTextFromEvents(events) || textFromMessage(assistantMessage),
     events,
@@ -375,6 +381,11 @@ function attachmentsFromMessage(message: ThreadMessageShape | undefined): Conver
       mediaType: part.media_type,
       sizeBytes: part.size_bytes,
     }));
+}
+
+function passageFromMessage(message: ThreadMessageShape | undefined) {
+  const passage = message?.parts.find((part): part is AttachmentPassageMessagePart => part.type === "attachment_passage");
+  return passage && { ...passage };
 }
 
 function citationsFromMessage(message: ThreadMessageShape | undefined) {

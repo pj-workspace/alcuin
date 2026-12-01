@@ -1,4 +1,6 @@
-import type { CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import type { AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+
+export type SavedPassage = AttachmentPassagePointer & { name: string };
 
 export interface DraftCitation {
   pointer: CitationReferencePointer;
@@ -22,7 +24,28 @@ function restoredCitations(value: unknown): DraftCitation[] {
   return items;
 }
 
+export function samePassage(a: AttachmentPassagePointer, b: AttachmentPassagePointer) {
+  return a.attachment_id === b.attachment_id && a.start === b.start && a.end === b.end;
+}
+
+export function canStagePassage(current: AttachmentPassagePointer | null, next: AttachmentPassagePointer,
+  replacing?: AttachmentPassagePointer) {
+  if (replacing) return current !== null && samePassage(current, replacing);
+  return current === null || samePassage(current, next);
+}
+
+function savedPassage(value: unknown): SavedPassage | null {
+  if (!value || typeof value !== "object") return null;
+  const { attachment_id, name, start, end } = value as Partial<SavedPassage>;
+  if (typeof attachment_id !== "string" || !attachment_id || typeof name !== "string" ||
+    typeof start !== "number" || typeof end !== "number" || !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) || start < 0 || end <= start) return null;
+  return { attachment_id, name, start, end };
+}
+
 export interface ComposerDraft {
+  passagePointer: SavedPassage | null;
+  passage: AttachmentPassageMessagePart | null;
   citations: DraftCitation[];
   text: string;
   revision: number;
@@ -33,7 +56,7 @@ export function composerDraftKey(workspaceId: string, agentId: string, threadId:
   return "alcuin:citation-draft:v1:" + JSON.stringify([workspaceId, agentId, threadId]);
 }
 
-export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { citations: [], text: "", revision: 0, memoryOnly: false };
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { passagePointer: null, passage: null, citations: [], text: "", revision: 0, memoryOnly: false };
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -52,7 +75,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (raw) {
         const data = JSON.parse(raw);
         if (typeof data?.text === "string") {
-          draft = { ...EMPTY_COMPOSER_DRAFT, citations: restoredCitations(data.citations), revision: ++revision, text: data.text };
+          draft = { ...EMPTY_COMPOSER_DRAFT, citations: restoredCitations(data.citations), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text };
         }
       }
     } catch { /* Draft edits still work if the browser refuses storage. */ }
@@ -65,8 +88,8 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     try {
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
-      if (!draft.text && !draft.citations.length) storage.removeItem(key);
-      else storage.setItem(key, JSON.stringify({ text: draft.text, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
+      if (!draft.text && !draft.passagePointer && !draft.citations.length) storage.removeItem(key);
+      else storage.setItem(key, JSON.stringify({ text: draft.text, passage: draft.passagePointer ?? undefined, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
     } catch { memoryOnly = true; }
     entries.set(key, draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly });
   }
@@ -93,6 +116,15 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       const current = read(key);
       const text = typeof value === "function" ? value(current.text) : value;
       if (current.text !== text) update(key, { text, revision: ++revision });
+    },
+    stagePassage(key: string, passage: AttachmentPassageMessagePart, replacing?: AttachmentPassagePointer) {
+      const current = read(key);
+      if (!canStagePassage(current.passagePointer, passage, replacing)) return false;
+      update(key, { passage, passagePointer: savedPassage(passage) });
+      return true;
+    },
+    removePassage(key: string, expected: SavedPassage) {
+      if (read(key).passagePointer === expected) update(key, { passage: null, passagePointer: null });
     },
     addCitation(key: string, pointer: CitationReferencePointer) {
       const { citations } = read(key);

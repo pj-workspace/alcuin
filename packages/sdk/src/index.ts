@@ -4,6 +4,10 @@ import type {
   ArtifactResource,
   ArtifactReferenceInput,
   AttachmentResource,
+  AttachmentSourcePage,
+  AttachmentPassage,
+  AttachmentPassageMessagePart,
+  AttachmentPassagePointer,
   BootstrapPayload,
   CitationOrigin,
   CitationPassage,
@@ -86,6 +90,7 @@ export interface ProviderStatus {
 
 export interface CreateRunOptions {
   artifactReferences?: ArtifactReferenceInput[];
+  passageReference?: AttachmentPassagePointer;
   citationReferences?: CitationReferencePointer[];
   /** Override only this Run; the Agent definition remains unchanged. */
   modelOverride?: string | null;
@@ -93,6 +98,10 @@ export interface CreateRunOptions {
   reasoningEffort?: ReasoningEffort | null;
   /** Compatibility switch for callers that have not adopted reasoningEffort. */
   thinking?: boolean;
+}
+
+function passagePointer({ attachment_id, start, end }: AttachmentPassagePointer): AttachmentPassagePointer {
+  return { attachment_id, start, end };
 }
 
 function citationPointer({ run_id, event_id }: CitationReferencePointer): CitationReferencePointer {
@@ -242,6 +251,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         ...(runOptions.artifactReferences === undefined ? {} : {
           artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version }) => ({ artifact_id, expected_version })),
         }),
+        ...(runOptions.passageReference ? { passage_reference: passagePointer(runOptions.passageReference) } : {}),
         ...(runOptions.citationReferences?.length ? { citation_references: runOptions.citationReferences.map(citationPointer) } : {}),
         ...(runOptions.thinking === undefined ? {} : { thinking: runOptions.thinking }),
         ...(runOptions.modelOverride == null ? {} : { model_override: runOptions.modelOverride }),
@@ -265,14 +275,39 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   },
   getAttachment: (attachmentId: string) =>
     request<AttachmentResource>(`/v1/attachments/${resourceId(attachmentId)}`),
-  getAttachmentContent: async (attachmentId: string) => {
+  readAttachmentSource: (threadId: string, attachmentId: string, offset: number, signal?: AbortSignal) =>
+    request<AttachmentSourcePage>(`/v1/threads/${resourceId(threadId)}/attachments/${resourceId(attachmentId)}/passage-source?offset=${offset}`, {
+      cache: "no-store", signal,
+    }),
+  previewAttachmentPassage: (threadId: string, pointer: AttachmentPassagePointer, signal?: AbortSignal) =>
+    request<AttachmentPassageMessagePart>(`/v1/threads/${resourceId(threadId)}/passage-preview`, {
+      method: "POST", body: JSON.stringify(passagePointer(pointer)), cache: "no-store", signal,
+    }),
+  findAttachmentPassage: (attachmentId: string, quote: string, occurrence = 1, signal?: AbortSignal) =>
+    request<AttachmentPassage>(`/v1/attachments/${resourceId(attachmentId)}/passages`, {
+      method: "POST",
+      body: JSON.stringify({ quote, occurrence }),
+      cache: "no-store",
+      signal,
+    }),
+  getAttachmentContent: async (attachmentId: string, signal?: AbortSignal) => {
     const response = await fetchImpl(`${baseUrl}/v1/attachments/${resourceId(attachmentId)}/content`, {
       headers: { "X-Alcuin-Workspace": workspaceId },
+      signal,
     });
     if (!response.ok) {
       throw await responseError(response);
     }
     return response.blob();
+  },
+  getTextAttachmentPreview: async (attachmentId: string, signal?: AbortSignal) => {
+    const response = await fetchImpl(`${baseUrl}/v1/attachments/${resourceId(attachmentId)}/content?preview=true`, {
+      headers: { "X-Alcuin-Workspace": workspaceId },
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) throw await responseError(response);
+    return { blob: await response.blob(), truncated: response.headers.get("X-Alcuin-Preview-Truncated") === "true" };
   },
   deleteAttachment: async (attachmentId: string) => {
     const response = await fetchImpl(`${baseUrl}/v1/attachments/${resourceId(attachmentId)}`, {

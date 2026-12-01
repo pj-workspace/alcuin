@@ -435,6 +435,60 @@ test("client manages staged Attachment resources without inline data", async () 
   assert.equal((form.get("file") as File).name, "brief.pdf");
 });
 
+test("attachment passage requests keep the quote in the body and forward the workspace and cancellation", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const passage = { total: 2, occurrence: 2, before: "", match: "原文 片段", after: "", page_start: 3, page_end: 3 };
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_read", fetch: async (url, init) => {
+    calls.push({ url: String(url), init });
+    return Response.json(passage);
+  } });
+  const controller = new AbortController();
+  assert.deepEqual(await client.findAttachmentPassage("att/scope", "原文 片段", 2, controller.signal), passage);
+  const { url, init } = calls[0];
+  assert.equal(url, "https://agents.example.test/v1/attachments/att%2Fscope/passages");
+  assert.equal(init?.method, "POST");
+  assert.equal(init?.signal, controller.signal);
+  assert.equal(init?.cache, "no-store");
+  assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_read");
+  assert.deepEqual(JSON.parse(String(init?.body)), { quote: "原文 片段", occurrence: 2 });
+  await client.findAttachmentPassage("att/scope", "some text");
+  assert.equal(JSON.parse(String(calls[1].init?.body)).occurrence, 1);
+});
+
+test("preview and send a selected passage by attachment and character range only", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const pointer = { attachment_id: "att_1", start: 21, end: 42 };
+  const snapshot = { ...pointer, type: "attachment_passage" as const, name: "review.pdf", source_message_id: "msg_original",
+    before: "", match: "Source excerpt", after: "", sha256: "b".repeat(64), page_start: 3, page_end: 3 };
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_read", fetch: async (url, init) => {
+    calls.push({ url: String(url), init });
+    return Response.json(String(url).endsWith("/passage-preview") ? snapshot : { id: "run_followup" });
+  } });
+  const controller = new AbortController();
+  const preview = await client.previewAttachmentPassage("thr/test", snapshot, controller.signal);
+  assert.deepEqual(preview, snapshot);
+  await client.createRun("thr/test", "Explain this", [], { passageReference: preview });
+  assert.equal(calls[0].init?.signal, controller.signal);
+  assert.equal(calls[0].init?.cache, "no-store");
+  assert.deepEqual(calls.map(({ url, init }) => [url, init?.method, new Headers(init?.headers).get("X-Alcuin-Workspace"), JSON.parse(String(init?.body))]), [
+    ["https://agents.example.test/v1/threads/thr%2Ftest/passage-preview", "POST", "ws_read", pointer],
+    ["https://agents.example.test/v1/threads/thr%2Ftest/runs", "POST", "ws_read", { input: "Explain this", attachment_ids: [], passage_reference: pointer }],
+  ]);
+});
+
+test("reads a bounded page of a thread-bound attachment without caching", async () => {
+  const signal = new AbortController().signal;
+  const page = { start: 20, end: 23, total: 23, text: "A🌱B" };
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_reader", fetch: async (url, init) => {
+    assert.equal(String(url), "https://agents.example.test/v1/threads/thr%2Fa/attachments/att%2Fb/passage-source?offset=20");
+    assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_reader");
+    assert.equal(init?.signal, signal);
+    assert.equal(init?.cache, "no-store");
+    return Response.json(page);
+  } });
+  assert.deepEqual(await client.readAttachmentSource("thr/a", "att/b", 20, signal), page);
+});
+
 test("Attachment errors preserve the API detail for retry feedback", async () => {
   const client = createAlcuinClient({
     baseUrl: "https://agents.example.test",

@@ -17,6 +17,8 @@ from alcuin_storage import AttachmentRepository, RepositoryConflict
 from .config import Settings
 
 
+TEXT_PREVIEW_BYTES = 64 * 1024
+
 IMAGE_MEDIA_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -49,6 +51,15 @@ class PreparedAttachment:
     sha256: str
     extracted_text: str | None
     metadata: dict[str, Any]
+
+
+def is_previewable_text(record: dict[str, Any]) -> bool:
+    return (
+        record["kind"] == "document"
+        and Path(record["name"]).suffix.lower() in {".txt", ".md", ".markdown"}
+        and record["media_type"].partition(";")[0].strip().lower()
+        in {"", "text/plain", "text/markdown", "text/x-markdown"}
+    )
 
 
 def public_attachment(record: dict[str, Any]) -> dict[str, Any]:
@@ -224,6 +235,7 @@ class AttachmentService:
         }
         if isinstance(parsed.metadata.get("page_count"), int):
             document_metadata["page_count"] = int(parsed.metadata["page_count"])
+            document_metadata["page_spans"] = list(parsed.pdf_page_spans)
         return PreparedAttachment(
             name=safe_name,
             media_type=expected_media_type,

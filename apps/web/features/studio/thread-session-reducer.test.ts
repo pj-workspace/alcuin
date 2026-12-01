@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ArtifactReferenceMessagePart, ExecutionEvent, ThreadDetail } from "@alcuin/contracts";
+import type { ArtifactReferenceMessagePart, AttachmentPassageMessagePart, ExecutionEvent, ThreadDetail } from "@alcuin/contracts";
 import { stopRecoveryDelay } from "./stop-recovery.ts";
 import { toolDisplayStatus } from "./run-stop-display.ts";
 
@@ -86,6 +86,27 @@ test("history restores artifact references even when the run list is paginated",
   history.runs = [];
   history.messages.find((message) => message.role === "user")!.parts.push({ ...artifactSnapshot });
   assert.deepEqual(turnsFromThreadDetail(history)[0]?.artifactReferences, [artifactSnapshot]);
+});
+
+test("a passage follows its user turn through submission, acknowledgement and paginated history", () => {
+  const saved: AttachmentPassageMessagePart = {
+    type: "attachment_passage", attachment_id: "att_a", source_message_id: "msg_origin",
+    start: 28, end: 34, sha256: "c".repeat(64), name: "日期.pdf", before: "说明。", match: "周五开放。", after: "",
+    page_start: 3, page_end: 3,
+  };
+  const history = structuredClone(detail);
+  const user = history.messages.find((message) => message.role === "user")!;
+  user.parts.push(saved);
+  const staged = { ...saved, before: "Earlier preview" };
+  const turn = { ...optimisticTurn("run_1", "Where?", [], [], [], staged), runId: "run_1" };
+  staged.match = "Later draft";
+  assert.equal(turn.passageReference?.match, saved.match);
+  const state = { ...initialThreadSessionState, thread: history.thread, turns: [turn] };
+  const synced = threadSessionReducer(state, { type: "references.hydrated", threadId: history.thread.id, runId: "run_1", message: user });
+  assert.deepEqual(synced.turns[0]?.passageReference, saved);
+  assert.deepEqual(turnsFromThreadDetail(history)[0]?.passageReference, saved);
+  history.runs = [];
+  assert.deepEqual(turnsFromThreadDetail(history)[0]?.passageReference, saved);
 });
 
 const detail: ThreadDetail = {

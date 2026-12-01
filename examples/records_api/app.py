@@ -117,6 +117,41 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
             )
             return answer
         return "No selected sources reached the model."
+    reading_room_question = "我应该几点到服务台？" in last_user or "When should I arrive at the desk?" in last_user
+    if "请帮我看看这份开放安排。" in last_user and "周五下午两点开放。" in last_user:
+        return "阅读室周五下午两点开放，请提前十分钟到服务台登记。"
+    if "Please review the reading room schedule." in last_user and "The reading room opens at 2 pm on Friday." in last_user:
+        return "The reading room opens at 2 pm on Friday. Register at the desk ten minutes beforehand."
+    if "[passage-followup-fixture]" in last_user or reading_room_question:
+        _, boundary, source = last_user.partition("The selected text is in match. JSON:\n")
+        if boundary:
+            try:
+                passage, _ = json.JSONDecoder().raw_decode(source)
+            except ValueError:
+                passage = None
+            if isinstance(passage, dict) and passage.get("type") == "attachment_passage":
+                name, match = passage.get("name"), passage.get("match")
+                if isinstance(name, str) and isinstance(match, str):
+                    if name.lower().endswith(".pdf"):
+                        match = re.sub(r"(?<=[\u3400-\u9fff])\n(?=[\u3400-\u9fff])", "", match)
+                    quote = "\n".join(f"> {line}" for line in match.splitlines())
+                    if reading_room_question:
+                        context = str(passage.get("before", "")) + match + str(passage.get("after", ""))
+                        if "下午两点" in match and "提前十分钟" in context:
+                            return f"周五下午 1:50 到服务台登记。\n\n{quote}"
+                        if "at 2 pm" in match and "ten minutes before" in context:
+                            return f"Arrive at the desk at 1:50 pm on Friday.\n\n{quote}"
+                        return "The selected passage did not contain the opening and registration times."
+                    return f"{name} · {passage.get('page_start')}\n\n{quote}"
+        return "No selected passage reached the model."
+    if "[zh-quote-location-fixture]" in last_user:
+        return "> 材料将在周五开放。"
+    if "[quote-location-fixture]" in last_user:
+        return (
+            "> The archive opens on Friday.\n\n"
+            "> The archive opens next week.\n\n"
+            "> A second copy is available."
+        )
     if "[artifact-reference-fixture]" in last_user:
         return (
             "I prepared a document for your review."
@@ -214,7 +249,10 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
                 "knowledge_search",
                 {"query": "release readiness policy", "limit": 3},
             )
-        elif "ops_search_incidents" in tools:
+        elif "ops_search_incidents" in tools and not any(
+            phrase in prompt for phrase in ("请帮我看看这份开放安排", "please review the reading room schedule",
+                                            "我应该几点到服务台", "when should i arrive at the desk")
+        ):
             event = provider_tool_call("ops_search_incidents", {"query": prompt[:120]})
 
     async def stream() -> AsyncIterator[str]:

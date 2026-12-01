@@ -1,7 +1,7 @@
 "use client";
 
 import { Download, Eye, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { alcuinApi } from "@/shared/lib/api";
@@ -45,9 +45,9 @@ export function TextDocumentPreviewDialog({ id, name, trigger, onClose }: Previe
     const controller = new AbortController();
     const load = async () => {
       try {
-        const blob = await alcuinApi.getAttachmentContent(id);
+        const { blob, truncated } = await alcuinApi.getTextAttachmentPreview(id, controller.signal);
         if (controller.signal.aborted) return;
-        const preview = await readTextPreview(blob);
+        const preview = await readTextPreview(blob, truncated);
         if (!controller.signal.aborted) setResult({ state: "ready", blob, ...preview });
       } catch {
         if (!controller.signal.aborted) setResult({ state: "failed" });
@@ -57,18 +57,46 @@ export function TextDocumentPreviewDialog({ id, name, trigger, onClose }: Previe
     queueMicrotask(() => { if (!controller.signal.aborted) void load(); });
     return () => controller.abort();
   }, [id, attempt]);
+  const downloadRequest = useRef<AbortController | null>(null);
+  const [downloadState, setDownloadState] = useState<"idle" | "loading" | "failed">("idle");
+  useLayoutEffect(() => () => downloadRequest.current?.abort(), [id]);
+  function close() {
+    downloadRequest.current?.abort();
+    dismiss();
+  }
+  async function downloadOriginal() {
+    if (result.state !== "ready" || downloadRequest.current) return;
+    if (!result.truncated) {
+      saveAttachment(result.blob, name);
+      return;
+    }
+    const controller = new AbortController();
+    downloadRequest.current = controller;
+    setDownloadState("loading");
+    try {
+      const original = await alcuinApi.getAttachmentContent(id, controller.signal);
+      if (controller.signal.aborted) return;
+      saveAttachment(original, name);
+      setDownloadState("idle");
+    } catch {
+      if (!controller.signal.aborted) setDownloadState("failed");
+    } finally {
+      if (downloadRequest.current === controller) downloadRequest.current = null;
+    }
+  }
   const download = locale === "zh" ? `下载 ${name}` : `Download ${name}`;
   return <dialog ref={dialog} data-closing={closing || undefined} className={`${styles.textDialog} ${motion.dialog}`}
-    onClickCapture={(event) => { if (closing) event.stopPropagation(); }} aria-label={name} onCancel={(event) => { event.preventDefault(); dismiss(); }}
-    onClick={(event) => { if (event.target === dialog.current) dismiss(); }}>
+    onClickCapture={(event) => { if (closing) event.stopPropagation(); }} aria-label={name} onCancel={(event) => { event.preventDefault(); close(); }}
+    onClick={(event) => { if (event.target === dialog.current) close(); }}>
     <div className={styles.panel}>
-      <header><strong>{name}</strong><button type="button" autoFocus className={styles.icon} aria-label={t("Close preview")} onClick={dismiss}><X size={18} /></button></header>
+      <header><strong>{name}</strong><button type="button" autoFocus className={styles.icon} aria-label={t("Close preview")} onClick={close}><X size={18} /></button></header>
       {result.state === "loading" && <p role="status">{t("Loading…")}</p>}
       {result.state === "failed" && <div><p role="alert">{t("Preview unavailable")}</p><button type="button" onClick={() => { setResult({ state: "loading" }); setAttempt((value) => value + 1); }}>{t("Retry {name}", { name })}</button></div>}
       {result.state === "ready" && <>
         <pre tabIndex={0}>{result.text}</pre>
         {result.truncated && <small>{locale === "zh" ? "预览仅显示前 64 KiB。下载原文件可查看全文。" : "Showing the first 64 KiB. Download the original to read the full file."}</small>}
-        <button type="button" className={styles.download} aria-label={download} onClick={() => saveAttachment(result.blob, name)}><Download size={15} />{locale === "zh" ? "下载原文件" : "Download original"}</button>
+        <button type="button" className={styles.download} aria-label={download} disabled={downloadState === "loading"} onClick={() => void downloadOriginal()}><Download size={15} />{downloadState === "loading" ? t("Loading…") : (locale === "zh" ? "下载原文件" : "Download original")}</button>
+        {downloadState === "failed" && <small role="alert">{t("Download failed · retry")}</small>}
       </>}
     </div>
   </dialog>;

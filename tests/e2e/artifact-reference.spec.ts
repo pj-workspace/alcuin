@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { ArtifactReferenceMessagePart, ArtifactResource, Run, Thread } from "../../packages/contracts/src/index";
@@ -60,7 +62,7 @@ test("canvas draft survives closing and reload, reviews conflicts without losing
   await expect(editor).toHaveValue(draft);
 });
 type Locale = "en" | "zh";
-type ThreadDetail = { messages: Array<{ role: string; parts: Array<{ type: string } & Partial<ArtifactReferenceMessagePart>> }>; runs: Run[] };
+type ThreadDetail = { messages: Array<{ id: string; role: string; parts: Array<{ type: string } & Partial<ArtifactReferenceMessagePart>> }>; runs: Run[] };
 
 async function readThread(request: APIRequestContext, id: string): Promise<ThreadDetail> {
   const response = await request.get(`${api}/v1/threads/${id}`, { headers });
@@ -476,4 +478,333 @@ test("reference preview animates, traps keyboard focus and restores focus after 
     const { opacity, visibility, transform } = (element as HTMLElement).style;
     return { opacity, visibility, transform };
   })).toEqual({ opacity: "", visibility: "", transform: "" });
+});
+
+test("answer quotes search only the selected attachment from the originating turn", async ({ page, request }, info) => {
+  test.setTimeout(90_000);
+  const zh = info.project.name === "mobile";
+  const unique = "The archive opens on Friday.";
+  const repeated = "A second copy is available.";
+  const missing = "The archive opens next week.";
+  const thread = await createThread(request, `Attachment quote ${randomUUID()}`);
+  const pdfName = "archive.pdf";
+  const wordName = "access.docx";
+  const textName = "register.txt";
+  execFileSync("uv", ["run", "--project", "apps/api", "python", "tests/e2e/fixtures/write_quote_documents.py", info.outputDir, unique, repeated]);
+  const pdf = await readFile(info.outputPath(pdfName));
+  async function upload(name: string, buffer: Buffer, mimeType = "text/plain") {
+    const response = await request.post(api + "/v1/attachments", {
+      headers, multipart: { file: { name, mimeType, buffer }, upload_id: randomUUID() },
+    });
+    expect(response.status()).toBe(201);
+    return (await response.json()).id as string;
+  }
+  const pdfId = await upload(pdfName, pdf, "application/pdf");
+  const wordId = await upload(wordName, await readFile(info.outputPath(wordName)), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  const textId = await upload(textName, Buffer.from("Reading room register entry.\n".repeat(2500) + "\n".repeat(180) + unique));
+  async function send(label: string, attachmentIds: string[], marker = "[quote-location-fixture]") {
+    const prompt = label + " " + marker;
+    const result = await request.post(`${api}/v1/threads/${thread.id}/runs`, {
+      headers, data: { input: prompt, attachment_ids: attachmentIds },
+    });
+    expect(result.status()).toBe(202);
+    const run: Run = await result.json();
+    await expect.poll(async () => {
+      const snapshot = await request.get(`${api}/v1/runs/${run.id}`, { headers });
+      return (await snapshot.json()).status;
+    }, { timeout: 20_000 }).toBe("completed");
+    return page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(prompt, { exact: true }) });
+  }
+  const first = await send("Quote the register", [textId]);
+  const multi = await send("Quote these two files", [wordId, pdfId]);
+  const unbound = await send("Repeat without files", []);
+  const secondNote = await upload("notes.txt", Buffer.from("An unrelated note."));
+  const sameName = await send("Compare two files with the same name", [
+    await upload("notes.txt", Buffer.from(unique)), secondNote,
+  ]);
+  const noticeName = "档案室开放通知.pdf";
+  const noticeId = await upload(noticeName, await readFile(info.outputPath(noticeName)), "application/pdf");
+  const notice = await send("材料什么时候开放查阅？", [noticeId], "[zh-quote-location-fixture]");
+  const queries: { id: string; quote: string; occurrence: number }[] = [];
+  const downloads: string[] = [];
+  page.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    const lookup = path.match(/^\/v1\/attachments\/([^/]+)\/passages$/);
+    if (lookup && req.method() === "POST") queries.push({ id: lookup[1]!, ...req.postDataJSON() });
+    const raw = path.match(/^\/v1\/attachments\/([^/]+)\/content$/);
+    if (raw && req.method() === "GET") downloads.push(raw[1]!);
+  });
+  await setup(page, thread, zh ? "zh" : "en");
+  const action = { name: zh ? "在附件中查找" : "Find in attachment", exact: true };
+  const quotes = [unique, missing, repeated];
+  const actionFor = (turn: typeof first, quote: string) => turn.getByRole("button", action).nth(quotes.indexOf(quote));
+  const viewer = (name: string) => page.getByRole("dialog", { name, exact: true });
+  await expect(unbound.locator("blockquote")).toHaveCount(3);
+  await expect(unbound.getByRole("button", action)).toHaveCount(0);
+  await expect(first.getByRole("button", action)).toHaveCount(3);
+  await expect(multi.getByRole("button", action)).toHaveCount(3);
+  expect(queries).toEqual([]);
+
+  for (const name of [pdfName, wordName]) {
+    const file = multi.locator(".user-message").getByRole("button", { name: (zh ? "预览 " : "Preview ") + name, exact: true });
+    await file.click();
+    const original = viewer(name);
+    const passage = original.getByRole("radio", { name: unique, exact: true });
+    await passage.click();
+    await expect(passage).toBeChecked();
+    await expect(original.getByRole("button", { name: zh ? "就这段追问" : "Ask about this excerpt", exact: true })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(file).toBeFocused();
+  }
+
+  const singleTrigger = actionFor(first, unique);
+  await singleTrigger.click();
+  await expect(viewer(textName).locator("mark")).toHaveText(unique);
+  await expect(viewer(textName).locator("mark")).toBeInViewport({ ratio: 1 });
+  await expect(viewer(textName).getByRole("button", { name: zh ? "关闭预览" : "Close preview" })).toBeFocused();
+  expect(queries).toEqual([{ id: textId, quote: unique, occurrence: 1 }]);
+  await page.keyboard.press("Escape");
+  await expect(singleTrigger).toBeFocused();
+  await page.reload();
+  await expect(multi.getByRole("button", action)).toHaveCount(3);
+  expect(queries).toHaveLength(1);
+
+  const chooser = page.getByRole("dialog", { name: zh ? "选择附件" : "Choose an attachment", exact: true });
+  async function choose(quote: string, name: string) {
+    const trigger = actionFor(multi, quote);
+    const before = queries.length;
+    await trigger.click();
+    const source = chooser.getByRole("button", { name, exact: true });
+    await expect(chooser.getByRole("button", { name: pdfName, exact: true })).toBeVisible();
+    await expect(chooser.getByRole("button", { name: wordName, exact: true })).toBeVisible();
+    await expect(chooser.getByRole("button", { name: textName, exact: true })).toHaveCount(0);
+    expect(queries).toHaveLength(before);
+    await source.click();
+    const dialog = viewer(name);
+    await expect(dialog).toBeVisible();
+    await expect.poll(() => queries.slice(before)).toEqual([{ id: name === pdfName ? pdfId : wordId, quote, occurrence: 1 }]);
+    async function close() {
+      await page.keyboard.press("Escape");
+      await expect(source).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+    }
+    return { dialog, close };
+  }
+
+  const word = await choose(unique, wordName);
+  await expect(word.dialog.locator("mark")).toHaveText(unique);
+  await word.close();
+  const absent = await choose(missing, pdfName);
+  const noMatch = zh ? "在此附件中未找到匹配的引文。" : "No match was found in this attachment.";
+  await expect(absent.dialog).toContainText(noMatch);
+  await expect(absent.dialog.locator("mark")).toHaveCount(0);
+  await absent.close();
+
+  const duplicate = await choose(repeated, pdfName);
+  const prev = duplicate.dialog.getByRole("button", { name: zh ? "上一个匹配" : "Previous match" });
+  const next = duplicate.dialog.getByRole("button", { name: zh ? "下一个匹配" : "Next match" });
+  await expect(duplicate.dialog.locator("mark")).toHaveText(repeated);
+  await expect(duplicate.dialog).toContainText(zh ? "第 1 处，共 2 处" : "1 of 2");
+  await expect(duplicate.dialog).toContainText(zh ? "第 1 页" : "Page 1");
+  const beforeNavigate = queries.length;
+  await next.click();
+  await expect(duplicate.dialog).toContainText(zh ? "第 2 处，共 2 处" : "2 of 2");
+  await expect(duplicate.dialog).toContainText(zh ? "第 3 页" : "Page 3");
+  await expect(duplicate.dialog.locator("mark")).toHaveText(repeated);
+  if (zh) await page.screenshot({ path: info.outputPath("attachment-passage-zh-mobile.png"), animations: "disabled" });
+  await prev.click();
+  await expect(duplicate.dialog).toContainText(zh ? "第 1 页" : "Page 1");
+  expect(queries.slice(beforeNavigate)).toEqual([
+    { id: pdfId, quote: repeated, occurrence: 2 },
+    { id: pdfId, quote: repeated, occurrence: 1 },
+  ]);
+  await duplicate.close();
+
+  const found = await choose(unique, pdfName);
+  await expect(found.dialog.locator("mark")).toHaveText(unique);
+  await expect(found.dialog).toContainText(zh ? "第 3 页" : "Page 3");
+  expect(downloads).toEqual([]);
+  const received = page.waitForEvent("download");
+  await found.dialog.getByRole("button", { name: zh ? "下载原文件" : "Download original" }).click();
+  const download = await received;
+  expect(download.suggestedFilename()).toBe(pdfName);
+  expect(await readFile((await download.path())!)).toEqual(pdf);
+  expect(downloads).toEqual([pdfId]);
+  await found.close();
+
+  await actionFor(sameName, unique).click();
+  await expect(chooser.getByRole("button", { name: zh ? "notes.txt（附件 1）" : "notes.txt (attachment 1)", exact: true })).toBeVisible();
+  const secondSource = chooser.getByRole("button", { name: zh ? "notes.txt（附件 2）" : "notes.txt (attachment 2)", exact: true });
+  await secondSource.click();
+  await expect(viewer("notes.txt")).toContainText(noMatch);
+  await expect(viewer("notes.txt").locator("mark")).toHaveCount(0);
+  expect(queries.at(-1)).toEqual({ id: secondNote, quote: unique, occurrence: 1 });
+  await page.keyboard.press("Escape");
+  await expect(secondSource).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(actionFor(sameName, unique)).toBeFocused();
+
+  const chineseQuote = "材料将在周五开放。";
+  await expect(notice.locator("blockquote")).toHaveText(chineseQuote);
+  await notice.getByRole("button", action).click();
+  const noticeDialog = viewer(noticeName);
+  await expect(noticeDialog).toContainText(zh ? "第 2 页" : "Page 2");
+  expect(await noticeDialog.locator("mark").textContent()).toBe("材料将在\n周五开放。");
+  expect(queries.at(-1)).toEqual({ id: noticeId, quote: chineseQuote, occurrence: 1 });
+  if (zh) await noticeDialog.screenshot({ path: info.outputPath("chinese-pdf-passage-mobile.png"), animations: "disabled" });
+  const ask = noticeDialog.getByRole("button", { name: zh ? "追问这段原文" : "Ask about this passage", exact: true });
+  await ask.click();
+  const input = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  const chip = page.getByTestId("composer-passage-reference");
+  await expect(chip).toContainText(zh ? "第 2 页" : "Page 2");
+  const question = "这里的“周五开放”指的是材料还是档案室？";
+  if (zh) {
+    await input.fill(question);
+    await page.locator(".composer").screenshot({ path: info.outputPath("chinese-passage-question.png"), animations: "disabled" });
+  }
+  const followup = question + " [passage-followup-fixture]";
+  await input.fill(followup);
+  await input.press("Enter");
+  const reply = page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(followup, { exact: true }) }).locator(".agent-turn");
+  await expect(reply.locator("blockquote")).toHaveText(chineseQuote);
+  const savedLink = reply.getByRole("button", { name: zh ? `查看引用原文：${noticeName}` : `View referenced passage: ${noticeName}`, exact: true });
+  await savedLink.click();
+  const savedDialog = viewer(zh ? `引用原文：${noticeName}` : `Referenced passage: ${noticeName}`);
+  await expect(savedDialog).toContainText(zh ? "第 2 页" : "Page 2");
+  await expect(savedDialog.locator("mark")).toHaveJSProperty("textContent", "材料将在\n周五开放。");
+});
+
+test("a passage follow-up preserves the selected occurrence from draft to the model and saved reply", async ({ page, request }, info) => {
+  test.setTimeout(60_000);
+  const zh = info.project.name === "mobile";
+  const thread = await createThread(request, "Archive follow-up " + randomUUID());
+  const quote = "A second copy is available.";
+  const name = "archive.pdf";
+  execFileSync("uv", ["run", "--project", "apps/api", "python", "tests/e2e/fixtures/write_quote_documents.py",
+    info.outputDir, "The archive opens on Friday.", quote]);
+  const upload = async (filename: string, buffer: Buffer, mimeType: string) => {
+    const result = await request.post(api + "/v1/attachments", { headers, multipart: {
+      upload_id: randomUUID(), file: { name: filename, buffer, mimeType },
+    } });
+    expect(result.status()).toBe(201);
+    return (await result.json()).id as string;
+  };
+  const attachmentId = await upload(name, await readFile(info.outputPath(name)), "application/pdf");
+  const otherId = await upload("notes.txt", Buffer.from("Unrelated."), "text/plain");
+  const runURL = `${api}/v1/threads/${thread.id}/runs`;
+  const seed = await request.post(runURL, { headers, data: { input: "[quote-location-fixture]", attachment_ids: [attachmentId, otherId] } });
+  expect(seed.status()).toBe(202);
+  const original = await seed.json() as Run;
+  await expect.poll(async () => (await (await request.get(`${api}/v1/runs/${original.id}`, { headers })).json()).status).toBe("completed");
+  await setup(page, thread, zh ? "zh" : "en");
+  const draft = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
+  const question = (zh ? "这段话具体指哪一份副本？" : "Which copy does this passage describe?") + " [passage-followup-fixture]";
+  await draft.fill(question);
+  const initialTurn = page.locator(".conversation-turn").first();
+  await initialTurn.getByRole("button", { name: zh ? "在附件中查找" : "Find in attachment", exact: true }).nth(2).click();
+  const chooser = page.getByRole("dialog", { name: zh ? "选择附件" : "Choose an attachment", exact: true });
+  await chooser.getByRole("button", { name, exact: true }).click();
+  const source = page.getByRole("dialog", { name, exact: true });
+  const nextHit = page.waitForResponse(res => res.url().endsWith(`/attachments/${attachmentId}/passages`) && res.request().postDataJSON().occurrence === 2);
+  await source.getByRole("button", { name: zh ? "下一个匹配" : "Next match" }).click();
+  const found = await (await nextHit).json();
+  const pointer = { attachment_id: attachmentId, start: found.start, end: found.end };
+  const previewURL = `${api}/v1/threads/${thread.id}/passage-preview`;
+  const resolve = page.waitForResponse(res => res.url() === previewURL);
+  const calls: string[] = [];
+  page.on("request", req => { if (req.method() === "POST") calls.push(req.url()); });
+  await source.getByRole("button", { name: zh ? "追问这段原文" : "Ask about this passage", exact: true }).click();
+  const preview = await resolve;
+  expect(preview.request().postDataJSON()).toEqual(pointer);
+  const snapshot = await preview.json();
+  expect(snapshot).toMatchObject({ ...pointer, type: "attachment_passage", name, source_message_id: original.input_message_id, page_start: 3, match: quote });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue(question);
+  const chip = page.getByTestId("composer-passage-reference");
+  await expect(chip).toContainText(zh ? "第 3 页" : "Page 3");
+  expect(calls).not.toContain(runURL);
+  const stored = await page.evaluate(() => JSON.stringify(sessionStorage));
+  expect(stored).toContain(attachmentId);
+  expect(stored).not.toContain(quote);
+
+  let failRestore = true;
+  await page.route(previewURL, route => failRestore ? route.fulfill({ status: 503, body: "" }) : route.continue());
+  await page.reload();
+  await expect(chip.getByRole("button", { name: zh ? "重试" : "Retry", exact: true })).toBeVisible();
+  const send = page.locator(".composer .send-button");
+  await expect(send).toBeDisabled();
+  await expect(draft).toHaveValue(question);
+  failRestore = false;
+  await chip.getByRole("button", { name: zh ? "重试" : "Retry", exact: true }).click();
+  await expect(send).toBeEnabled();
+  const viewLabel = zh ? `查看引用原文：${name}` : `View referenced passage: ${name}`;
+  const viewer = page.getByRole("dialog", { name: zh ? `引用原文：${name}` : `Referenced passage: ${name}`, exact: true });
+  await chip.getByRole("button", { name: viewLabel }).click();
+  await expect(viewer.locator("mark")).toHaveText(quote);
+  await page.keyboard.press("Escape");
+  await expect(chip.getByRole("button", { name: viewLabel })).toBeFocused();
+  expect(calls).not.toContain(runURL);
+  await page.route(runURL, route => route.fulfill({ status: 503, contentType: "application/json", body: '{"detail":"Temporary interruption"}' }), { times: 1 });
+  await send.click();
+  await expect(page.getByText("Temporary interruption", { exact: true }).first()).toBeVisible();
+  await expect(draft).toHaveValue(question);
+  await expect(chip).toContainText(name);
+  const accepted = page.waitForResponse(res => res.url() === runURL && res.status() === 202);
+  await send.click();
+  const res = await accepted;
+  expect(res.request().postDataJSON().passage_reference).toEqual(pointer);
+  expect(res.request().postDataJSON().attachment_ids).toEqual([]);
+  const run = await res.json() as Run;
+  const turn = page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(question, { exact: true }) });
+  const answer = turn.locator(".agent-turn");
+  await expect(answer.locator("blockquote")).toHaveText(quote);
+  await expect(answer).toContainText("archive.pdf · 3");
+  await expect(chip).toHaveCount(0);
+  await expect(draft).toHaveValue("");
+  const threadHistory = await readThread(request, thread.id);
+  expect(threadHistory.runs).toHaveLength(2);
+  const saved = threadHistory.messages.find(msg => msg.id === run.input_message_id);
+  expect(saved?.parts).toEqual([{ type: "text", text: question }, snapshot]);
+  await page.reload();
+  const savedSource = turn.locator(".user-message").getByRole("button", { name: viewLabel });
+  await savedSource.click();
+  await expect(viewer.locator("mark")).toHaveText(quote);
+  await expect(viewer).toContainText(zh ? "第 3 页" : "Page 3");
+  await page.keyboard.press("Escape");
+  await expect(savedSource).toBeFocused();
+  await answer.getByRole("button", { name: viewLabel }).click();
+  await expect(viewer.locator("mark")).toHaveText(quote);
+  const askAction = { name: zh ? "追问这段原文" : "Ask about this passage", exact: true };
+  await viewer.getByRole("button", askAction).click();
+  await expect(draft).toBeFocused();
+  await expect(chip).toContainText(quote);
+  const nextQuestion = zh ? "这和开放时间有什么关系？" : "How does that relate to the opening date?";
+  await draft.fill(nextQuestion);
+  const otherQuote = "The archive opens on Friday.";
+  await initialTurn.getByRole("button", { name: zh ? "在附件中查找" : "Find in attachment", exact: true }).first().click();
+  await chooser.getByRole("button", { name, exact: true }).click();
+  await expect(source.locator("mark")).toHaveText(otherQuote);
+  const askOther = source.getByRole("button", askAction);
+  const replace = source.getByRole("button", { name: zh ? "替换草稿中的引用" : "Replace draft passage", exact: true });
+  await askOther.click();
+  await expect(replace).toBeFocused();
+  await source.getByRole("button", { name: zh ? "保留原引用" : "Keep existing passage", exact: true }).click();
+  await expect(askOther).toBeFocused();
+  await expect(replace).toHaveCount(0);
+  await expect(chip).toContainText(quote);
+  await expect(draft).toHaveValue(nextQuestion);
+  await askOther.click();
+  await expect(replace).toBeFocused();
+  await replace.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue(nextQuestion);
+  await expect(chip).toContainText(otherQuote);
+  await expect(chip).not.toContainText(quote);
+  expect((await readThread(request, thread.id)).runs).toHaveLength(2);
+  expect(calls).not.toContain(api + "/v1/attachments");
 });

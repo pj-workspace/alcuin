@@ -76,6 +76,10 @@ class RuleSummary(TypedDict):
 class ConversationRepository(Protocol):
     """Immutable Thread messages, compactions, and per-Run context snapshots."""
 
+    def get_passage_binding(
+        self, workspace_id: str, thread_id: str, attachment_id: str
+    ) -> Record | None: ...
+
     def list_messages(
         self,
         workspace_id: str,
@@ -212,6 +216,14 @@ class AttachmentRepository(Protocol):
         self,
         workspace_id: str,
         attachment_id: str,
+    ) -> Record | None: ...
+
+    def get_attachment_passage_source(
+        self, workspace_id: str, attachment_id: str, limit: int
+    ) -> Record | None: ...
+
+    def get_attachment_preview(
+        self, workspace_id: str, attachment_id: str, limit: int
     ) -> Record | None: ...
 
     def list_message_attachments(

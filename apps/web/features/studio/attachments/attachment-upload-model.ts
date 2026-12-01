@@ -51,7 +51,7 @@ export function attachmentUploadReducer(
   });
 }
 
-export function classifyAttachment(file: File): AttachmentKind | null {
+export function classifyAttachment(file: Pick<File, "name" | "type">): AttachmentKind | null {
   const mediaType = file.type.toLowerCase();
   const extension = file.name.toLowerCase().split(".").pop() ?? "";
   if (mediaType) {

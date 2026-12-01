@@ -230,3 +230,13 @@ def test_docx_signature_archive_expansion_body_and_xml_boundaries_are_enforced()
             content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             data=malicious.getvalue(),
         )
+
+
+def test_pdf_page_offsets_follow_extracted_text_and_keep_physical_page_numbers() -> None:
+    pdf = parser().parse(
+        filename="pages.pdf", content_type="application/pdf",
+        data=make_pdf("", "  first  ", "", "second", ""),
+    )
+    assert pdf.content == "first\n\nsecond"
+    assert pdf.metadata["page_count"] == 5
+    assert pdf.pdf_page_spans == ((2, 0, 5), (4, 7, 13))

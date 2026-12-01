@@ -292,7 +292,37 @@ class CitationOrigin(StrictModel):
     hops: int = Field(ge=0)
 
 
+PASSAGE_MATCH_CHARS = 16_384
+PASSAGE_CONTEXT_CHARS = 240
+PASSAGE_SOURCE_CHARS = 500_000
+
+
+class PassageReferenceInput(StrictModel):
+    attachment_id: str = Field(min_length=1, max_length=200, strict=True)
+    start: int = Field(ge=0, lt=PASSAGE_SOURCE_CHARS, strict=True)
+    end: int = Field(gt=0, le=PASSAGE_SOURCE_CHARS, strict=True)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "PassageReferenceInput":
+        if self.end <= self.start:
+            raise ValueError("passage end must follow start")
+        return self
+
+
+class AttachmentPassage(PassageReferenceInput):
+    type: Literal["attachment_passage"]
+    name: str = Field(min_length=1, max_length=512, strict=True)
+    source_message_id: str = Field(min_length=1, max_length=200, strict=True)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$", strict=True)
+    before: str = Field(max_length=PASSAGE_CONTEXT_CHARS, strict=True)
+    match: str = Field(min_length=1, max_length=PASSAGE_MATCH_CHARS, strict=True)
+    after: str = Field(max_length=PASSAGE_CONTEXT_CHARS, strict=True)
+    page_start: int | None = Field(ge=1, strict=True)
+    page_end: int | None = Field(ge=1, strict=True)
+
+
 class RunCreate(StrictModel):
+    passage_reference: PassageReferenceInput | None = None
     citation_references: list[CitationReferenceInput] = Field(default_factory=list, max_length=4)
     input: str = Field(default="", max_length=40_000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)
@@ -314,6 +344,8 @@ class RunCreate(StrictModel):
                 raise ValueError("citation references require an explicit question in a regular run")
             if len({(ref.run_id, ref.event_id) for ref in self.citation_references}) != len(self.citation_references):
                 raise ValueError("citation references must be unique")
+        if self.passage_reference and (not self.input.strip() or self.requested_tool):
+            raise ValueError("passage references require an explicit instruction in a regular run")
         if self.artifact_references and not self.input.strip():
             raise ValueError("artifact references require an explicit instruction")
         if self.artifact_references and self.requested_tool:

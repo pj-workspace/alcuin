@@ -70,14 +70,57 @@ rejected. Defaults are 5 MiB per image, 8 MiB per document, 20 MiB per Run, 100 
 120,000 extracted characters. Content download sets `X-Content-Type-Options: nosniff`; images use
 inline disposition and documents use attachment disposition.
 
+Studio requests `GET /v1/attachments/{id}/content?preview=true` when the operator previews
+a TXT or Markdown attachment before sending. The storage adapter returns up to the first 65,536 raw
+bytes. The API exposes `X-Alcuin-Preview-Truncated` to the browser, which displays
+complete UTF-8 characters as literal text. With a truncated preview, downloading
+requests the original content URL. Both reads require the same Workspace authorization.
+
+Opening a file in an existing user message displays the text extracted from that file.
+`GET /v1/threads/{thread_id}/attachments/{attachment_id}/passage-source?offset=0`
+returns `text`, `start`, `end` and `total` in Unicode code points. Each response contains
+up to 2,000 characters. The next request uses the returned exclusive end. The reader checks
+the attachment belongs to the same workspace and thread. Selecting a line or highlighting exact words verifies the original code-point
+range before enabling **Ask about this excerpt**. The action preserves the question draft
+and returns focus to the composer. The user can open the saved passage again after sending.
+
+From a completed answer, operators can use `POST /v1/attachments/{id}/passages` to
+search the stored extraction of a selected PDF, DOCX, TXT or Markdown file. The client
+sends the quote and a one-based occurrence in the JSON body. The API folds whitespace
+and preserves punctuation and case. For PDF extraction, a single layout line break
+between adjacent Han characters can be omitted in a quote. Blank lines and page
+boundaries stay distinct from a continuous Chinese phrase. It counts overlapping matches and returns the
+chosen passage with up to 240 Unicode characters on each side. With no matches it
+returns a count of zero and empty excerpts. A passage spanning an unusually long
+whitespace run can use folded spacing to keep the returned match within 16,384 characters.
+The response has private, no-store cache semantics. The lookup reads extracted text
+and metadata under Workspace scope. It requires neither a model call nor a binary download.
+
+PDF attachment parsing records the physical page number and extracted character range
+for every nonempty page. Page numbers in a lookup identify the first and last pages
+of the match. Its surrounding excerpt stays within those pages. Older PDF extractions without page spans and formats with no stable page
+mapping have null page fields. A match establishes where words occur in the extraction.
+
+Each successful lookup includes zero-based `start` and exclusive `end` offsets
+measured in Unicode code points in the original extraction. Studio uses
+`POST /v1/threads/{id}/passage-preview` when an operator chooses a passage for a
+follow-up. Both preview and `RunCreate.passage_reference` accept only
+`attachment_id`, `start` and `end`. The server joins the file to its original user
+message in the current thread and workspace, checks the range and derives the excerpt
+and page metadata. Unbound uploads and files from another thread cannot be referenced.
+One selected passage can accompany an explicit question in a regular operator run.
+The new user message stores the resolved quotation, its surrounding text, original file
+digest and source message ID. The original attachment retains its initial binding.
+Same-tab drafts persist only the file label and pointer for a selected passage.
+
 ## Consequences
 
 - Run and message contracts remain provider-neutral and small.
 - A refresh or process restart can reconstruct authorized image and document inputs by resource id.
 - Workspace filters and composite foreign keys prevent cross-Workspace metadata, blob, and binding
   access.
-- Upload and parsing are synchronous in this slice; asynchronous malware scanning, OCR, object
-  storage adapters, retention cleanup, and document previews require later explicit contracts.
+- Upload and parsing are synchronous in this slice. Asynchronous malware scanning, OCR, object
+  storage adapters, retention cleanup, and visual rendering of PDF or DOCX pages require later explicit contracts.
 - A bound attachment belongs to one user Message. Reusing the same file requires a new staged
   resource with a new upload id.
 

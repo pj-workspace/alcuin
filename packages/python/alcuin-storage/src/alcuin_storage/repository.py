@@ -13,6 +13,7 @@ from typing import Any
 from alcuin_core.contracts import (
     AgentCreate,
     AgentDefinition,
+    AttachmentPassage,
     CitationReference,
     ExtensionManifest,
     KnowledgeSourceCreate,
@@ -166,6 +167,10 @@ class SqlRepository(HumanInputStorage):
             elif part.get("type") == "citation_reference":
                 CitationReference.model_validate(part)
                 checked = {key: value for key, value in part.items() if key not in {"snippet", "label"}}
+            elif part.get("type") == "attachment_passage":
+                AttachmentPassage.model_validate(part)
+                checked = {key: value for key, value in part.items()
+                           if key not in {"before", "match", "after", "name"}}
             if contains_inline_data(checked):
                 raise ValueError("inline data URLs cannot be persisted in conversation messages")
 
@@ -1171,6 +1176,54 @@ class SqlRepository(HumanInputStorage):
         raw = result.get("content")
         result["content"] = bytes(raw) if raw is not None else b""
         return result
+
+    def get_passage_binding(
+        self, workspace_id: str, thread_id: str, attachment_id: str
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            """SELECT m.id AS source_message_id, a.sha256, a.name
+            FROM message_attachments ma
+            JOIN messages m ON m.workspace_id = ma.workspace_id AND m.id = ma.message_id
+            JOIN attachments a ON a.workspace_id = ma.workspace_id AND a.id = ma.attachment_id
+            WHERE ma.workspace_id = ? AND m.thread_id = ? AND ma.attachment_id = ?
+              AND m.role = 'user'""",
+            (workspace_id, thread_id, attachment_id),
+        )
+        return dict(row) if row else None
+
+    def get_attachment_passage_source(
+        self, workspace_id: str, attachment_id: str, limit: int
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            """SELECT a.kind, a.name, a.metadata_json,
+            substring(b.extracted_text from 1 for ?) AS extracted_text
+            FROM attachments a JOIN attachment_blobs b
+              ON b.workspace_id = a.workspace_id AND b.attachment_id = a.id
+            WHERE a.workspace_id = ? AND a.id = ?""",
+            (limit, workspace_id, attachment_id),
+        )
+        if row is None:
+            return None
+        return {
+            "kind": row["kind"],
+            "name": row["name"],
+            "metadata": self._decoded_json(row["metadata_json"]),
+            "extracted_text": row["extracted_text"] or "",
+        }
+
+    def get_attachment_preview(
+        self, workspace_id: str, attachment_id: str, limit: int
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            """SELECT a.name, a.kind, a.media_type, a.size_bytes,
+            substring(b.content from 1 for ?) AS content
+            FROM attachments a
+            JOIN attachment_blobs b
+              ON b.workspace_id = a.workspace_id AND b.attachment_id = a.id
+            WHERE a.workspace_id = ? AND a.id = ?""",
+            (limit, workspace_id, attachment_id),
+        )
+        return {**row, "content": bytes(row["content"])} if row else None
 
     def list_message_attachments(
         self,
