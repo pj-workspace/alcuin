@@ -10,11 +10,13 @@ import { ApprovalCard } from "@/features/studio/approvals/approval-card";
 import { approvalRecords, type ApprovalDecision } from "@/features/studio/approvals/approval-model";
 import { QuestionCard } from "@/features/studio/questions/question-card";
 import { questionRecords } from "@/features/studio/questions/question-model";
+import { SavedCitationReferences } from "./citations/citation-followup";
 import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
 
 export const ConversationTurn = memo(function ConversationTurn({
   turn,
   active,
+  atOrigin,
   running,
   busy,
   userRef,
@@ -27,6 +29,7 @@ export const ConversationTurn = memo(function ConversationTurn({
 }: {
   turn: ConversationTurnModel;
   active: boolean;
+  atOrigin?: boolean;
   running: boolean;
   busy: boolean;
   userRef?: React.Ref<HTMLElement>;
@@ -37,15 +40,18 @@ export const ConversationTurn = memo(function ConversationTurn({
   threadId: string | null;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const approvals = approvalRecords(turn.events, turn.status);
-  const hasUserContent = Boolean(turn.input.trim() || turn.attachments.length > 0 || turn.artifactReferences?.length);
+  const hasUserContent = Boolean(turn.input.trim() || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
 
   return (
-    <section className="conversation-turn" data-run-id={turn.runId} data-entering={turn.optimistic || undefined} data-active={active || undefined}>
+    <section className="conversation-turn" data-run-id={turn.runId} data-source-current={atOrigin || undefined}
+      tabIndex={atOrigin ? -1 : undefined} aria-label={atOrigin ? (locale === "zh" ? "首次检索时的对话" : "Original conversation turn") : undefined} data-entering={turn.optimistic || undefined} data-active={active || undefined}>
+      {atOrigin && <div className="citation-origin-caption">{locale === "zh" ? "首次检索时的提问" : "Question that led to this source"}</div>}
       {hasUserContent && (
         <article className="user-turn" ref={userRef} aria-label={t("You said")}>
           <div className="user-message">
+            {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}
             <MessageAttachments attachments={turn.attachments} />
             {turn.input && <p>{turn.input}</p>}

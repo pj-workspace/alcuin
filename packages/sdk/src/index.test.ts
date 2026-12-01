@@ -210,6 +210,35 @@ function sseResponse(...frames: string[]) {
   }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
+test("citation preview and follow-up send only scoped event pointers in selection order", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_archive", fetch: async (url, init) => {
+    calls.push({ url: String(url), init });
+    return Response.json({});
+  } });
+  const pointer = { run_id: "run-1", event_id: "evt-1" };
+  const second = { ...pointer, event_id: "evt-2" };
+  const forged = { ...pointer, snippet: "client text", locator: "https://client.invalid" };
+  const controller = new AbortController();
+  await client.previewCitation("thread/1", forged, controller.signal);
+  await client.createRun("thread/1", "Compare these", [], { citationReferences: [second, forged] });
+  assert.equal(calls[0]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-preview");
+  assert.equal(calls[0]!.init?.signal, controller.signal);
+  await client.citationOrigin("thread/1", forged, controller.signal);
+  assert.equal(calls[2]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-origin");
+  assert.equal(calls[2]!.init?.signal, controller.signal);
+  assert.equal(calls[2]!.init?.cache, "no-store");
+  assert.deepEqual(JSON.parse(String(calls[2]!.init?.body)), pointer);
+  await client.citationPassage("thread/1", forged, controller.signal);
+  assert.equal(calls[3]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-passage");
+  assert.equal(calls[3]!.init?.signal, controller.signal);
+  assert.equal(calls[3]!.init?.cache, "no-store");
+  assert.deepEqual(JSON.parse(String(calls[3]!.init?.body)), pointer);
+  for (const call of calls) assert.equal(new Headers(call.init?.headers).get("X-Alcuin-Workspace"), "ws_archive");
+  assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), pointer);
+  assert.deepEqual(JSON.parse(String(calls[1]!.init?.body)), { input: "Compare these", attachment_ids: [], citation_references: [second, pointer] });
+});
+
 test("reading a document passage sends only the saved citation identity and keeps it out of caches", async () => {
   const pointer = { run_id: "run_a", event_id: "event_a", snippet: "client-side text" };
   const passage = { before: "Before. ", excerpt: "A saved sentence.", after: " After." };

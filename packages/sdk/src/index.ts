@@ -5,7 +5,9 @@ import type {
   ArtifactReferenceInput,
   AttachmentResource,
   BootstrapPayload,
+  CitationOrigin,
   CitationPassage,
+  CitationReferenceMessagePart,
   CitationReferencePointer,
   ContextAssembly,
   CreateRulePayload,
@@ -84,6 +86,7 @@ export interface ProviderStatus {
 
 export interface CreateRunOptions {
   artifactReferences?: ArtifactReferenceInput[];
+  citationReferences?: CitationReferencePointer[];
   /** Override only this Run; the Agent definition remains unchanged. */
   modelOverride?: string | null;
   /** Override only this Run; null delegates to the Agent/runtime default. */
@@ -154,6 +157,14 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   listProviders: () => request<ProviderStatus[]>("/v1/providers"),
   getRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${runId}`, { signal }),
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),
+  previewCitation: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
+    request<CitationReferenceMessagePart>(`/v1/threads/${resourceId(threadId)}/citation-preview`, {
+      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
+    }),
+  citationOrigin: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
+    request<CitationOrigin>(`/v1/threads/${resourceId(threadId)}/citation-origin`, {
+      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
+    }),
   citationPassage: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
     request<CitationPassage>(`/v1/threads/${resourceId(threadId)}/citation-passage`, {
       method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
@@ -231,6 +242,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         ...(runOptions.artifactReferences === undefined ? {} : {
           artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version }) => ({ artifact_id, expected_version })),
         }),
+        ...(runOptions.citationReferences?.length ? { citation_references: runOptions.citationReferences.map(citationPointer) } : {}),
         ...(runOptions.thinking === undefined ? {} : { thinking: runOptions.thinking }),
         ...(runOptions.modelOverride == null ? {} : { model_override: runOptions.modelOverride }),
         ...(runOptions.reasoningEffort == null ? {} : { reasoning_effort: runOptions.reasoningEffort }),

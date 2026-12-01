@@ -77,6 +77,7 @@ class RuntimeRequest:
     include_workspace_preferences: bool = True
     interactive: bool = False
     continuation: dict[str, Any] | None = None
+    selected_citation_events: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         model = (self.effective_model or self.definition.model.model).strip()
@@ -528,7 +529,10 @@ class OpenAICompatibleRuntime:
             knowledge_source_ids=tuple(request.definition.knowledge),
         )
         tool_call_counts: dict[str, int] = dict(continuation.get("tool_call_counts") or {})
-        citations = RunCitationRegistry(request.run_id, events=continuation.get("citation_events") or [])
+        citations = RunCitationRegistry(
+            request.run_id,
+            events=continuation.get("citation_events") or request.selected_citation_events,
+        )
         image_refs = {attachment.id: attachment for attachment in request.attachments}
         image_urls: dict[str, str] = {}
 
@@ -1199,9 +1203,17 @@ class RuntimeOrchestrator:
                             break
                     if len(selected_images) == 4:
                         break
+        selected_events = tuple(
+            self.store.append_event(
+                request.workspace_id, request.run_id, EventType.CITATION_CREATED,
+                self.redact_payload(payload),
+            )
+            for payload in composition.selected_citation_events
+        )
         return replace(
             request,
             context=composition.assembly,
+            selected_citation_events=selected_events,
             current_message_id=str(run.get("input_message_id") or "") or None,
             attachments=tuple(selected_images),
         )
@@ -1460,7 +1472,9 @@ class RuntimeOrchestrator:
                 "duration_ms": execution.duration_ms,
             },
         )
-        evidence = RunCitationRegistry(request.run_id).register_result(
+        evidence = RunCitationRegistry(
+            request.run_id, events=request.selected_citation_events
+        ).register_result(
             execution.result, tool=tool, call_id=call_id
         )
         for citation_payload in evidence.citation_events:

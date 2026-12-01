@@ -3,7 +3,7 @@
 import type { ExecutionEvent } from "@alcuin/contracts";
 import { BookOpen, ChevronDown, Copy as CopyIcon, ExternalLink, FileText, Globe2, Link2, X } from "lucide-react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { defaultUrlTransform } from "react-markdown";
 
 import { MarkdownContent } from "@/shared/components/markdown-content";
@@ -11,6 +11,8 @@ import { useI18n } from "@/shared/lib/i18n";
 import { hasCitationReferences } from "./citation-cache";
 import { loadRunCitations } from "./citation-access";
 import { portableRunMarkdown } from "./portable-run-markdown";
+import { OriginalRetrieval } from "./citation-navigation";
+import { AddCitationReference } from "./citation-followup";
 import { CitationThreadContext, DocumentPassageButton } from "./citation-document";
 import { citationCopy } from "./citation-copy";
 import { citationIdFromHref, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, type CitationSource } from "./citation-model";
@@ -154,7 +156,7 @@ export const CitationSourceList = memo(function CitationSourceList({ sources, co
                   <ChevronDown size={14} className={open ? "expanded" : ""} />
                 </button>
                 <div className="citation-collapse" data-expanded={open} aria-hidden={!open} inert={!open} id={detailId}>
-                  <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} /></div></div>
+                  <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} /><SourceActions source={source} /></div></div>
                 </div>
               </li>;
             })}
@@ -164,6 +166,14 @@ export const CitationSourceList = memo(function CitationSourceList({ sources, co
     </div>
   </section>;
 });
+
+function SourceActions({ source, anchor, onLeave }: { source: CitationSource; anchor?: HTMLElement; onLeave?(): void }) {
+  const canTrace = source.kind !== "other" && Boolean(source.snippet && source.runId && source.eventId);
+  return <div className="citation-evidence-actions">
+    {canTrace && <OriginalRetrieval pointer={{ run_id: source.runId, event_id: source.eventId }} direct={!source.reused} anchor={anchor} onLeave={onLeave} />}
+    <AddCitationReference source={source} onStaged={onLeave} />
+  </div>;
+}
 
 function CitationPreview({ id, preview, copy, locale, onClose, onPointerEnter, onPointerLeave, historyStatus, historyPending, onRetry }: {
   id: string;
@@ -296,13 +306,14 @@ function CitationPreview({ id, preview, copy, locale, onClose, onPointerEnter, o
     </header>
     <div className="citation-preview-body">
       {preview.source ? <>
-        <SourceEvidence source={preview.source} copy={copy} locale={locale} />
+        <SourceEvidence source={preview.source} copy={copy} locale={locale} onLeavePreview={() => flushSync(onClose)} />
+        {preview.pinned && <SourceActions source={preview.source} anchor={preview.anchor} onLeave={() => flushSync(onClose)} />}
       </> : <div className="citation-missing-message" role="status"><p>{historyStatus === "loading" ? copy.loadingSources : historyStatus === "error" ? copy.sourcesError : historyPending ? copy.pendingSource : copy.missingDetail}</p>{historyStatus === "error" && <button className="citation-sources-toggle" onClick={onRetry}>{copy.retry}</button>}</div>}
     </div>
   </dialog>, document.body);
 }
 
-function SourceEvidence({ source, copy, locale }: { source: CitationSource; copy: Copy; locale: "en" | "zh" }) {
+function SourceEvidence({ source, copy, locale, onLeavePreview }: { source: CitationSource; copy: Copy; locale: "en" | "zh"; onLeavePreview?: () => void }) {
   const threadId = useContext(CitationThreadContext);
   const readable = threadId && source.kind === "knowledge" && source.snippet && source.sourceId && source.documentId && source.chunkIndex !== null && source.runId && source.eventId;
   const retrieved = Number.isNaN(Date.parse(source.retrievedAt)) ? null : new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(source.retrievedAt));
@@ -313,13 +324,13 @@ function SourceEvidence({ source, copy, locale }: { source: CitationSource; copy
       {source.chunkIndex !== null && <span>{copy.chunk} {source.chunkIndex + 1}</span>}
     </div>
     <div className="citation-excerpt-heading"><small className="citation-excerpt-label">{copy.excerpt}</small>
-      {readable && <DocumentPassageButton key={JSON.stringify([threadId, source.runId, source.eventId])} threadId={threadId} source={source} zh={locale === "zh"}/>}
+      {readable && <DocumentPassageButton key={JSON.stringify([threadId, source.runId, source.eventId])} threadId={threadId} source={source} zh={locale === "zh"} onLeavePreview={onLeavePreview}/>}
     </div>
     {source.snippet ? <blockquote className="citation-excerpt">{source.snippet}</blockquote> : <p className="citation-no-excerpt">{copy.noExcerpt}</p>}
     <p className="citation-excerpt-note">{copy.excerptNote}</p>
     <footer className="citation-evidence-footer">
       {source.url ? <a href={source.url} target="_blank" rel="noreferrer noopener"><ExternalLink size={12} />{copy.original}</a> : !readable && <span><Link2 size={12} />{copy.unavailable}</span>}
-      {retrieved && <time dateTime={source.retrievedAt} title={`${copy.retrievedAt}: ${retrieved}`}>{retrieved}</time>}
+      {retrieved && <time dateTime={source.retrievedAt} title={`${copy.retrievedAt}: ${retrieved}`}>{source.reused && (locale === "zh" ? "沿用之前的来源 · 原检索时间 " : "From an earlier answer · Originally retrieved ")}{retrieved}</time>}
     </footer>
   </>;
 }

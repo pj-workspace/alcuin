@@ -122,3 +122,20 @@ test("responses without actual citation syntax never load historical evidence du
   const content = "Ordinary text and `[[cite:s1]]` as an example.";
   assert.equal(await resolvePortableCitationMarkdown({ content, events: [], runId: "run-copy", loadSources: async () => { assert.fail("no reference requires no source lookup"); } }), content);
 });
+
+test("copied web excerpts retain each selected source number and original retrieval time", async () => {
+  const locator = "https://example.com/report";
+  const excerpts = ["First excerpt", "Second excerpt", "First excerpt"];
+  const events = excerpts.map((snippet, index) => event(index + 1, {
+    citation_id: `s${index + 1}`, locator, label: "Report", snippet,
+    source_run_id: `old-${index + 1}`, source_event_id: `origin-${index + 1}`,
+    retrieved_at: `2026-12-0${index + 1}T12:00:00Z`,
+  }));
+  const output = await resolvePortableCitationMarkdown({
+    content: "Third [[cite:s3]], first [[cite:s1]], second [[cite:s2]].", events, runId: "run-copy",
+  });
+  assert.ok(output.startsWith(`Third [3](<${locator}>), first [1](<${locator}>), second [2](<${locator}>).`));
+  excerpts.forEach((snippet, index) => {
+    assert.ok(output.includes(`Source ${index + 1}: Report — example.com · 2026-12-0${index + 1}T12:00:00Z\n\n> ${snippet}`));
+  });
+});

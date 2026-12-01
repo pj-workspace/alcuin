@@ -9,6 +9,7 @@ import { useI18n } from "@/shared/lib/i18n";
 
 export function ConversationTimeline({
   turns,
+  originRun,
   workspaceName,
   threadTitle,
   activeRunId,
@@ -25,6 +26,7 @@ export function ConversationTimeline({
   emptyState,
 }: {
   turns: ConversationTurnModel[];
+  originRun?: string;
   workspaceName: string;
   threadTitle: string;
   activeRunId: string | null;
@@ -55,6 +57,7 @@ export function ConversationTimeline({
         <ConversationTurn
           key={turn.id}
           turn={turn}
+          atOrigin={Boolean(originRun && originRun === turn.runId)}
           active={index === latestIndex}
           running={running && turn.runId === activeRunId}
           busy={busy}

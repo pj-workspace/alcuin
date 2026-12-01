@@ -1,0 +1,105 @@
+"use client";
+
+import type { CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { CitationOriginButton } from "./citation-origin";
+
+type Surface = "conversation" | "canvas";
+type Position = {
+  scope: string;
+  targetRun: string;
+  anchor: HTMLElement;
+  surface: Surface;
+  offset: number | null;
+  top: number;
+};
+type Navigation = {
+  threadId: string;
+  canTravel(reference: CitationReferenceMessagePart): boolean;
+  travel(reference: CitationReferenceMessagePart, anchor: HTMLElement): void;
+};
+export const CitationNavigationContext = createContext<Navigation | null>(null);
+
+export function OriginalRetrieval({ pointer, anchor, onLeave, direct }: {
+  pointer: CitationReferencePointer;
+  direct?: boolean;
+  anchor?: HTMLElement;
+  onLeave?(): void;
+}) {
+  const navigation = useContext(CitationNavigationContext);
+  if (!navigation) return null;
+  return <CitationOriginButton direct={direct} threadId={navigation.threadId} pointer={pointer} canTravel={navigation.canTravel}
+    onTravel={(reference, trigger) => {
+      navigation.travel(reference, anchor ?? trigger);
+      onLeave?.();
+    }}/>;
+}
+
+function findTurn(container: HTMLElement | null, runId: string) {
+  return container?.querySelector<HTMLElement>(`.conversation-turn[data-run-id="${CSS.escape(runId)}"]`);
+}
+
+export function useCitationNavigation(scope: string, threadId: string | null,
+  scroll: RefObject<HTMLDivElement | null>, readingOriginRef: RefObject<boolean>, setSurface: (surface: Surface) => void) {
+  const [position, setPosition] = useState<Position | null>(null);
+  const frame = useRef<number>(0);
+  const current = position?.scope === scope ? position : null;
+  const navigation = useMemo<Navigation | null>(() => threadId ? {
+    threadId,
+    canTravel: reference => Boolean(findTurn(scroll.current, reference.run_id)),
+    travel(reference, anchor) {
+      const container = scroll.current;
+      if (!container || !anchor.isConnected || !findTurn(container, reference.run_id)) return;
+      readingOriginRef.current = true;
+      // Preserve where the reader started even if they follow a second source before going back.
+      const departure = {
+        scope, anchor, top: container.scrollTop,
+        surface: anchor.closest("#studio-canvas-panel") ? "canvas" as const : "conversation" as const,
+        offset: container.contains(anchor) ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top : null,
+      };
+      setPosition(previous => ({
+        ...(previous?.scope === scope ? previous : departure),
+        targetRun: reference.run_id,
+      }));
+      setSurface("conversation");
+    },
+  } : null, [scope, threadId, scroll, readingOriginRef, setSurface]);
+
+  useLayoutEffect(() => () => {
+    cancelAnimationFrame(frame.current);
+    readingOriginRef.current = false;
+  }, [scope, readingOriginRef]);
+  useLayoutEffect(() => {
+    if (position && position.scope !== scope) setPosition(null);
+  }, [scope, position]);
+  useLayoutEffect(() => {
+    if (!current) return;
+    const container = scroll.current;
+    const target = findTurn(container, current.targetRun);
+    if (!container || !target) return;
+    // Read after the mobile conversation panel is visible and the target has its natural height.
+    const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+    container.scrollTo({ top: top - 16, behavior: "instant" });
+    target.focus({ preventScroll: true });
+  }, [current, scroll]);
+
+  function goBack() {
+    if (!current) return;
+    setSurface(current.anchor.isConnected ? current.surface : "conversation");
+    setPosition(null);
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      readingOriginRef.current = false;
+      const container = scroll.current;
+      if (!container) return;
+      const { anchor, offset } = current;
+      // An expanding reply or a resized viewport may move the old scroll offset.
+      const top = offset !== null && anchor.isConnected
+        ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - offset
+        : current.top;
+      container.scrollTo({ top, behavior: "instant" });
+      (anchor.isConnected ? anchor : container).focus({ preventScroll: true });
+    });
+  }
+  return { navigation, targetRun: current?.targetRun, goBack };
+}

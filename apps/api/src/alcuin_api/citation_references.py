@@ -1,40 +1,117 @@
-"""Read a passage from the indexed document behind a thread-scoped citation."""
+"""Resolve selected event pointers against immutable, thread-scoped evidence."""
+
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from alcuin_core.contracts import CONTIGUOUS_CHUNK_SCHEME, CitationPassage, CitationReferenceInput
+from alcuin_core.contracts import (
+    CONTIGUOUS_CHUNK_SCHEME,
+    CitationOrigin,
+    CitationPassage,
+    CitationReference,
+    CitationReferenceInput,
+    citation_locator_kind,
+    citation_reference_metadata,
+)
 from alcuin_knowledge import chunk_document, normalize_document
 from alcuin_knowledge.service import legacy_excerpt_start
-from alcuin_storage import ControlPlaneRepository
+from alcuin_storage import ControlPlaneRepository, RuntimeRepository
 
 from .security import redact_text
 
+_MAX_ORIGIN_HOPS = 64
 
-def _origin_payload(repository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput) -> dict:
+
+def resolve_citation_reference(
+    repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
+    secrets: tuple[str | None, ...],
+) -> CitationReference:
+    event = repository.get_thread_citation_event(workspace_id, thread_id, pointer.run_id, pointer.event_id)
+    return _event_reference(event, pointer, secrets)
+
+
+def _unavailable() -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "code": "citation_reference_unavailable",
+        "message": "This source has no usable recorded excerpt in this conversation.",
+    })
+
+
+def _event_reference(
+    event: dict | None, pointer: CitationReferenceInput, secrets: tuple[str | None, ...],
+) -> CitationReference:
+    if not event or not isinstance(event.get("payload"), dict):
+        raise _unavailable()
+    payload = event["payload"]
+    locator = payload.get("locator")
+    kind = citation_locator_kind(locator) if isinstance(locator, str) else None
+    if not kind:
+        raise _unavailable()
+    raw = payload.get("metadata") or {}
+    if not isinstance(raw, dict) or raw.get("kind", kind) != kind:
+        raise _unavailable()
+    # Older producers wrote full display text before the registry imposed its limits.
+    label, source, snippet = (payload.get(key) for key in ("label", "source", "snippet"))
+    if not isinstance(snippet, str):
+        raise _unavailable()
+    metadata = citation_reference_metadata(raw, kind)
+    # Check recorded values before clipping: a legacy long excerpt may split a
+    # credential at the display limit. Reject it instead of changing its identity.
+    values = (locator, label, source, snippet, payload.get("retrieved_at"), payload.get("citation_id"),
+              *metadata.values())
+    if any(secret in value for value in values if isinstance(value, str) for secret in secrets if secret):
+        raise _unavailable()
+    try:
+        return CitationReference(
+            **pointer.model_dump(), type="citation_reference", locator=locator,
+            citation_id=payload.get("citation_id"),
+            source=(source.strip()[:120] if isinstance(source, str) else "") or kind,
+            label=(label.strip()[:300] if isinstance(label, str) else "") or locator[:300],
+            snippet=snippet[:1200],
+            retrieved_at=payload.get("retrieved_at") or event["timestamp"],
+            metadata=metadata,
+        )
+    except ValidationError as exc:
+        raise _unavailable() from exc
+
+
+def resolve_citation_origin(
+    repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
+    secrets: tuple[str | None, ...],
+) -> CitationOrigin:
+    reference, hops = _origin_reference(repository, workspace_id, thread_id, pointer, secrets)
+    question = repository.get_thread_run_question(workspace_id, thread_id, reference.run_id)
+    if question is None:
+        raise _unavailable()
+    return CitationOrigin(reference=reference, question=redact_text(question, secrets), hops=hops)
+
+
+def _origin_reference(
+    repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
+    secrets: tuple[str | None, ...],
+) -> tuple[CitationReference, int]:
     seen: set[tuple[str, str]] = set()
     expected: tuple[str, str] | None = None
-    for _ in range(65):
+    for hops in range(_MAX_ORIGIN_HOPS + 1):
         key = (pointer.run_id, pointer.event_id)
         if key in seen:
-            break
+            raise _unavailable()
         seen.add(key)
         event = repository.get_thread_citation_event(workspace_id, thread_id, *key)
-        payload = event.get("payload") if event else None
-        if not isinstance(payload, dict):
-            break
-        locator, snippet = payload.get("locator"), payload.get("snippet")
-        if not isinstance(locator, str) or not isinstance(snippet, str) or not snippet.strip() or len(snippet) > 1200:
-            break
-        if expected is not None and expected != (locator, snippet):
-            break
+        reference = _event_reference(event, pointer, secrets)
+        identity = (reference.locator, reference.snippet)
+        if expected is not None and identity != expected:
+            raise _unavailable()
+        expected = identity
+        payload = event["payload"]
         if "source_run_id" not in payload and "source_event_id" not in payload:
-            return payload
-        expected = (locator, snippet)
+            return reference, hops
         try:
-            pointer = CitationReferenceInput(run_id=payload.get("source_run_id"), event_id=payload.get("source_event_id"))
-        except ValidationError:
-            break
-    raise _passage_unavailable()
+            pointer = CitationReferenceInput(
+                run_id=payload.get("source_run_id"), event_id=payload.get("source_event_id"),
+            )
+        except ValidationError as exc:
+            raise _unavailable() from exc
+    raise _unavailable()
 
 
 def _passage_unavailable() -> HTTPException:
@@ -48,21 +125,21 @@ def resolve_citation_passage(
     repository: ControlPlaneRepository, workspace_id: str, thread_id: str,
     pointer: CitationReferenceInput, secrets: tuple[str | None, ...],
 ) -> CitationPassage:
-    payload = _origin_payload(repository, workspace_id, thread_id, pointer)
-    metadata = payload.get("metadata")
-    if not isinstance(metadata, dict):
-        raise _passage_unavailable()
+    try:
+        reference, _ = _origin_reference(repository, workspace_id, thread_id, pointer, ())
+    except HTTPException as exc:
+        raise _passage_unavailable() from exc
+    metadata = reference.metadata
     source = metadata.get("source_id")
     document = metadata.get("document_id")
     index = metadata.get("chunk_index")
-    if (metadata.get("kind", "knowledge") != "knowledge" or not isinstance(source, str) or not source
-            or not isinstance(document, str) or not document or type(index) is not int or index < 0
-            or payload["locator"] != f"knowledge://{source}/{document}#chunk-{index}"):
+    if (metadata["kind"] != "knowledge" or not source or not document or index is None
+            or reference.locator != f"knowledge://{source}/{document}#chunk-{index}"):
         raise _passage_unavailable()
     content = normalize_document(repository.get_ready_knowledge_content(workspace_id, source, document) or "")
     if not content:
         raise _passage_unavailable()
-    snippet = payload["snippet"]
+    snippet = reference.snippet
     if metadata.get("chunk_scheme") == CONTIGUOUS_CHUNK_SCHEME:
         chunks = chunk_document(content)
         if index >= len(chunks):
