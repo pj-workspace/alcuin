@@ -20,11 +20,13 @@ export function useArtifactWorkspace({
   eventArtifacts,
   running,
   refreshKey,
+  keepSelection = false,
 }: {
   threadId: string | null;
   eventArtifacts: readonly unknown[];
   running: boolean;
   refreshKey?: string | null;
+  keepSelection?: boolean;
 }) {
   const [state, dispatch] = useReducer(artifactWorkspaceReducer, initialArtifactWorkspaceState);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -73,10 +75,10 @@ export function useArtifactWorkspace({
     for (const resource of resources) {
       if (receivedEventsRef.current.get(resource.id) === resource) continue;
       receivedEventsRef.current.set(resource.id, resource);
-      dispatch({ type: "resource.received", resource, select: resource.id === latest?.id && resource.id !== latestEventIdRef.current });
+      dispatch({ type: "resource.received", resource, select: !keepSelection && resource.id === latest?.id && resource.id !== latestEventIdRef.current });
     }
     if (latest) latestEventIdRef.current = latest.id;
-  }, [eventArtifacts, threadId]);
+  }, [eventArtifacts, threadId, keepSelection]);
 
   useEffect(() => {
     if (state.phase !== "saved") return;
@@ -178,6 +180,7 @@ export function useArtifactWorkspace({
 
   return {
     receiveVerifiedArtifact,
+    refreshDocument: (resource: ArtifactResource) => dispatch({ type: "resource.received", resource }),
     state,
     refreshError,
     displayedArtifact,

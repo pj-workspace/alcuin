@@ -4,10 +4,18 @@ import { Clock3, RotateCcw } from "lucide-react";
 import type { Task, TaskStep, TaskClarification } from "@alcuin/contracts";
 
 import { useI18n } from "@/shared/lib/i18n";
+import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-list";
 import { taskCopy } from "./task-copy";
+import { remainingTaskEvidence } from "./task-artifact-model";
 import { TaskEvidenceList } from "./task-evidence-list";
 
-export function TaskStepDetail({ task, step, children, clarifications, historical }: { task: Task; step: TaskStep | null; historical?: TaskClarification; clarifications?: TaskClarification[]; children?: React.ReactNode }) {
+export function TaskStepDetail({ task, step, children, clarifications, historical, ...documentProps }: TaskDocumentListProps & {
+  task: Task;
+  step: TaskStep | null;
+  historical?: TaskClarification;
+  clarifications?: TaskClarification[];
+  children?: React.ReactNode;
+}) {
   const { locale } = useI18n();
   const copy = taskCopy(locale);
   if (!step) return historical ? (
@@ -16,7 +24,7 @@ export function TaskStepDetail({ task, step, children, clarifications, historica
       {children}
     </section>
   ) : null;
-  const otherEvidence = step.evidence.filter(item => item.kind !== "tool_result" || !clarifications?.some(input => input.id === item.resource_id && input.step_id === step.id));
+  const otherEvidence = remainingTaskEvidence(step.evidence, documentProps.documents).filter(item => item.kind !== "tool_result" || !clarifications?.some(input => input.id === item.resource_id && input.step_id === step.id));
   const showAttempts = step.attempts.length > 1 || step.attempts.some(attempt => attempt.error);
   const attemptLabels = {
     queued: copy.queued, running: copy.running, waiting_for_user: copy.waitingForUser,
@@ -32,6 +40,7 @@ export function TaskStepDetail({ task, step, children, clarifications, historica
       </header>
       {step.description && <p className="task-step-description">{step.description}</p>}
       {children}
+      <TaskDocumentList {...documentProps} />
       {showAttempts && (
         <ol className="task-attempt-list" aria-label={copy.attempts}>
           {step.attempts.map((attempt) => (

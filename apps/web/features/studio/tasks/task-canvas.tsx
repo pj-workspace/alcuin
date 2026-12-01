@@ -9,6 +9,8 @@ import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
 import { TaskEvidenceList } from "./task-evidence-list";
+import { remainingTaskEvidence, taskDocuments, type OpenTaskArtifact } from "./task-artifact-model";
+import { TaskDocumentList } from "./task-document-list";
 import { TaskPlanEditor } from "./task-plan-editor";
 import { TaskResult } from "./task-result";
 import type { TaskPlanDraft, TaskSessionState } from "./task-session-reducer";
@@ -16,13 +18,15 @@ import { TaskStepDetail } from "./task-step-detail";
 import { TaskStepList } from "./task-step-list";
 
 type QuestionLanding = { inputId: string; stepId: string };
-export type TaskCanvasLanding = QuestionLanding | { resultTaskId: string };
+export type TaskCanvasLanding = QuestionLanding | { resultTaskId: string } | { documentTab: TaskCanvasTab };
 
-type TaskCanvasTab = "plan" | "evidence" | "result";
+export type TaskCanvasTab = "plan" | "evidence" | "result";
 
 export function TaskCanvas({
   session,
   onSelectStep,
+  openingArtifactId,
+  onOpenArtifact,
   onAnswer,
   landing,
   onBeginPlanEdit,
@@ -35,6 +39,8 @@ export function TaskCanvas({
   session: TaskSessionState;
   landing?: TaskCanvasLanding | null;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
+  openingArtifactId?: string | null;
+  onOpenArtifact: OpenTaskArtifact;
   onSelectStep: (stepId: string) => void;
   onBeginPlanEdit: () => void;
   onPlanDraftChange: (draft: TaskPlanDraft) => void;
@@ -66,6 +72,9 @@ export function TaskCanvas({
     return () => observer.disconnect();
   }, [pendingId, pendingStepId, tab, session.selectedStepId]);
   const resultLanding = landing && "resultTaskId" in landing && landing.resultTaskId === task?.id ? landing : null;
+  useLayoutEffect(() => {
+    if (landing && "documentTab" in landing) setTab(landing.documentTab);
+  }, [landing]);
   const focusedResult = useRef<typeof resultLanding>(null);
   useEffect(() => {
     if (resultLanding) setTab("result");
@@ -98,10 +107,12 @@ export function TaskCanvas({
   // A conversational turn must not gain Task UI until the server creates a Task.
   if (!task) return null;
 
+  const documents = taskDocuments(task);
   const selectedStep = task.plan.steps.find((step) => step.id === session.selectedStepId) ?? null;
   const selectedQuestions = task.clarifications?.filter(item => item.step_id === session.selectedStepId) ?? [];
   const allEvidence = [...new Map([...task.evidence, ...task.plan.steps.flatMap(step => step.evidence)]
     .map(item => [item.id, item])).values()];
+  const remainingEvidence = remainingTaskEvidence(allEvidence, documents);
   const extraQuestions = (task.clarifications ?? []).filter(input => (input.status !== "pending"
     || !task.plan.steps.some(step => step.id === input.step_id)) && !allEvidence.some(item => item.kind === "tool_result" && item.resource_id === input.id && item.step_id === input.step_id));
   const stepIds = [...new Set([...task.plan.steps.map(step => step.id), ...allEvidence.map(item => item.step_id),
@@ -118,7 +129,7 @@ export function TaskCanvas({
     : null;
 
   return (
-    <section ref={surface} className="task-canvas" data-task-canvas data-task-status={task.status}>
+    <section ref={surface} className="task-canvas" data-task-canvas data-task-id={task.id} data-task-status={task.status}>
       <header className="task-canvas-header">
         <div className="task-canvas-heading">
           <span className="task-canvas-mark"><ListChecks size={15} /></span>
@@ -132,7 +143,7 @@ export function TaskCanvas({
 
       <nav className="task-canvas-tabs" role="tablist" aria-label={copy.taskActivity}>
         <button type="button" role="tab" aria-selected={tab === "plan"} className={clsx(tab === "plan" && "active")} onClick={() => setTab("plan")}><ListChecks size={13} />{copy.plan}<span>{task.plan.steps.length}</span></button>
-        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{allEvidence.length + extraQuestions.length}</span></button>
+        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{documents.length + remainingEvidence.length + extraQuestions.length}</span></button>
         <button type="button" role="tab" aria-selected={tab === "result"} className={clsx(tab === "result" && "active")} onClick={() => setTab("result")}><FileOutput size={13} />{copy.result}</button>
       </nav>
 
@@ -143,7 +154,7 @@ export function TaskCanvas({
         </div>
       )}
 
-      <div className="task-canvas-body" key={tab}>
+      <div className="task-canvas-body" key={tab} data-task-tab={tab}>
         {tab === "plan" && (
           session.planDraft ? (
             <TaskPlanEditor
@@ -162,7 +173,7 @@ export function TaskCanvas({
               )}
               <div className="task-plan-layout">
                 <TaskStepList steps={task.plan.steps} selectedStepId={session.selectedStepId} currentStepId={task.current_step_id} onSelect={onSelectStep} />
-                <TaskStepDetail task={task} step={selectedStep} historical={historical} clarifications={task.clarifications}>
+                <TaskStepDetail documents={documents.filter(doc => doc.stepId === selectedStep?.id)} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} task={task} step={selectedStep} historical={historical} clarifications={task.clarifications}>
                   {selectedQuestions.map(item => (
                     <div key={item.id} data-task-input-id={item.id}>
                       <QuestionCard
@@ -182,14 +193,16 @@ export function TaskCanvas({
         {tab === "evidence" && (
           <div className="task-evidence-surface">
             {stepIds.map(stepId => {
-              const items = allEvidence.filter(item => item.step_id === stepId);
+              const stepDocuments = documents.filter(doc => doc.stepId === stepId);
+              const items = remainingEvidence.filter(item => item.step_id === stepId);
               const questions = extraQuestions.filter(item => item.step_id === stepId);
-              if (!items.length && !questions.length) return null;
+              if (!items.length && !questions.length && !stepDocuments.length) return null;
               const index = task.plan.steps.findIndex(step => step.id === stepId);
               const title = task.plan.steps[index]?.title ?? task.clarifications?.find(item => item.step_id === stepId)?.step_title;
               const stepLabel = index < 0 ? copy.earlierPlan : locale === "zh" ? `第 ${index + 1} 步` : `Step ${index + 1}`;
               return <section className="task-evidence-group" key={stepId}>
                 <h3><small>{stepLabel}</small>{title ?? copy.previousStep}</h3>
+                <TaskDocumentList showHeading={items.length + questions.length > 0} documents={stepDocuments} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} />
                 {questions.length > 0 && <ul className="task-evidence-list">{questions.map(input => (
                   <li key={input.id} data-resource-id={input.id}>
                     <button type="button" className="task-evidence-open" onClick={() => openQuestion(input.id, input.step_id)}>
@@ -211,7 +224,7 @@ export function TaskCanvas({
             )}
           </div>
         )}
-        {tab === "result" && <TaskResult key={task.id} task={task} />}
+        {tab === "result" && <TaskResult documents={documents} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} key={task.id} task={task} />}
       </div>
 
       <footer className="task-canvas-footer">

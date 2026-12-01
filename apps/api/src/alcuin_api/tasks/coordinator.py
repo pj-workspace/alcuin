@@ -531,6 +531,9 @@ class TaskCoordinator:
         run: dict[str, Any],
     ) -> list[dict[str, Any]]:
         evidence: list[dict[str, Any]] = []
+        artifacts: dict[str, dict[str, Any]] = {}
+        legacy_resources: dict[str, dict[str, Any] | None] = {}
+        scope = {"workspace_id": workspace_id, "thread_id": run.get("thread_id"), "source_run_id": run["id"]}
         for event in self.repository.list_events(workspace_id, str(run["id"])):
             payload = event.get("payload") or {}
             if event["type"] == "citation.created":
@@ -555,15 +558,34 @@ class TaskCoordinator:
                     }
                 )
             elif event["type"] == "artifact.updated":
-                artifact = payload.get("artifact") or {}
-                evidence.append(
-                    {
-                        "kind": "artifact",
-                        "label": str(artifact.get("title") or "Artifact"),
-                        "summary": str(artifact.get("kind") or "document"),
-                        "resource_id": artifact.get("id"),
-                    }
-                )
+                artifact = payload.get("artifact")
+                if not isinstance(artifact, dict):
+                    continue
+                if any(key in artifact and artifact[key] != value for key, value in scope.items()):
+                    continue
+                artifact_id = artifact.get("id")
+                if not isinstance(artifact_id, str) or not artifact_id.strip() or len(artifact_id) > 200 or not scope["thread_id"]:
+                    artifact_id = None
+                elif not scope.keys() <= artifact.keys():
+                    if artifact_id not in legacy_resources:
+                        legacy_resources[artifact_id] = self.repository.get_artifact(workspace_id, artifact_id)
+                    stored = legacy_resources[artifact_id]
+                    if stored and all(stored.get(key) == value for key, value in scope.items()):
+                        artifact = stored
+                    else:
+                        artifact_id = None
+                item = {
+                    "kind": "artifact",
+                    "label": str(artifact.get("title") or "Artifact")[:200],
+                    "summary": str(artifact.get("kind") or "document")[:1_000],
+                    "resource_id": artifact_id,
+                }
+                if artifact_id in artifacts:
+                    artifacts[artifact_id].update(item)
+                else:
+                    evidence.append(item)
+                    if artifact_id:
+                        artifacts[artifact_id] = item
             elif event["type"] == "input.answered":
                 evidence.append({
                     "kind": "tool_result",

@@ -70,6 +70,7 @@ import { isManualRuleAvailable, isSkillManuallySelectable } from "@/features/stu
 import { modelsForAgent, runProfileFromEvents, tierLabelKey } from "@/features/studio/run-profile-model";
 import { usePinnedTurnScroll } from "@/features/studio/use-pinned-turn-scroll";
 import { useThreadSession } from "@/features/studio/use-thread-session";
+import { useTaskDocumentNavigation } from "./tasks/use-task-document-navigation";
 import { TaskCanvas, type TaskCanvasLanding, TaskInlineStatus, interventionCommandForStatus, useTaskSession } from "@/features/studio/tasks";
 import { resolveExtensionUIBlocks, type ResolvedExtensionUIBlock } from "@/features/extensions";
 import { useI18n } from "@/shared/lib/i18n";
@@ -551,8 +552,22 @@ export function StudioView({
     setToast(message);
     toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
+  const taskReader = useTaskDocumentNavigation({
+    workspaceId: workspace.id, threadId: state.thread?.id ?? activeThreadId, taskId: canvasSession.task?.id,
+    readingTask: canvasTab === "task" && canvasOpen, zh: locale === "zh", documentHandle: citationReturnRef,
+    panel: artifactPanelRef, notify: showToast,
+    showDocument() { setReviewOrigin(null); selectCanvasTab("artifact"); openCanvas(); },
+    showTask(tab, stepId) {
+      if (tab === "plan") canvasSession.selectStep(stepId);
+      setTaskLanding({ documentTab: tab });
+      selectCanvasTab("task");
+      openCanvas();
+    },
+  });
+  const clearTaskDocumentOrigin = taskReader.clear;
   const openRewriteDocument = useCallback((artifactId: string, target?: CanvasRewriteTarget, originRunId?: string) => {
     const result = flushSync(() => {
+      clearTaskDocumentOrigin();
       const selected = citationReturnRef.current?.selectDocument(artifactId, target) ?? "missing";
       userSelectedCanvasRef.current = true;
       setCanvasTab("artifact");
@@ -565,7 +580,7 @@ export function StudioView({
     artifactPanelRef.current?.focus({ preventScroll: true });
     if (result === "editing") showToast(locale === "zh" ? "请先处理画布中打开的草稿，再查看原文。" : "Finish editing or keep your open draft before viewing the saved document.");
     if (result === "missing") showToast(locale === "zh" ? "这份文档暂时无法打开。" : "This document is currently unavailable.");
-  }, [draftKey, locale, showToast]);
+  }, [clearTaskDocumentOrigin, draftKey, locale, showToast]);
 
   function returnToComparison() {
     if (reviewOrigin?.scope !== draftKey) return;
@@ -843,6 +858,7 @@ export function StudioView({
       if (taskSession.task?.status === "completed" && taskSession.task.result) setTaskLanding({ resultTaskId: taskSession.task.id });
     }}
   />;
+  const backToTask = canvasTab === "artifact" && taskReader.hasOrigin && !canReturnToComparison;
   return (
     <CitationThreadContext.Provider value={questionThreadId}><CitationNavigationContext.Provider value={origin.navigation}><CitationFollowupContext.Provider value={citationActions}><PassageFollowupContext.Provider value={passageActions}>
     <div className={clsx("studio-layout", !canvasOpen && "canvas-closed")}>
@@ -1061,12 +1077,14 @@ export function StudioView({
         </header>
         <div className="canvas-content">
           <div ref={artifactPanelRef} tabIndex={-1} id="canvas-panel-artifact" role="tabpanel" aria-labelledby="canvas-tab-artifact" aria-hidden={canvasTab !== "artifact"} className={clsx("canvas-panel", canvasTab === "artifact" && "active")}>
-            <ArtifactCanvas onResourcesChange={setCanvasResources} workspaceId={workspace.id} citationReturnRef={citationReturnRef} onRewriteLookup={setLocatingRewrite} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
+            <ArtifactCanvas onResourcesChange={setCanvasResources} workspaceId={workspace.id} citationReturnRef={citationReturnRef} onRewriteLookup={setLocatingRewrite} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled || taskReader.hasOrigin} readingTaskDocument={backToTask} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
             {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
               session={canvasSession.state}
               landing={taskLanding}
+              onOpenArtifact={taskReader.open}
+              openingArtifactId={taskReader.openingId}
               onAnswer={canvasSession.answerClarification}
               onSelectStep={canvasSession.selectStep}
               onBeginPlanEdit={canvasSession.beginPlanEdit}
@@ -1087,9 +1105,10 @@ export function StudioView({
             <ContextLedger agent={agent} threadId={state.thread?.id ?? null} skills={skills} rules={rules} catalogError={customizationError} assembly={session.contextAssembly} />
           </div>
         </div>
-        <footer className="canvas-footer" data-review-return={canReturnToComparison || undefined}>
+        <footer className="canvas-footer" data-review-return={canReturnToComparison || backToTask || undefined}>
           {canReturnToComparison
             ? <button type="button" className="canvas-return-comparison" onClick={returnToComparison}><Undo2 size={15} aria-hidden />{locale === "zh" ? "返回修改对照" : "Back to comparison"}</button>
+            : backToTask ? <button type="button" className="canvas-return-comparison" onClick={taskReader.back}><Undo2 size={15} aria-hidden />{locale === "zh" ? "返回任务" : "Back to task"}</button>
             : <span><Clock3 size={12} />{t("Updated just now")}</span>}
           {canReturnToComparison && locatingRewrite
             ? <span role="status" className="canvas-locating-passage">{locale === "zh" ? "正在定位改写处…" : "Finding the passage…"}</span>
