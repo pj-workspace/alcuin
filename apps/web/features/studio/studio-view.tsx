@@ -835,7 +835,7 @@ export function StudioView({
             spacerPx={spacerPx}
             onCopy={copyResponse}
             onDecision={onDecision}
-            emptyState={<StudioWelcome starterPrompts={agent.definition.starter_prompts} disabled={composerBlocked} onSelectPrompt={(value) => { setPrompt(value); promptRef.current?.focus(); }} />}
+            emptyState={<StudioWelcome showSuggestions={!draft.messages.length} starterPrompts={agent.definition.starter_prompts} disabled={composerBlocked} onSelectPrompt={(value) => { setPrompt(value); promptRef.current?.focus(); }} />}
           />
           </PositionedMessageContext.Provider>
           </SentImageEditContext.Provider>

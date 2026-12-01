@@ -99,6 +99,7 @@ test("uses two conversation excerpts in a new chat and revisits each original me
   await expect(remove).toHaveCount(2);
   await page.reload();
   await expect(editor).toHaveValue(question);
+  await expect(page.locator(".studio-welcome-prompts")).toHaveCount(0);
   const refs = [hit1, hit2];
   const snapshots: MessageReferencePart[] = [];
   for (const hit of refs) {
