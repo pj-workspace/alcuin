@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from alcuin_core.contracts import CONTIGUOUS_CHUNK_SCHEME, attachment_passage_locator
 from alcuin_core.tools import ToolCitation, ToolResult
@@ -61,6 +61,15 @@ def _bounded_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
         value = metadata.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             result[key] = value
+    if metadata.get("kind") == "conversation_message":
+        for key in ("thread_id", "run_id", "role", "message_created_at"):
+            value = metadata.get(key)
+            if isinstance(value, str) and len(value) <= _MAX_LOCATOR_CHARS:
+                result[key] = value
+        for key in ("start", "end"):
+            value = metadata.get(key)
+            if type(value) is int and value >= 0:
+                result[key] = value
     if isinstance(metadata.get("degraded"), bool):
         result["degraded"] = metadata["degraded"]
     return result
@@ -152,6 +161,16 @@ class RunCitationRegistry:
                               "page_end": part.get("page_end")},
                 )
                 source, created = self._register(citation)
+            elif part.get("type") == "message_reference":
+                path = "/".join(quote(part[key], safe="") for key in ("thread_id", "run_id", "role"))
+                metadata = {key: part[key] for key in ("thread_id", "run_id", "role", "start", "end")}
+                citation = ToolCitation(
+                    source="conversation", label=part["thread_title"],
+                    locator=f"conversation://{path}/{part['start']}-{part['end']}",
+                    snippet=part["excerpt"],
+                    metadata={**metadata, "kind": "conversation_message", "message_created_at": part["created_at"]},
+                )
+                source, created = self._register(citation)
             elif part.get("type") == "citation_reference":
                 citation = ToolCitation(
                     source=part["source"], label=part["label"], locator=part["locator"],
@@ -191,7 +210,8 @@ class RunCitationRegistry:
         selected: dict[str, dict[str, Any]] = {}
         omitted = 0
         for citation in result.citations:
-            if citation.locator.strip().lower().startswith("attachment:") or citation.metadata.get("kind") == "attachment":
+            if (citation.locator.strip().lower().startswith(("attachment:", "conversation:"))
+                    or citation.metadata.get("kind") in ("attachment", "conversation_message")):
                 omitted += 1
                 continue
             source, created = self._register(citation)

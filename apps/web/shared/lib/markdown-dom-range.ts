@@ -48,3 +48,25 @@ export function markdownDomRange(block: Element, content: string, start: number,
   range.setEnd(finish, end - last.start);
   return range;
 }
+
+/** Project a source selection onto the literal text runs it actually overlaps.
+ * Delimiters and generated controls have no corresponding visible text. */
+export function markdownQuoteRanges(root: Element, content: string, start: number, end: number): Range[] {
+  const ranges: Range[] = [];
+  for (const block of root.querySelectorAll("[data-source-start][data-source-end]")) {
+    if (Number(block.getAttribute("data-source-end")) <= start || Number(block.getAttribute("data-source-start")) >= end) continue;
+    for (const run of sourceRuns(block)) {
+      const from = Math.max(start, run.start);
+      const to = Math.min(end, run.end);
+      if (from >= to) continue;
+      const node = textAt(block, run.address);
+      const raw = content.slice(run.start, run.end);
+      if (!node || (node.data !== raw && (block.localName !== "pre" || node.data !== raw + "\n"))) continue;
+      const range = root.ownerDocument.createRange();
+      range.setStart(node, from - run.start);
+      range.setEnd(node, to - run.start);
+      ranges.push(range);
+    }
+  }
+  return ranges;
+}

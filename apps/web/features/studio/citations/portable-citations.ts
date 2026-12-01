@@ -19,11 +19,12 @@ function escapeLabel(value: string): string {
 }
 
 // Literal text in a blockquote must survive block and inline Markdown parsing.
-function attachmentExcerptLine(line: string): string {
+function quotedExcerptLine(line: string): string {
   return escapeLabel(line)
     .replace(/&(?=#?[a-zA-Z0-9]+;)/g, "\\&")
     .replace(/^( {0,3})([#=+~-])/, "$1\\$2")
-    .replace(/^( {0,3}\d{1,9})([.)])(?=\s|$)/, "$1\\$2");
+    .replace(/^( {0,3}\d{1,9})([.)])(?=\s|$)/, "$1\\$2")
+    .replace(/^[ \t]+|[ \t]+$/g, (spaces) => Array.from(spaces, (space) => `&#${space.charCodeAt(0)};`).join(""));
 }
 
 function plainText(node: MarkdownNode): string {
@@ -76,6 +77,7 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
 function portableSource(href: string, sources: CitationSource[]): CitationSource | null {
   const source = resolveCitationSource(href, sources);
   if (source && (source.kind === "attachment") !== source.locator.startsWith("attachment://")) return null;
+  if (source && (source.kind === "conversation_message") !== source.locator.startsWith("conversation://")) return null;
   return source;
 }
 
@@ -133,7 +135,10 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   const excerptNotes = usedSources.filter((source) => !source.url || includeExcerpts);
   if (excerptNotes.length) {
     const notes = excerptNotes.sort((a, b) => a.number - b.number).map((source) => {
-      const location = [
+      const conversation = source.kind === "conversation_message";
+      const role = source.messageReference?.role;
+      const messageRole = role === "user" ? (locale === "zh" ? "用户" : "User") : role === "assistant" ? (locale === "zh" ? "助手" : "Assistant") : "";
+      const location = conversation ? [messageRole, source.messageCreatedAt ?? ""].filter(Boolean).map(escapeLabel).join(" · ") : [
         source.kind === "attachment" ? (locale === "zh" ? "对话文件" : "Conversation file") : source.kind === "knowledge" ? locale === "zh" ? "知识库" : "Knowledge" : source.publisher,
         source.reused ? source.retrievedAt : "",
         source.kind === "attachment" ? citationPageLabel(source, locale === "zh") : source.pageNumber !== null ? `${locale === "zh" ? "页" : "Page"} ${source.pageNumber}` : "",
@@ -141,10 +146,10 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
       ].filter(Boolean).map(escapeLabel).join(" · ");
       // Opaque/unsafe locators are not useful portable titles and may contain private identifiers.
       const title = escapeLabel(source.title && source.title !== source.locator ? source.title : locale === "zh" ? "未命名来源" : "Untitled source");
-      const excerpt = source.snippet ? `\n\n${source.snippet.split(/\r?\n/).map((line) => `> ${source.kind === "attachment" ? attachmentExcerptLine(line) : escapeLabel(line)}`).join("\n")}` : "";
+      const excerpt = source.snippet ? `\n\n${source.snippet.split(/\r?\n/).map((line) => `> ${source.kind === "attachment" || conversation ? quotedExcerptLine(line) : escapeLabel(line)}`).join("\n")}` : "";
       return `${locale === "zh" ? "来源" : "Source"} ${source.number}: ${title}${location ? ` — ${location}` : ""}${excerpt}`;
     });
-    const heading = usedSources.some((source) => source.kind === "attachment")
+    const heading = usedSources.some((source) => source.kind === "attachment" || source.kind === "conversation_message")
       ? (locale === "zh" ? "引用来源（已保存的摘录）" : "Sources (saved excerpts)")
       : (locale === "zh" ? "引用来源（保存的检索摘录）" : "Sources (saved retrieval excerpts)");
     result = `${result.trimEnd()}\n\n---\n\n${heading}\n\n${notes.join("\n\n")}`;

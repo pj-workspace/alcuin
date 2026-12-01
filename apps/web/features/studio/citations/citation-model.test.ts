@@ -190,3 +190,18 @@ test("conversation files retain paragraph breaks, exact locators and recorded pa
   const [withoutPage] = collectCitationSources([citation(2, { ...saved, metadata })]);
   assert.equal(citationPageLabel(withoutPage, false), "");
 });
+
+test("an original-message link requires the locator and persisted identities to agree", () => {
+  const pointer = { thread_id: "thread-1", run_id: "run-2", role: "assistant", start: 9, end: 18 };
+  const metadata = { ...pointer, kind: "conversation_message", message_created_at: "2026-08-01T09:00:00Z" };
+  const payload = { source: "conversation", locator: "conversation://thread-1/run-2/assistant/9-18", metadata, snippet: " quoted  " };
+  const [source] = collectCitationSources([citation(1, payload)]);
+  assert.deepEqual(source.messageReference, pointer);
+  assert.equal(source.snippet, " quoted  ");
+  assert.equal(source.messageCreatedAt, metadata.message_created_at);
+  for (const change of [{ role: "user" }, { thread_id: "other" }, { start: 8 }, { end: 9 }, { end: 2000 }]) {
+    const [invalid] = collectCitationSources([citation(2, { ...payload, metadata: { ...metadata, ...change } })]);
+    assert.equal(invalid.messageReference, undefined);
+    assert.equal(invalid.url, null);
+  }
+});

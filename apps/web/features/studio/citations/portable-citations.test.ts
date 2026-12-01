@@ -189,3 +189,28 @@ test("attachment excerpts preserve Markdown punctuation as readable text, beside
     assert.deepEqual(paragraph.children.map(node => node.type === "text" ? node.value : node.type), [snippet]);
   }
 });
+
+test("two conversation excerpts copy as numbered literal text with original roles and times", async () => {
+  const events = ["user", "assistant"].map((role, index) => {
+    const n = index + 1;
+    const snippet = index ? "1. [link](https://evil.example)" : "  <script> &amp;  ";
+    return event(n, {
+      citation_id: `s${n}`, source: "conversation", label: `Meeting ${n}`, snippet,
+      locator: `conversation://thread-${n}/run-${n}/${role}/0-${snippet.length}`,
+      metadata: { kind: "conversation_message", role, thread_id: `thread-${n}`, run_id: `run-${n}`,
+        start: 0, end: snippet.length, message_created_at: `2026-12-0${n}T10:00:00Z` },
+    });
+  });
+  const output = await resolvePortableCitationMarkdown({
+    content: "Compare [[cite:s2]] with [[cite:s1]].", events: [], runId: "run-copy", loadSources: async () => events,
+  });
+  assert.ok(output.startsWith("Compare (source 2) with (source 1)."));
+  assert.match(output, /Source 1: Meeting 1 — User · 2026-12-01T10:00:00Z/);
+  assert.match(output, /Source 2: Meeting 2 — Assistant · 2026-12-02T10:00:00Z/);
+  assert.doesNotMatch(output, /conversation:\/\/|thread-[12]|run-[12]/);
+  const quotes = fromMarkdown(output).children.filter(node => node.type === "blockquote");
+  assert.deepEqual(quotes.map(quote => quote.children.map(node => node.type === "paragraph"
+    ? node.children.map(child => child.type === "text" ? child.value : child.type) : node.type)), [
+    [["  <script> &amp;  "]], [["1. [link](https://evil.example)"]],
+  ]);
+});

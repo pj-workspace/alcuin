@@ -1036,13 +1036,14 @@ test("staged recovery requests metadata once, forwards an optional digest and pr
 test("message search sends literal text in a private workspace-scoped request", async () => {
   const signal = new AbortController().signal;
   const query = "交接 + 100% #draft?";
-  const hit = { created_at: "2026-12-02T05:00:00Z", thread_id: "thr", thread_title: "Meeting", run_id: "run", role: "user", excerpt: query };
+  const hit = { created_at: "2026-12-02T05:00:00Z", thread_id: "thr", thread_title: "Meeting", run_id: "run", role: "user", start: 0, end: Array.from(query).length, excerpt: query };
+  let selecting = false;
   const client = createAlcuinClient({
     baseUrl: "https://agents.example.test", workspaceId: "ws_find",
     fetch: async (url, init) => {
       assert.equal(String(url), "https://agents.example.test/v1/search/messages");
       assert.equal(init?.method, "POST");
-      assert.deepEqual(JSON.parse(String(init?.body)), { query });
+      assert.deepEqual(JSON.parse(String(init?.body)), selecting ? { query, quotable_only: true } : { query });
       assert.equal(init?.signal, signal);
       assert.equal(init?.cache, "no-store");
       assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "ws_find");
@@ -1050,4 +1051,37 @@ test("message search sends literal text in a private workspace-scoped request", 
     },
   });
   assert.deepEqual(await client.searchMessages(query, signal), [hit]);
+  selecting = true;
+  assert.deepEqual(await client.searchMessages(query, signal, { quotableOnly: true }), [hit]);
+});
+
+test("message preview and createRun send only ordered source pointers", async () => {
+  const pointer = { thread_id: "thr/source", run_id: "run-one", role: "assistant" as const, start: 7, end: 10 };
+  const second = { ...pointer, run_id: "run-two", role: "user" as const };
+  const snapshot = { ...pointer, type: "message_reference", excerpt: "🚀选中", thread_title: "Archive", created_at: "2026-12-02T05:00:00Z" };
+  const forged = { ...snapshot, excerpt: "client text", thread_title: "client title", workspace_id: "other" };
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const signal = new AbortController().signal;
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_quote",
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init });
+      return Response.json(snapshot);
+    },
+  });
+  assert.deepEqual(await client.previewMessageReference(forged, signal), snapshot);
+  await client.createRun("thr/destination", "Compare", [], { messageReferences: [second, forged] });
+  await client.createRun("destination", "Plain", [], { messageReferences: [] });
+  assert.equal(calls[0]!.url, "https://agents.example.test/v1/search/messages/preview");
+  assert.equal(calls[0]!.init?.signal, signal);
+  assert.equal(calls[0]!.init?.cache, "no-store");
+  assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), pointer);
+  assert.deepEqual(JSON.parse(String(calls[1]!.init?.body)), {
+    input: "Compare", attachment_ids: [], message_references: [second, pointer],
+  });
+  assert.deepEqual(JSON.parse(String(calls[2]!.init?.body)), { input: "Plain", attachment_ids: [] });
+  for (const call of calls) {
+    assert.equal(call.init?.method, "POST");
+    assert.equal(new Headers(call.init?.headers).get("X-Alcuin-Workspace"), "ws_quote");
+  }
 });

@@ -14,10 +14,12 @@ export function StudioWelcome({
   starterPrompts = [],
   onSelectPrompt,
   disabled = false,
+  showSuggestions = true,
 }: {
   starterPrompts?: string[];
   onSelectPrompt: (prompt: string) => void;
   disabled?: boolean;
+  showSuggestions?: boolean;
 }) {
   const { locale } = useI18n();
   const container = useRef<HTMLDivElement>(null);
@@ -41,7 +43,7 @@ export function StudioWelcome({
       <div className="studio-welcome-presence" data-welcome-enter aria-hidden="true"><AgentPresenceOrb state="breathing" active size={68} /></div>
       <h2 data-welcome-enter>{zh ? "让想法，从这里展开。" : "A little room for your next idea."}</h2>
       <p className="studio-welcome-intro" data-welcome-enter>{zh ? "一起思考、打磨内容，或规划下一步。" : "Think it through, shape something useful, or plan what comes next."}</p>
-      <div className="studio-welcome-prompts" aria-label={zh ? "选择一个起点" : "Choose a starting point"}>
+      {showSuggestions && <div className="studio-welcome-prompts" aria-label={zh ? "选择一个起点" : "Choose a starting point"}>
         {suggestions.map(({ icon: Icon, title, detail, prompt }) => (
           <button type="button" key={title} disabled={disabled} onClick={() => onSelectPrompt(prompt)} data-welcome-enter>
             <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
@@ -49,8 +51,8 @@ export function StudioWelcome({
             <ArrowUpLeft className="welcome-prompt-arrow" size={14} aria-hidden="true" />
           </button>
         ))}
-      </div>
-      {starterPrompts.length > 0 && <div className="studio-welcome-custom" data-welcome-enter>
+      </div>}
+      {showSuggestions && starterPrompts.length > 0 && <div className="studio-welcome-custom" data-welcome-enter>
         <span>{zh ? "也可以从这里开始" : "Or start here"}</span>
         {starterPrompts.slice(0, 2).map((prompt) => <button key={prompt} type="button" disabled={disabled} onClick={() => onSelectPrompt(prompt)}>{prompt}<ArrowUpLeft size={12} aria-hidden="true" /></button>)}
       </div>}

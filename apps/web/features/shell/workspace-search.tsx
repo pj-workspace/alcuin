@@ -1,8 +1,9 @@
 "use client";
 
+import { composerDrafts, messagePointerKey, EMPTY_COMPOSER_DRAFT } from "../studio/composer-draft-store";
 import type { Thread } from "@alcuin/contracts";
-import { ArrowDown, ArrowUp, CornerDownLeft, MessageSquare, Search, UserRound, Bot, X, type LucideIcon } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Check, Square, ArrowDown, ArrowUp, CornerDownLeft, MessageSquare, Search, UserRound, Bot, X, type LucideIcon } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n, type MessageKey } from "@/shared/lib/i18n";
 import { threadTitleText } from "./thread-title-model";
@@ -10,7 +11,7 @@ import type { Surface } from "./workbench";
 import styles from "./workspace-search.module.css";
 
 type Hit = Awaited<ReturnType<typeof alcuinApi.searchMessages>>[number];
-type Result = { key: string; text: string; detail?: string; createdAt?: string; icon: LucideIcon; group: string; open: () => void };
+type Result = { hit?: Hit; key: string; text: string; detail?: string; createdAt?: string; icon: LucideIcon; group: string; open: () => void };
 
 function highlight(text: string, query: string) {
   if (!query) return text;
@@ -19,7 +20,8 @@ function highlight(text: string, query: string) {
     index % 2 ? <mark key={index}>{part}</mark> : part);
 }
 
-export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, onClose }: {
+export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, onMessage, onClose }: {
+  draftKey: string | null;
   pages: { id: Surface; label: MessageKey; icon: LucideIcon }[];
   threads: Thread[];
   onPage: (page: Surface) => void;
@@ -46,9 +48,22 @@ export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, o
   const listId = useId();
   const [value, setValue] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
-  const [search, setSearch] = useState<{ query: string; hits: Hit[]; failed?: boolean }>();
+  const [search, setSearch] = useState<{ query: string; picking: boolean; hits: Hit[]; failed?: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const query = value.trim();
+  const draft = useSyncExternalStore(composerDrafts.subscribe, () => draftKey ? composerDrafts.read(draftKey) : EMPTY_COMPOSER_DRAFT, () => EMPTY_COMPOSER_DRAFT);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Hit[]>([]);
+  const existing = new Set(draft.messages.map(item => messagePointerKey(item.pointer)));
+  const pickedKeys = new Set(picked.map(messagePointerKey));
+  const total = existing.size + picked.filter(hit => !existing.has(messagePointerKey(hit))).length;
+  const isPicked = (hit: Hit) => existing.has(messagePointerKey(hit)) || pickedKeys.has(messagePointerKey(hit));
+  function toggle(hit: Hit) {
+    const key = messagePointerKey(hit);
+    if (existing.has(key)) return;
+    if (pickedKeys.has(key)) setPicked(picked.filter(item => messagePointerKey(item) !== key));
+    else if (total < 4) setPicked([...picked, hit]);
+  }
 
   useEffect(() => {
     const modal = dialog.current;
@@ -75,30 +90,31 @@ export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, o
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const hits = await alcuinApi.searchMessages(query, controller.signal);
-        if (!controller.signal.aborted) setSearch({ query, hits });
+        const hits = await alcuinApi.searchMessages(query, controller.signal, { quotableOnly: picking });
+        if (!controller.signal.aborted) setSearch({ query, picking, hits });
       } catch {
-        if (!controller.signal.aborted) setSearch({ query, hits: [], failed: true });
+        if (!controller.signal.aborted) setSearch({ query, picking, hits: [], failed: true });
       }
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [query, attempt]);
+  }, [query, picking, attempt]);
 
+  const currentSearch = search?.query === query && search.picking === picking ? search : undefined;
   const matches = (text: string) => text.toLowerCase().includes(query.toLowerCase());
   const results: Result[] = [];
-  for (const thread of threads) {
+  for (const thread of picking ? [] : threads) {
     const text = threadTitleText(thread, locale);
     if (matches(text)) results.push({ key: `thread-${thread.id}`, text, icon: MessageSquare,
       group: query ? (zh ? "会话" : "Conversations") : t("Recent threads"), open: () => onThread(thread) });
     if (results.length === 5) break;
   }
-  for (const page of pages) {
+  for (const page of picking ? [] : pages) {
     if (matches(t(page.label)) || matches(page.id)) results.push({ key: page.id, text: t(page.label), icon: page.icon,
       group: zh ? "页面" : "Pages", open: () => onPage(page.id) });
   }
-  if (query && search?.query === query) for (const hit of search.hits) {
-    const speaker = hit.role === "user" ? (zh ? "你" : "You") : (zh ? "助手" : "Assistant");
-    results.push({ key: `message-${hit.run_id}-${hit.role}`, text: hit.excerpt,
+  if (query && currentSearch) for (const hit of currentSearch.hits) {
+    const speaker = hit.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
+    results.push({ hit, key: `message-${hit.run_id}-${hit.role}`, text: hit.excerpt,
       createdAt: hit.created_at, detail: `${speaker} · ${threadTitleText({ title: hit.thread_title }, locale)}`,
       icon: hit.role === "user" ? UserRound : Bot, group: zh ? "消息" : "Messages", open: () => onMessage(hit, query) });
   }
@@ -130,7 +146,7 @@ export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, o
     onClose();
     afterClose?.();
   }
-  function open(item: Result) { void close(item.open); }
+  function open(item: Result) { if (picking && item.hit) toggle(item.hit); else void close(item.open); }
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || !results.length) return;
     if (event.key === "Enter") { event.preventDefault(); open(results[index]); }
@@ -140,8 +156,8 @@ export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, o
       setSelected(results[(index + delta + results.length) % results.length].key);
     }
   }
-  const pending = query && search?.query !== query;
-  const failed = query && search?.query === query && search.failed;
+  const pending = query && !currentSearch;
+  const failed = query && currentSearch?.failed;
   const status = pending ? (zh ? "正在搜索消息…" : "Searching messages…") : failed ?
     (zh ? "暂时无法搜索消息。" : "Message search is unavailable.") : !results.length ?
     (zh ? "没有找到匹配结果。" : "No matching results.") : "";
@@ -163,18 +179,35 @@ export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, o
         <Search size={18} aria-hidden="true" />
         <input ref={input} type="text" role="combobox" aria-label={label} aria-expanded="true" aria-autocomplete="list"
           aria-controls={listId} aria-activedescendant={activeId} autoComplete="off" maxLength={200}
-          placeholder={zh ? "搜索消息、会话和页面…" : "Search messages, conversations, and pages…"}
+          placeholder={picking ? (zh ? "搜索想引用的原话…" : "Search for words to quote…")
+            : (zh ? "搜索消息、会话和页面…" : "Search messages, conversations, and pages…")}
           value={value} onChange={event => { setValue(event.target.value); setSelected(null); if (event.target.value.trim() !== query) setSearch(undefined); }}
           onKeyDown={keyDown} />
         <button type="button" className="icon-button quiet" onClick={() => void close()} aria-label={t("Close")}><X size={16} /></button>
       </div>
+      {draftKey && <div className={styles.selection}>
+        <button type="button" className={styles.retry} aria-pressed={picking} onClick={() => {
+          setPicking(!picking); setPicked([]); setSelected(null); input.current?.focus();
+        }}>{zh ? "选择消息片段" : "Select excerpts"}</button>
+        {picking && <><span role="status">{zh ? `已选 ${total}/4` : `${total}/4 selected`}</span>
+          <button type="button" className={styles.confirm} disabled={!picked.length} onClick={() => {
+            if (composerDrafts.addMessages(draftKey, picked)) void close(() => {
+              const composer = document.querySelector<HTMLTextAreaElement>("textarea[data-message-draft-key]");
+              if (composer?.dataset.messageDraftKey === draftKey) composer.focus({ preventScroll: true });
+            });
+          }}>{zh ? "加入草稿" : "Add to draft"}</button>
+          <small>{zh ? "发送后，能查看当前对话的人也能读到所选片段。" : "Once sent, anyone who can view this conversation can read the selected excerpts."}</small>
+        </>}
+      </div>}
       <div className={styles.scroll}>
-        <div role="listbox" id={listId} aria-label={zh ? "搜索结果" : "Search results"}>
+        <div role="listbox" aria-multiselectable={picking || undefined} id={listId} aria-label={zh ? "搜索结果" : "Search results"}>
           {results.map((item, position) => <div key={item.key} role="presentation">
             {results[position - 1]?.group !== item.group && <h3 aria-hidden="true">{item.group}</h3>}
-            <button type="button" role="option" id={`${listId}-${position}`} aria-selected={index === position}
+            <button type="button" role="option" id={`${listId}-${position}`} aria-selected={picking && item.hit ? isPicked(item.hit) : index === position}
+              data-active={index === position || undefined}
+              aria-disabled={picking && item.hit ? existing.has(messagePointerKey(item.hit)) || (!isPicked(item.hit) && total >= 4) : undefined}
               tabIndex={-1} className={styles.result} onClick={() => open(item)}>
-              <item.icon size={15} aria-hidden="true" />
+              {picking && item.hit ? isPicked(item.hit) ? <Check size={15} aria-hidden="true"/> : <Square size={15} aria-hidden="true"/> : <item.icon size={15} aria-hidden="true" />}
               <span>{item.detail && <small><span title={item.detail}>{item.detail}</span>{item.createdAt && timestamp(item.createdAt)}</small>}<span>{highlight(item.text, query)}</span></span>
             </button>
           </div>)}
@@ -189,7 +222,7 @@ export function WorkspaceSearch({ pages, threads, onPage, onThread, onMessage, o
         </div>
       </div>
       <footer><span><kbd><ArrowUp size={11}/></kbd><kbd><ArrowDown size={11}/></kbd>{zh ? "选择" : "Navigate"}</span>
-        <span><kbd><CornerDownLeft size={11}/></kbd>{zh ? "打开" : "Open"}</span>
+        <span><kbd><CornerDownLeft size={11}/></kbd>{picking ? (zh ? "勾选" : "Select") : (zh ? "打开" : "Open")}</span>
         <span><kbd>Esc</kbd>{t("Close")}</span></footer>
     </div>
   </dialog>;

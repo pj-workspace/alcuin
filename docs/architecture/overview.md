@@ -4,6 +4,10 @@ Alcuin's current product center is the **Agent Foundation**: Studio, durable con
 
 Studio’s workspace search reads persisted conversation text through `POST /v1/search/messages` with a JSON `query`. It returns up to 30 recent matches with the thread, run, speaker and an excerpt. The search term stays out of the URL and HTTP access-log path. Studio opens a result by thread, run and speaker. An in-memory phrase lets the reader highlight visible words on arrival. A direct link also works independently of that phrase.
 
+Workspace operators can select up to four excerpts for a Chat Run. In selection mode (`quotable_only`), messages up to 240 Unicode code points are quoted in full. Longer messages use a bounded window around the search match. Each pointer identifies a persisted thread, run, speaker and half-open Unicode code-point range. Studio keeps pointers in the tab draft and rehydrates them through `POST /v1/search/messages/preview`. At submission, the API checks workspace ownership, source eligibility and the range again, then copies the original excerpt into an immutable user message part. This intentionally shares the selected words with the destination conversation’s readers. Other messages from the source thread stay outside the context. The preview and cross-thread import are operator operations.
+
+The context composer treats each selected excerpt as untrusted evidence for that Run. Its persisted `citation.created` event records the source thread, speaker, original time and range. Studio links the answer to the original visible words and back to its citation. Exported sources retain the quoted words and their attribution.
+
 ## Canvas draft recovery
 
 Canvas editor drafts are tab-local, not server document revisions. A scoped store

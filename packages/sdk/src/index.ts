@@ -22,6 +22,8 @@ import type {
   KnowledgeDocument,
   KnowledgeSource,
   MessageSearchHit,
+  MessageReferencePart,
+  MessageReferencePointer,
   PluginInspection,
   PluginInstallResult,
   Rule,
@@ -96,6 +98,7 @@ export interface CreateRunOptions {
   artifactReferences?: ArtifactReferenceInput[];
   passageReference?: AttachmentPassagePointer;
   citationReferences?: CitationReferencePointer[];
+  messageReferences?: MessageReferencePointer[];
   /** Override only this Run; the Agent definition remains unchanged. */
   modelOverride?: string | null;
   /** Override only this Run; null delegates to the Agent/runtime default. */
@@ -106,6 +109,10 @@ export interface CreateRunOptions {
 
 function passagePointer({ attachment_id, start, end }: AttachmentPassagePointer): AttachmentPassagePointer {
   return { attachment_id, start, end };
+}
+
+function messagePointer({ thread_id, run_id, role, start, end }: MessageReferencePointer): MessageReferencePointer {
+  return { thread_id, run_id, role, start, end };
 }
 
 function citationPointer({ run_id, event_id }: CitationReferencePointer): CitationReferencePointer {
@@ -162,8 +169,12 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
 
   return {
   bootstrap: () => request<BootstrapPayload>("/v1/bootstrap"),
-  searchMessages: (query: string, signal?: AbortSignal) =>
-    request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify({ query }), signal, cache: "no-store" }),
+  previewMessageReference: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
+    request<MessageReferencePart>("/v1/search/messages/preview", {
+      method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
+    }),
+  searchMessages: (query: string, signal?: AbortSignal, options: { quotableOnly?: boolean } = {}) =>
+    request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify(options.quotableOnly ? { query, quotable_only: true } : { query }), signal, cache: "no-store" }),
   listRuns: (signal?: AbortSignal) => request<Run[]>("/v1/runs", { signal }),
   startRealtimeVoice: (threadId: string, sdp: string, signal?: AbortSignal) =>
     request<{ sdp: string; model: string }>("/v1/media/realtime/sessions", {
@@ -275,6 +286,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
             ...(selection ? { selection: { start: selection.start, end: selection.end } } : {}),
           })),
         }),
+        ...(runOptions.messageReferences?.length ? { message_references: runOptions.messageReferences.map(messagePointer) } : {}),
         ...(runOptions.passageReference ? { passage_reference: passagePointer(runOptions.passageReference) } : {}),
         ...(runOptions.citationReferences?.length ? { citation_references: runOptions.citationReferences.map(citationPointer) } : {}),
         ...(runOptions.thinking === undefined ? {} : { thinking: runOptions.thinking }),

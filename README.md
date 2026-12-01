@@ -130,6 +130,10 @@ To change a picture you already sent, open it in its conversation and choose **E
 
 Open **Search or jump to** in the top bar, or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. Enter a few words from a conversation. Each matching message shows the speaker, the thread title and the surrounding words. Choose a result to read it in the original conversation. You can keep typing in your draft after closing search.
 
+To compare decisions from different conversations, choose **Select excerpts** in search. Select up to four messages across searches, then choose **Add to draft**. Open a selection to check the exact words or remove it before sending. Sending copies the selected words into the current conversation, where its readers can see them.
+
+In the answer, select a citation to read the excerpt, its speaker and its original time. **Open original message** takes you to those words in context. **Back to citation** returns to the reference you were reading.
+
 ### Talk to your agent
 
 In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.

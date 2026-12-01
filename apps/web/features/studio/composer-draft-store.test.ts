@@ -119,3 +119,29 @@ test("rewrite drafts persist scoped version and offsets while keeping document t
   store.setDocument(thread, null);
   assert.equal(contents.has(thread), false);
 });
+
+test("message excerpts keep ordered scoped pointers across promotion, reload and failed previews", () => {
+  const { store, contents, reload } = fixture();
+  const first = { thread_id: "source", run_id: "r", role: "assistant" as const, start: 2, end: 9 };
+  const second = { ...first, thread_id: "other" };
+  store.writeText(key, "Explain these messages");
+  assert.equal(store.addMessages(key, [first, second]), true);
+  assert.equal(store.addMessages(key, [first]), true);
+  const fromDraft = store.read(key).messages[0]!;
+  const part = { ...first, type: "message_reference" as const, excerpt: "private", thread_title: "Source", created_at: "2026-12-01T00:00:00Z" };
+  store.resolveMessage(key, fromDraft, part);
+  store.promote(key, thread);
+  assert.equal(store.read(key).messages.length, 0);
+  assert.equal(store.read(thread).messages[0]!.snapshot, part);
+  assert.doesNotMatch(contents.get(thread)!, /private|created_at|thread_title/);
+  const restored = reload();
+  assert.deepEqual(restored.read(thread).messages.map(item => item.pointer), [first, second]);
+  const pending = restored.read(thread).messages[0]!;
+  restored.resolveMessage(thread, pending, { ...part, end: 10 });
+  assert.equal(restored.read(thread).messages[0]!.failed, true);
+  restored.retryMessage(thread, restored.read(thread).messages[0]!);
+  restored.removeMessages(thread, [pending]);
+  assert.equal(restored.read(thread).messages[0]!.failed, false);
+  assert.equal(restored.addMessages(thread, [10, 20, 30].map(start => ({ ...first, start, end: start + 7 }))), false);
+  assert.equal(restored.read(thread).messages.length, 2);
+});

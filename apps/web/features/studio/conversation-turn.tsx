@@ -15,6 +15,8 @@ import { ApprovalCard } from "@/features/studio/approvals/approval-card";
 import { approvalRecords, type ApprovalDecision } from "@/features/studio/approvals/approval-model";
 import { QuestionCard } from "@/features/studio/questions/question-card";
 import { questionRecords } from "@/features/studio/questions/question-model";
+import { MessageExcerpt } from "./message-excerpts";
+import { messagePointerKey } from "./composer-draft-store";
 import { SavedCitationReferences } from "./citations/citation-followup";
 import { PassageReferenceButton } from "./attachments/passage-followup";
 import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
@@ -55,7 +57,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   const { t, locale } = useI18n();
   const approvals = approvalRecords(turn.events, turn.status);
   const rewrite = turn.artifactReferences?.find(reference => reference.selection);
-  const hasUserContent = Boolean(turn.input.trim() || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
+  const hasUserContent = Boolean(turn.input.trim() || turn.messageReferences?.length || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
 
   return (
     <section className="conversation-turn" data-run-id={turn.runId} data-source-current={atOrigin || undefined}
@@ -64,6 +66,8 @@ export const ConversationTurn = memo(function ConversationTurn({
       {hasUserContent && (
         <article className="user-turn" tabIndex={-1} ref={userRef} aria-label={t("You said")}>
           <div className="user-message">
+            {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part}
+              returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}
             {turn.passageReference && <PassageReferenceButton allowFollowup reference={turn.passageReference} />}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}

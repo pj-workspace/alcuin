@@ -1,11 +1,14 @@
 "use client";
 
 import type { ExecutionEvent } from "@alcuin/contracts";
-import { BookOpen, ChevronDown, Copy as CopyIcon, ExternalLink, FileText, Globe2, Link2, X } from "lucide-react";
+import { BookOpen, ChevronDown, Copy as CopyIcon, MessageSquare, ExternalLink, FileText, Globe2, Link2, X } from "lucide-react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { defaultUrlTransform } from "react-markdown";
 
+import Link from "next/link";
+import { messageReferenceHref } from "../message-search-location";
+import { PositionedMessageContext } from "../studio-location";
 import { MarkdownContent } from "@/shared/components/markdown-content";
 import { useI18n } from "@/shared/lib/i18n";
 import { hasCitationReferences } from "./citation-cache";
@@ -33,6 +36,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
   const [history, setHistory] = useState<{ runId?: string | null; status: HistoryStatus; events: ExecutionEvent[] }>({ status: "idle", events: [] });
   const historyStatus = history.runId === runId ? history.status : "idle";
   const historyPending = Boolean(runId && !running && historyStatus !== "ready");
+  const positionedRun = useContext(PositionedMessageContext);
   const selectSources = useMemo(() => createCitationSourceSelector(), []);
   const sources = useMemo(() => selectSources(events, history.runId === runId ? history.events : noEvents), [events, history.events, history.runId, runId, selectSources]);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -96,6 +100,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
     return <button
       type="button"
       className={`citation-inline ${source || historyPending ? "" : "citation-unmatched"}`}
+      data-citation-id={explicit ?? source?.ids[0]}
       data-citation-number={source?.number}
       data-citation-event={source?.eventId}
       aria-label={source ? `${copy.open} ${source.number}: ${source.title || copy.unknownTitle}` : historyPending ? copy.loadSources : copy.missing}
@@ -115,7 +120,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
     {content && <MarkdownContent
       content={content}
       variant={variant}
-      withSourcePositions={withSourcePositions}
+      withSourcePositions={withSourcePositions || Boolean(variant === "answer" && runId && runId === positionedRun)}
       remarkPlugins={citationPlugins}
       urlTransform={citationUrlTransform}
       renderLink={renderLink}
@@ -163,7 +168,7 @@ export const CitationSourceList = memo(function CitationSourceList({ sources, co
     <div className="citation-collapse" data-expanded={expanded} aria-hidden={!expanded} inert={!expanded} id={listId}>
       <div className="citation-collapse-inner">
         <div className="citation-source-body">
-          {sources.every(source => source.kind !== "attachment") && <p className="citation-source-note">{copy.note}</p>}
+          {sources.every(source => source.kind !== "attachment" && !source.messageReference) && <p className="citation-source-note">{copy.note}</p>}
           <ol className="citation-source-list">
             {sources.map((source) => {
               const open = selected === source.key;
@@ -189,6 +194,7 @@ export const CitationSourceList = memo(function CitationSourceList({ sources, co
 });
 
 function SourceActions({ source, anchor, onLeave }: { source: CitationSource; anchor?: HTMLElement; onLeave?(): void }) {
+  if (source.messageReference) return null;
   const canTrace = source.kind !== "other" && Boolean(source.snippet && source.runId && source.eventId);
   return <div className="citation-evidence-actions">
     {canTrace && <OriginalRetrieval pointer={{ run_id: source.runId, event_id: source.eventId }} attachment={source.kind === "attachment"} direct={!source.reused} anchor={anchor} onLeave={onLeave} />}
@@ -327,15 +333,33 @@ function CitationPreview({ id, preview, copy, locale, onClose, onPointerEnter, o
     </header>
     <div className="citation-preview-body">
       {preview.source ? <>
-        <SourceEvidence source={preview.source} copy={copy} locale={locale} onLeavePreview={() => flushSync(onClose)} />
+        <SourceEvidence source={preview.source} anchor={preview.anchor} copy={copy} locale={locale} onLeavePreview={() => flushSync(onClose)} />
         {preview.pinned && <SourceActions source={preview.source} anchor={preview.anchor} onLeave={() => flushSync(onClose)} />}
       </> : <div className="citation-missing-message" role="status"><p>{historyStatus === "loading" ? copy.loadingSources : historyStatus === "error" ? copy.sourcesError : historyPending ? copy.pendingSource : copy.missingDetail}</p>{historyStatus === "error" && <button className="citation-sources-toggle" onClick={onRetry}>{copy.retry}</button>}</div>}
     </div>
   </dialog>, document.body);
 }
 
-function SourceEvidence({ source, copy, locale, onLeavePreview }: { source: CitationSource; copy: Copy; locale: "en" | "zh"; onLeavePreview?: () => void }) {
+function SourceEvidence({ source, copy, locale, anchor, onLeavePreview }: { source: CitationSource; anchor?: HTMLElement; copy: Copy; locale: "en" | "zh"; onLeavePreview?: () => void }) {
   const threadId = useContext(CitationThreadContext);
+  if (source.messageReference) {
+    const pointer = source.messageReference;
+    const id = anchor?.dataset.citationId ?? source.ids[0];
+    const markers = id && anchor?.closest(".markdown-content")?.querySelectorAll(`[data-citation-id="${CSS.escape(id)}"]`);
+    const occurrence = markers && anchor ? Math.max(0, Array.from(markers).indexOf(anchor)) : 0;
+    const citation = id ? { id, occurrence } : undefined;
+    const date = source.messageCreatedAt && new Date(source.messageCreatedAt);
+    const zh = locale === "zh";
+    return <>
+      <div className="citation-excerpt-heading"><small className="citation-excerpt-label">{zh ? "引用的发言" : "Quoted message"}</small></div>
+      <blockquote className="citation-excerpt">{source.snippet}</blockquote>
+      <footer className="citation-evidence-footer"><span>{pointer.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant")}
+        {date && Number.isFinite(date.valueOf()) && <> · <time dateTime={source.messageCreatedAt}>{date.toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" })}</time></>}</span>
+        <Link href={messageReferenceHref(pointer, threadId ? { threadId, runId: source.runId, speaker: "assistant", citation } : undefined)}
+          scroll={false} onClick={onLeavePreview}><MessageSquare size={13} />{zh ? "查看原消息" : "Open original message"}</Link>
+      </footer>
+    </>;
+  }
   const readable = threadId && (source.kind === "attachment" || (source.kind === "knowledge" && source.sourceId && source.documentId && source.chunkIndex !== null)) && source.snippet && source.runId && source.eventId;
   const retrieved = Number.isNaN(Date.parse(source.retrievedAt)) ? null : new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(source.retrievedAt));
   return <>
@@ -357,9 +381,9 @@ function SourceEvidence({ source, copy, locale, onLeavePreview }: { source: Cita
 }
 
 function SourceIcon({ kind }: { kind: CitationSource["kind"] }) {
-  return kind === "knowledge" ? <BookOpen size={13} /> : kind === "web" ? <Globe2 size={13} /> : <FileText size={13} />;
+  return kind === "conversation_message" ? <MessageSquare size={13} /> : kind === "knowledge" ? <BookOpen size={13} /> : kind === "web" ? <Globe2 size={13} /> : <FileText size={13} />;
 }
 
 function sourceKind(source: CitationSource, copy: Copy) {
-  return source.kind === "attachment" ? copy.attachment : source.kind === "knowledge" ? copy.knowledge : source.kind === "web" ? copy.web : copy.other;
+  return source.kind === "conversation_message" ? copy.conversation : source.kind === "attachment" ? copy.attachment : source.kind === "knowledge" ? copy.knowledge : source.kind === "web" ? copy.web : copy.other;
 }

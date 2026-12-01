@@ -35,8 +35,8 @@ def test_search_saved_visible_parts_with_literal_match_and_navigation():
         assert "no-store" in result.headers["cache-control"]
         shared = {"thread_id": thread["id"], "thread_title": "Conversation", "run_id": run["id"]}
         assert result.json() == [
-            {**shared, "role": "assistant", "created_at": assistant["created_at"], "excerpt": "answer " + token},
-            {**shared, "role": "user", "created_at": run["created_at"], "excerpt": "…" + "甲" * 64 + token + "乙" * 64 + "…"},
+            {**shared, "role": "assistant", "start": 0, "end": 7 + len(token), "created_at": assistant["created_at"], "excerpt": "answer " + token},
+            {**shared, "role": "user", "start": 86, "end": 214 + len(token), "created_at": run["created_at"], "excerpt": "…" + "甲" * 64 + token + "乙" * 64 + "…"},
         ]
         assert all(datetime.fromisoformat(row["created_at"]).utcoffset() is not None for row in result.json())
         assert search("甲" * 150).json()[0]["excerpt"] == "甲" * 150 + token + "乙" * (64 - len(token)) + "…"
@@ -70,3 +70,152 @@ def test_cap_applies_after_match_and_returns_latest_messages_first():
         assert [row["run_id"] for row in response.json()] == list(reversed(runs[-30:]))
         oldest = client.post("/v1/search/messages", json={"query": "old-only"}, headers=headers)
         assert [row["run_id"] for row in oldest.json()] == runs[:1]
+
+
+def test_quote_saved_text_is_canonical_private_to_preview_and_shared_exactly_as_selected(monkeypatch):
+    monkeypatch.setenv("ALCUIN_SECRET_OVERLAP_TEST", "ababa")
+    with make_client() as client:
+        store = client.app.state.store
+        source = store.create_thread("ws_demo", "agt_starter", "Source", {})
+        destination = store.create_thread("ws_demo", "agt_starter", "Destination", {})
+        original = store.create_run(
+            "ws_demo", source["id"], source["agent_version_id"], "runtime-only",
+            message_parts=[
+                {"type": "text", "text": "before🚀"},
+                {"type": "text", "text": "选中after"},
+            ],
+        )
+        store.finalize_assistant_message("ws_demo", original["id"], "failed", "unfinished", 1)
+        pointer = dict(thread_id=source["id"], run_id=original["id"], role="user", start=6, end=9)
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        preview = "/v1/search/messages/preview"
+        runs = f"/v1/threads/{destination['id']}/runs"
+        response = client.post(preview, json=pointer, headers=headers)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        snapshot = {**pointer, "type": "message_reference", "thread_title": "Source",
+                    "created_at": original["created_at"], "excerpt": "🚀选中"}
+        assert response.json() == snapshot
+        for bad in [
+            {**pointer, "role": "assistant"}, {**pointer, "end": 90},
+            {**pointer, "thread_id": destination["id"]},
+        ]:
+            assert client.post(preview, json=bad, headers=headers).status_code == 404
+        assert client.post(preview, json=pointer, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+        for bad in [{**pointer, "start": True}, {**pointer, "excerpt": "spoofed"}, {**pointer, "end": 1300}]:
+            assert client.post(preview, json=bad, headers=headers).status_code == 422
+        credential = store.create_run(
+            "ws_demo", source["id"], source["agent_version_id"], "saved test-provider-key text abababa🚀",
+        )
+        public_search = client.post("/v1/search/messages", headers=headers, json={"query": "saved"})
+        assert any(row["run_id"] == credential["id"] for row in public_search.json())
+        selection = client.post("/v1/search/messages", headers=headers, json={"query": "saved", "quotable_only": True})
+        assert selection.json() == []
+        for start, end in [(6, 23), (6, 10), (12, 23), (34, 36)]:
+            protected = {**pointer, "run_id": credential["id"], "start": start, "end": end}
+            assert client.post(preview, json=protected, headers=headers).status_code == 404
+        for start, end, expected in [(0, 6, "saved "), (23, 29, " text "), (36, 37, "🚀")]:
+            adjacent = {**pointer, "run_id": credential["id"], "start": start, "end": end}
+            assert client.post(preview, json=adjacent, headers=headers).json()["excerpt"] == expected
+        sensitive_title = store.create_thread("ws_demo", "agt_starter", "ababa" * 24, {})
+        other = store.create_run("ws_demo", sensitive_title["id"], sensitive_title["agent_version_id"], "OK")
+        other_pointer = {**pointer, "thread_id": sensitive_title["id"], "run_id": other["id"], "start": 0, "end": 2}
+        assert client.post(preview, json=other_pointer, headers=headers).json()["thread_title"] == "[REDACTED]"
+        selection = client.post("/v1/search/messages", headers=headers, json={"query": "OK", "quotable_only": True})
+        assert selection.json()[0]["thread_title"] == "[REDACTED]"
+        store.finalize_assistant_message("ws_demo", other["id"], "completed", "boundary" + "x" * 62 + "ababa", 5)
+        edges = client.post("/v1/search/messages", headers=headers, json={"query": "boundary", "quotable_only": True})
+        assert edges.json() == []
+        payload = {"input": "Compare", "message_references": [pointer]}
+        for overrides in [{"input": " "}, {"message_references": [pointer, pointer]},
+                          {"message_references": [pointer] * 5}]:
+            assert client.post(runs, json={**payload, **overrides}, headers=headers).status_code == 422
+        now = int(time.time())
+        token = issue_embed_token(EmbedClaims(
+            workspace_id="ws_demo", agent_id="agt_starter", agent_version_id=source["agent_version_id"],
+            origin="http://localhost:3000", allowed_actions=["run:read", "run:create"],
+            issued_at=now, expires_at=now + 60,
+        ))
+        embed = {"Authorization": f"Bearer {token}", "Origin": "http://localhost:3000"}
+        assert client.post(preview, json=pointer, headers=embed).status_code == 403
+        assert client.post(runs, json=payload, headers=embed).status_code == 403
+        assert client.post(runs, json=payload, headers=headers).status_code == 202
+        shared = client.get(f"/v1/threads/{destination['id']}", headers=embed)
+        assert shared.status_code == 200
+        assert shared.json()["messages"][0]["parts"] == [{"type": "text", "text": "Compare"}, snapshot]
+        assert "runtime-only" not in shared.text and "before🚀" not in shared.text
+
+
+def test_unicode_search_offsets_select_the_same_excerpt_as_preview():
+    with make_client() as client:
+        store = client.app.state.store
+        thread = store.create_thread("ws_demo", "agt_starter", "Unicode", {})
+        before, after = "İ🚀" * 100, "…结尾" * 100
+        needle = "Google.*"
+        text = before + needle + after
+        run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], text)
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        result = client.post("/v1/search/messages", json={"query": needle.lower()}, headers=headers)
+        hit, = result.json()
+        assert hit["start"] == len(before) - 64
+        assert hit["end"] == len(before) + len(needle) + 64
+        expected = text[hit["start"]:hit["end"]]
+        assert hit["excerpt"] == "…" + expected + "…"
+        pointer = {key: hit[key] for key in ("thread_id", "run_id", "role", "start", "end")}
+        assert pointer["run_id"] == run["id"]
+        assert client.post("/v1/search/messages/preview", json=pointer, headers=headers).json()["excerpt"] == expected
+
+
+def test_quotable_filter_keeps_saved_partial_answers_in_normal_search():
+    with make_client() as client:
+        store = client.app.state.store
+        thread = store.create_thread("ws_demo", "agt_starter", "Partial answers", {})
+        runs = {}
+        for status in ("completed", "failed", "cancelled"):
+            run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], "shared question")
+            store.finalize_assistant_message("ws_demo", run["id"], status, "shared answer", 2)
+            runs[status] = run["id"]
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        def search(**options):
+            response = client.post("/v1/search/messages", headers=headers, json={"query": "shared", **options})
+            assert response.status_code == 200
+            return {(row["run_id"], row["role"]) for row in response.json()}
+        normal = {(run_id, role) for run_id in runs.values() for role in ("user", "assistant")}
+        assert search() == search(quotable_only=False) == normal
+        assert search(quotable_only=True) == (
+            {(run_id, "user") for run_id in runs.values()} | {(runs["completed"], "assistant")}
+        )
+
+
+def test_quote_whole_short_messages_and_keep_long_or_navigation_excerpts_bounded():
+    with make_client() as client:
+        store = client.app.state.store
+        thread = store.create_thread("ws_demo", "agt_starter", "Handoff", {})
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        short_en = "Handoff: " + "review " * 16 + "the change that appeared yesterday."
+        short_zh = "交接" + "🚀中" * 119
+        long_text = short_zh + "尾"
+        protected = "private handoff " + "x" * 100 + "test-provider-key"
+        runs = {}
+        for text in (short_en, short_zh, long_text, protected):
+            run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], text)
+            store.finalize_assistant_message("ws_demo", run["id"], "completed", "Done", 1)
+            runs[text] = run["id"]
+
+        def results(query, selecting):
+            response = client.post("/v1/search/messages", headers=headers,
+                                   json={"query": query, "quotable_only": selecting})
+            assert response.status_code == 200
+            return {row["run_id"]: row for row in response.json()}
+
+        for query, text in [("Handoff:", short_en), ("交接", short_zh)]:
+            hit = results(query, True)[runs[text]]
+            assert (hit["start"], hit["end"], hit["excerpt"]) == (0, len(text), text)
+            pointer = {key: hit[key] for key in ("thread_id", "run_id", "role", "start", "end")}
+            assert client.post("/v1/search/messages/preview", json=pointer, headers=headers).json()["excerpt"] == text
+            navigation = results(query, False)[runs[text]]
+            assert navigation["excerpt"] == text[:len(query) + 64] + "…"
+        long = results("交接", True)[runs[long_text]]
+        assert (long["start"], long["end"], long["excerpt"]) == (0, 66, long_text[:66] + "…")
+        assert runs[protected] in results("private handoff", False)
+        assert runs[protected] not in results("private handoff", True)
