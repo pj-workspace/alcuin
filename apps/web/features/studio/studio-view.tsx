@@ -70,7 +70,7 @@ import { isManualRuleAvailable, isSkillManuallySelectable } from "@/features/stu
 import { modelsForAgent, runProfileFromEvents, tierLabelKey } from "@/features/studio/run-profile-model";
 import { usePinnedTurnScroll } from "@/features/studio/use-pinned-turn-scroll";
 import { useThreadSession } from "@/features/studio/use-thread-session";
-import { TaskCanvas, TaskInlineStatus, interventionCommandForStatus, useTaskSession } from "@/features/studio/tasks";
+import { TaskCanvas, type TaskCanvasLanding, TaskInlineStatus, interventionCommandForStatus, useTaskSession } from "@/features/studio/tasks";
 import { resolveExtensionUIBlocks, type ResolvedExtensionUIBlock } from "@/features/extensions";
 import { useI18n } from "@/shared/lib/i18n";
 import { MobileComposerSettings } from "@/features/studio/mobile-composer-settings";
@@ -228,7 +228,7 @@ export function StudioView({
   }, [taskQuestions]);
   const taskDestination = destination?.kind === "question" && dismissedLocation !== destination && destination.threadId === canvasSession.task?.thread_id && (!destination.taskId || destination.taskId === canvasSession.task?.id)
     ? taskQuestions?.find(item => item.id === destination.inputId && item.run_id === destination.runId) : undefined;
-  const [taskLanding, setTaskLanding] = useState<{ inputId: string; stepId: string } | null>(null);
+  const [taskLanding, setTaskLanding] = useState<TaskCanvasLanding | null>(null);
   const selectTaskStep = canvasSession.selectStep;
   const targetInputId = taskDestination?.id;
   const targetStepId = taskDestination?.step_id;
@@ -606,7 +606,10 @@ export function StudioView({
     artifactPanelRef.current?.focus({ preventScroll: true });
     return true;
   };
-  const origin = useCitationNavigation(JSON.stringify([draftKey, turnKey]), questionThreadId, timelineRef, readingOriginRef, setMobileSurface, returnToCanvas);
+  const origin = useCitationNavigation(JSON.stringify([draftKey, turnKey]), questionThreadId, timelineRef, readingOriginRef, setMobileSurface, returnToCanvas, () => {
+    selectCanvasTab("task");
+    openCanvas();
+  });
   const copyResponse = useCallback(async (text: string) => { await navigator.clipboard.writeText(text); showToast(t("Response copied")); }, [showToast, t]);
 
   function attachVoiceSource(excerpt: VoiceExcerpt) {
@@ -834,7 +837,11 @@ export function StudioView({
 
   const inlineTaskStatus = <TaskInlineStatus
     projection={taskSession.state.projection} phase={taskSession.state.phase}
-    pendingCommands={taskSession.state.pendingCommands} onOpen={openTaskCanvas} onCommand={controlTask}
+    pendingCommands={taskSession.state.pendingCommands} onCommand={controlTask}
+    onOpen={() => {
+      openTaskCanvas();
+      if (taskSession.task?.status === "completed" && taskSession.task.result) setTaskLanding({ resultTaskId: taskSession.task.id });
+    }}
   />;
   return (
     <CitationThreadContext.Provider value={questionThreadId}><CitationNavigationContext.Provider value={origin.navigation}><CitationFollowupContext.Provider value={citationActions}><PassageFollowupContext.Provider value={passageActions}>

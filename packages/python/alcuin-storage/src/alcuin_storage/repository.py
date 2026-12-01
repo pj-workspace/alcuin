@@ -3035,6 +3035,20 @@ class SqlRepository(HumanInputStorage):
         )
         return [self._citation_event_projection(row) for row in rows]
 
+    def get_thread_run_task_step(
+        self, workspace_id: str, thread_id: str, run_id: str,
+    ) -> dict[str, str] | None:
+        row = self._one(
+            """SELECT s.title, p.goal_snapshot AS goal
+               FROM runs r JOIN task_run_links l ON l.workspace_id = r.workspace_id AND l.run_id = r.id
+               JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id AND t.thread_id = r.thread_id
+               JOIN task_steps s ON s.workspace_id = t.workspace_id AND s.task_id = t.id AND s.id = l.step_id
+               JOIN task_plans p ON p.workspace_id = t.workspace_id AND p.task_id = t.id AND p.id = s.plan_id
+               WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ?""",
+            (workspace_id, thread_id, run_id),
+        )
+        return {"title": row["title"], "goal": row["goal"]} if row else None
+
     def get_thread_run_question(self, workspace_id: str, thread_id: str, run_id: str) -> str | None:
         row = self._one(
             """SELECT r.input, m.parts_json FROM runs r LEFT JOIN messages m

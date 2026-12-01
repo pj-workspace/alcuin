@@ -1,13 +1,13 @@
 "use client";
 
 import { Clock3, RotateCcw } from "lucide-react";
-import type { TaskStep, TaskClarification } from "@alcuin/contracts";
+import type { Task, TaskStep, TaskClarification } from "@alcuin/contracts";
 
 import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
 import { TaskEvidenceList } from "./task-evidence-list";
 
-export function TaskStepDetail({ step, children, clarifications, historical }: { step: TaskStep | null; historical?: TaskClarification; clarifications?: TaskClarification[]; children?: React.ReactNode }) {
+export function TaskStepDetail({ task, step, children, clarifications, historical }: { task: Task; step: TaskStep | null; historical?: TaskClarification; clarifications?: TaskClarification[]; children?: React.ReactNode }) {
   const { locale } = useI18n();
   const copy = taskCopy(locale);
   if (!step) return historical ? (
@@ -16,7 +16,7 @@ export function TaskStepDetail({ step, children, clarifications, historical }: {
       {children}
     </section>
   ) : null;
-  const otherEvidence = step.evidence.filter(item => !clarifications?.some(input => input.id === item.resource_id && input.step_id === step.id));
+  const otherEvidence = step.evidence.filter(item => item.kind !== "tool_result" || !clarifications?.some(input => input.id === item.resource_id && input.step_id === step.id));
   const showAttempts = step.attempts.length > 1 || step.attempts.some(attempt => attempt.error);
   const attemptLabels = {
     queued: copy.queued, running: copy.running, waiting_for_user: copy.waitingForUser,
@@ -46,7 +46,7 @@ export function TaskStepDetail({ step, children, clarifications, historical }: {
       )}
       {otherEvidence.length > 0 && <div className="task-detail-evidence">
         <h4>{copy.evidence}</h4>
-        <TaskEvidenceList evidence={otherEvidence} />
+        <TaskEvidenceList task={task} evidence={otherEvidence} />
       </div>}
     </section>
   );

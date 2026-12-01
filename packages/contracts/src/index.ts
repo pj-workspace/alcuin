@@ -106,6 +106,7 @@ export interface CitationReferenceMessagePart extends CitationReferencePointer {
 export interface CitationOrigin {
   reference: CitationReferenceMessagePart;
   question: string;
+  task_step?: { title: string; goal: string } | null;
   hops: number;
 }
 

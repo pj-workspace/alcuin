@@ -222,6 +222,12 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     calls = assistant_call.get("tool_calls") or []
     tool_name = str(calls[0].get("function", {}).get("name") or "") if calls else ""
     if tool_name == "web_search":
+        if "Cite the public platform overview" in last_user:
+            envelope = json.loads(str(tool_message["content"]))
+            for record in envelope.get("evidence", []):
+                if record.get("citation_id") and record.get("snippet"):
+                    return f"{record['snippet']} [[cite:{record['citation_id']}]]"
+            return "No matching passage was found."
         return "Web evidence confirms that Alcuin composes governed tools, knowledge, and portable Agent versions."
     if tool_name == "knowledge_search":
         if "Saturday handover policy" in last_user or "周六交班知识手册" in last_user:

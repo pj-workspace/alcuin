@@ -293,6 +293,11 @@ def test_sequential_steps_runs_attempts_and_completion_are_durable(
     )
     assert store.get_task_run_link("ws_demo", run["id"]) == link
     assert store.get_task_run_link("ws_other", run["id"]) is None
+    assert store.get_thread_run_task_step("ws_demo", thread_id, run["id"]) == {
+        "title": first_step["title"], "goal": task["goal"],
+    }
+    assert store.get_thread_run_task_step("ws_other", thread_id, run["id"]) is None
+    assert store.get_thread_run_task_step("ws_demo", "other-thread", run["id"]) is None
 
     task = store.complete_task_step(
         "ws_demo",

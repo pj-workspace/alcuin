@@ -137,12 +137,10 @@
 .task-evidence-copy { min-width: 0; display: grid; gap: 2px; }
 .task-evidence-copy strong { overflow: hidden; text-overflow: ellipsis; font-size: 9.5px; white-space: nowrap; }
 .task-evidence-copy > span { color: var(--muted); font-size: 8.5px; line-height: 1.45; }
-.task-evidence-copy code { overflow: hidden; color: var(--faint); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
-.task-evidence-item > a { width: 23px; height: 23px; display: grid; place-items: center; border-radius: 6px; color: var(--faint); transition: color var(--task-motion-fast) ease, background var(--task-motion-fast) ease; }
+.task-evidence-item > a { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 6px; color: var(--faint); transition: color var(--task-motion-fast) ease, background var(--task-motion-fast) ease; }
 .task-evidence-item > a:hover { color: var(--ultramarine); background: var(--ultramarine-soft); }
 .task-evidence-empty { margin: 0; padding: 13px; border: 1px dashed var(--line); border-radius: 8px; color: var(--faint); font-size: 9px; line-height: 1.5; }
 .task-evidence-surface { display: grid; gap: 14px; padding: 16px; }
-.task-checkpoints h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .07em; }
 .task-checkpoints ol { display: grid; gap: 1px; margin: 0; padding: 0; border-left: 1px solid var(--line); list-style: none; }
 .task-checkpoints li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-height: 30px; margin-left: -12px; color: var(--muted); font-size: 8.5px; }
 .task-checkpoints li > span { width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: var(--faint); background: var(--surface-strong); }
@@ -335,4 +333,18 @@
 .task-step-detail .agent-question { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .task-step-detail .agent-question-actions { flex-wrap: wrap; }
 
-.task-history-source { display: grid; gap: 4px; text-align: start; width: 100%; padding: 10px; background: var(--surface); color: inherit; border: 1px solid var(--line-soft); border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+
+.task-evidence-group { display: grid; gap: 8px; min-width: 0; }
+.task-evidence-group h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; margin: 0; color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
+.task-evidence-group h3 small { color: var(--muted); font-size: 11px; font-weight: 500; }
+.task-checkpoints summary { display: flex; align-items: center; gap: 8px; min-height: 44px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; cursor: pointer; }
+.task-checkpoints summary::-webkit-details-marker { display: none; }
+.task-checkpoints summary:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+.task-checkpoints summary svg:last-child { margin-inline-start: auto; }
+.task-checkpoints[open] summary svg:last-child { transform: rotate(90deg); }
+.task-checkpoints ol { margin-inline-start: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .task-checkpoints summary svg:last-child { transition: transform var(--task-motion-fast) ease; }
+}
+
+.task-canvas-footer:empty { display: none; }
