@@ -1,9 +1,12 @@
 "use client";
 
 import type { AttachmentResource } from "@alcuin/contracts";
+import { createPortal } from "react-dom";
+import { CitationThreadContext } from "../citations/citation-document";
+import { UserDocumentReader } from "./user-document-reader";
 import NextImage from "next/image";
-import { Download, FileText, Image as ImageIcon, LoaderCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRight, Download, FileText, Image as ImageIcon, LoaderCircle } from "lucide-react";
+import { useContext, useEffect, useState } from "react";
 
 import type { ConversationAttachment } from "@/features/studio/thread-session-reducer";
 import { alcuinApi } from "@/shared/lib/api";
@@ -12,6 +15,8 @@ import { AttachmentPreviewDialog } from "./attachment-preview-dialog";
 import { saveAttachment, TextDocumentPreview } from "./text-document-preview";
 import { isPreviewableText } from "./text-preview-model";
 import { formatAttachmentSize } from "./attachment-upload-model";
+
+import styles from "./attachment-preview.module.css";
 
 type Preview = { attachment: ConversationAttachment; url: string };
 
@@ -52,7 +57,9 @@ function MessageImage({ attachment, onPreview }: { attachment: ConversationAttac
 }
 
 function MessageDocument({ attachment }: { attachment: ConversationAttachment }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const threadId = useContext(CitationThreadContext);
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const [metadata, setMetadata] = useState<AttachmentResource | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -73,14 +80,21 @@ function MessageDocument({ attachment }: { attachment: ConversationAttachment })
     } finally { setBusy(false); }
   };
   const pages = metadata?.document?.page_count;
-  return (
-    <div className="message-document-actions">
-      <button type="button" className="message-attachment-card" data-error={failed || undefined} title={attachment.name} onClick={() => void download()} disabled={busy}>
-        <span>{busy ? <LoaderCircle className="attachment-loader" size={15} /> : <FileText size={15} />}</span>
-        <div><strong>{attachment.name}</strong><small aria-live="polite">{failed ? t("Download failed · retry") : pages ? t("{size} · {pages} pages", { size: formatAttachmentSize(attachment.sizeBytes), pages }) : formatAttachmentSize(attachment.sizeBytes)}</small></div>
-        <Download size={13} />
-      </button>
-      {isPreviewableText(attachment) && <TextDocumentPreview id={attachment.id} name={attachment.name} />}
-    </div>
-  );
+  const downloadLabel = locale === "zh" ? `下载 ${attachment.name}` : `Download ${attachment.name}`;
+  const previewLabel = t("Preview {name}", { name: attachment.name });
+  return <div className={styles.messageActions}>
+    <button type="button" className="message-attachment-card" data-error={failed || undefined} title={attachment.name}
+      aria-label={threadId ? previewLabel : downloadLabel} aria-haspopup={threadId ? "dialog" : undefined} disabled={!threadId && busy}
+      onClick={event => { if (threadId) setTrigger(event.currentTarget); else void download(); }}>
+      <span><FileText size={15} aria-hidden/></span>
+      <div><strong>{attachment.name}</strong><small aria-live="polite">{failed ? t("Download failed · retry") : pages ? t("{size} · {pages} pages", { size: formatAttachmentSize(attachment.sizeBytes), pages }) : formatAttachmentSize(attachment.sizeBytes)}</small></div>
+      {threadId ? <ChevronRight size={14} aria-hidden/> : <Download size={14} aria-hidden/>}
+    </button>
+    {threadId ? <button type="button" className={styles.icon} title={downloadLabel} aria-label={downloadLabel}
+      disabled={busy} onClick={() => void download()}>{busy ? <LoaderCircle className="attachment-loader" size={15}/> : <Download size={15}/>}</button>
+      : isPreviewableText(attachment) && <TextDocumentPreview id={attachment.id} name={attachment.name}/>}
+    {threadId && trigger && createPortal(<UserDocumentReader key={JSON.stringify([threadId, attachment.id])}
+      id={attachment.id} threadId={threadId} name={attachment.name} trigger={trigger} onClose={() => setTrigger(null)}
+      onDownload={() => void download()} downloading={busy} downloadFailed={failed}/>, document.body)}
+  </div>;
 }

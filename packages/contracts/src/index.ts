@@ -59,6 +59,25 @@ export interface ArtifactReferenceMessagePart {
   content: string;
 }
 
+/** Half-open Unicode character offsets in the stored extraction of a bound attachment. */
+export interface AttachmentPassagePointer {
+  attachment_id: string;
+  start: number;
+  end: number;
+}
+
+export interface AttachmentPassageMessagePart extends AttachmentPassagePointer {
+  type: "attachment_passage";
+  source_message_id: string;
+  sha256: string;
+  name: string;
+  before: string;
+  match: string;
+  after: string;
+  page_start: number | null;
+  page_end: number | null;
+}
+
 export interface CitationReferencePointer {
   run_id: string;
   event_id: string;
@@ -88,7 +107,7 @@ export interface CitationPassage {
   after: string;
 }
 
-export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | CitationReferenceMessagePart;
+export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 
@@ -615,6 +634,27 @@ export interface AttachmentDocumentMetadata {
   format: AttachmentDocumentFormat;
   page_count?: number | null;
   extracted_chars: number;
+}
+
+/** One occurrence in the attachment's extracted text. PDF pages use the original one-based numbering. */
+export interface AttachmentPassage {
+  total: number;
+  occurrence: number | null;
+  start: number | null;
+  end: number | null;
+  before: string;
+  match: string;
+  after: string;
+  page_start: number | null;
+  page_end: number | null;
+}
+
+/** A window of the stored extraction, in half-open Unicode code-point offsets. */
+export interface AttachmentSourcePage {
+  text: string;
+  start: number;
+  end: number;
+  total: number;
 }
 
 export interface AttachmentResource {

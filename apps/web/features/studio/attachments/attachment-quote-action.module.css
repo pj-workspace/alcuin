@@ -1,0 +1,16 @@
+.dialog { width: min(360px, calc(100vw - 24px)); max-height: 80dvh; margin: auto; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--surface-strong); }
+.dialog::backdrop { background: #10182480; }
+.panel { padding: 12px; }
+.panel header, .panel button { display: flex; align-items: center; gap: 8px; }
+.panel header { justify-content: space-between; padding-inline-start: 8px; }
+.panel button { min-height: 44px; padding: 8px 12px; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.panel button:hover, .panel button:focus-visible { background: var(--panel); }
+.panel svg { flex: none; }
+.panel ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.panel li button { width: 100%; }
+
+:global(.markdown-content) blockquote:has(+ .quoteAction) { margin-bottom: 0; }
+.quoteAction { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin: 0 0 .5rem .6rem; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: var(--ultramarine); font: inherit; font-size: 12px; }
+.quoteAction:is(:hover, :focus-visible) { background: var(--ultramarine-soft); }
+@media (pointer: coarse) { .quoteAction { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) { .quoteAction { transition: background 160ms ease; } }

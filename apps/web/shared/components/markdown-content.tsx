@@ -10,6 +10,7 @@ import { preprocessMarkdown } from "@/shared/lib/markdown";
 
 type LinkRenderer = (link: { href?: string; children: ReactNode }) => ReactNode | undefined;
 const LinkRendererContext = createContext<LinkRenderer | undefined>(undefined);
+export const MarkdownQuoteAction = createContext<((quote: string) => ReactNode) | undefined>(undefined);
 type ParserProps = {
   content: string;
   remarkPlugins?: NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
@@ -25,12 +26,34 @@ function MarkdownLink({ node, children, ...props }: ComponentProps<"a"> & ExtraP
     ?? <a target="_blank" rel="noreferrer" {...props}>{children}</a>;
 }
 
+type SyntaxNode = NonNullable<ExtraProps["node"]>["children"][number];
+
+// Only prose has an unambiguous reading order. Links, tables and code blocks
+// keep their own interactions and cannot contribute a passage accidentally.
+function quoteText(node: SyntaxNode): string | undefined {
+  if (node.type === "text") return node.value;
+  if (node.type !== "element") return undefined;
+  if (node.tagName === "br") return "\n";
+  if (!["p", "strong", "em", "code"].includes(node.tagName)) return undefined;
+  const parts = node.children.map(quoteText);
+  if (parts.includes(undefined)) return undefined;
+  return parts.join("");
+}
+
+function MarkdownBlockquote({ node, children, ...props }: ComponentProps<"blockquote"> & ExtraProps) {
+  const action = useContext(MarkdownQuoteAction);
+  const text = action && node?.children.map(quoteText);
+  const control = text && !text.includes(undefined) ? action(text.join("").trim()) : null;
+  return <><blockquote {...props}>{children}</blockquote>{control}</>;
+}
+
 const components: Components = {
   table: ({ node, children, ...props }) => {
     void node;
     return <div className="markdown-table-wrap"><table {...props}>{children}</table></div>;
   },
   a: MarkdownLink,
+  blockquote: MarkdownBlockquote,
 };
 
 // Source metadata and popover state flow to MarkdownLink through context. They

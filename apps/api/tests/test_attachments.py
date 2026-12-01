@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Iterator
@@ -394,3 +395,191 @@ def test_staged_attachment_can_be_deleted_once() -> None:
             client.get(f"/v1/attachments/{attachment_id}", headers=HEADERS).status_code
             == 404
         )
+
+
+def test_bounded_text_preview_preserves_raw_bytes_and_workspace_authorization() -> None:
+    boundary = 65_536
+    with attachment_client() as (client, _, _):
+        for name, data, mime, truncated in [
+            ("exact.txt", b"a" * boundary, "text/plain", "false"),
+            ("split.md", b"a" * (boundary - 1) + "语".encode(), "text/markdown", "true"),
+        ]:
+            resource = upload(client, upload_id=name, name=name, content=data, media_type=mime)
+            assert resource.status_code == 201, resource.text
+            path = f"/v1/attachments/{resource.json()['id']}/content"
+            response = client.get(path, params={"preview": "true"}, headers={**HEADERS, "Origin": "http://localhost:3000"})
+            assert response.status_code == 200
+            assert response.content == data[:boundary]
+            assert response.headers["x-alcuin-preview-truncated"] == truncated
+            assert "x-alcuin-preview-truncated" in response.headers["access-control-expose-headers"].lower()
+            assert response.headers["cache-control"] == "private, no-store"
+            download = client.get(path, headers=HEADERS)
+            assert download.content == data
+            assert "x-alcuin-preview-truncated" not in download.headers
+
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={
+            "agent_id": "agt_starter", "origin": "http://localhost:3000",
+        })
+        assert session.status_code == 201, session.text
+        assert client.get(path, params={"preview": "true"}, headers={
+            "Authorization": f"Bearer {session.json()['token']}", "Origin": "http://localhost:3000",
+        }).status_code == 403
+        image = upload(client, upload_id="binary-preview", name="image.png",
+                       content=b"\x89PNG\r\n\x1a\n", media_type="image/png")
+        assert image.status_code == 201
+        path = f"/v1/attachments/{image.json()['id']}/content?preview=true"
+        assert client.get(path, headers=HEADERS).status_code == 415
+        assert client.get(path, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+
+
+def test_document_passage_lookup_formats_and_workspace_scope() -> None:
+    from test_document_parser import make_docx, make_pdf
+
+    with attachment_client() as (client, store, _):
+        request = {"quote": "Find this"}
+        for filename, media_type, data, page in [
+            ("long.txt", "text/plain", b"x" * 70000 + b"Find this", None),
+            ("notes.md", "text/markdown", b"Find\nthis", None),
+            ("form.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             make_docx("Find", "this"), None),
+            ("pages.pdf", "application/pdf", make_pdf("Find this"), 1),
+        ]:
+            uploaded = upload(client, upload_id=filename, name=filename, content=data, media_type=media_type)
+            assert uploaded.status_code == 201
+            attachment_id = uploaded.json()["id"]
+            path = f"/v1/attachments/{attachment_id}/passages"
+            response = client.post(path, headers=HEADERS, json=request)
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "private, no-store"
+            result = response.json()
+            assert (result["total"], result["occurrence"], result["page_start"], result["page_end"]) == (
+                1, 1, page, page,
+            )
+            assert result["match"].split() == ["Find", "this"]
+
+        # Older PDF records have a page count but no extraction offsets.
+        with store.connection:
+            store.connection.execute("UPDATE attachments SET metadata_json = ? WHERE id = ?",
+                               ('{"document":{"format":"pdf","page_count":1}}', attachment_id))
+        legacy = client.post(path, headers=HEADERS, json=request).json()
+        assert legacy["match"] == "Find this"
+        assert legacy["page_start"] is None and legacy["page_end"] is None
+        absent = client.post(path, headers=HEADERS, json={"quote": "absent", "occurrence": 10})
+        assert absent.json() == {"start": None, "end": None, "total": 0, "occurrence": None, "before": "", "match": "", "after": "",
+                                 "page_start": None, "page_end": None}
+        for invalid in ({"quote": "   "}, {"quote": "x" * 16385}, {**request, "occurrence": 2},
+                        {**request, "occurrence": 0}, {**request, "occurrence": True}):
+            assert client.post(path, headers=HEADERS, json=invalid).status_code == 422
+        assert client.post(path, json=request).status_code == 401
+        assert client.post(path, headers={"X-Alcuin-Workspace": "ws_other"}, json=request).status_code == 404
+        assert client.post("/v1/attachments/missing/passages", headers=HEADERS, json=request).status_code == 404
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={
+            "agent_id": "agt_starter", "origin": "http://localhost:3000",
+        })
+        assert session.status_code == 201
+        assert client.post(path, json=request, headers={
+            "Authorization": f"Bearer {session.json()['token']}", "Origin": "http://localhost:3000",
+        }).status_code == 403
+        image = upload(client, upload_id="image", name="image.png", content=b"\x89PNG\r\n\x1a\n",
+                       media_type="image/png")
+        assert image.status_code == 201
+        assert client.post(f"/v1/attachments/{image.json()['id']}/passages", headers=HEADERS,
+                           json=request).status_code == 415
+
+
+def test_passage_followup_is_thread_bound_and_persists_the_resolved_occurrence():
+    with attachment_client() as (client, store, payloads):
+        owner = create_thread(client)["id"]
+        other = create_thread(client)["id"]
+        resource = upload(client, upload_id="passage-source", name="source.txt",
+                          content="🙂data:句。🙂data:句。".encode(), media_type="text/plain").json()
+        located = client.post(f"/v1/attachments/{resource['id']}/passages", headers=HEADERS,
+                              json={"quote": "data:句", "occurrence": 2}).json()
+        pointer = {"attachment_id": resource["id"], "start": located["start"], "end": located["end"]}
+        assert (pointer["start"], pointer["end"]) == (9, 15)
+
+        def post(thread, route, body, headers=HEADERS):
+            return client.post(f"/v1/threads/{thread}/{route}", headers=headers, json=body)
+
+        assert post(owner, "passage-preview", pointer).status_code == 404
+        bound = post(owner, "runs", {"input": "Read", "attachment_ids": [resource["id"]]}).json()
+        assert wait_for_terminal_run(client, bound["id"])["status"] == "completed"
+        source_path = f"/v1/threads/{owner}/attachments/{resource['id']}/passage-source"
+        source = client.get(source_path, headers=HEADERS)
+        original = "🙂data:句。🙂data:句。"
+        assert source.json() == {"text": original, "start": 0, "end": len(original), "total": len(original)}
+        assert source.headers["cache-control"] == "private, no-store"
+        assert client.get(source_path, params={"offset": len(original)}, headers=HEADERS).json()["text"] == ""
+        assert client.get(source_path, params={"offset": len(original) + 1}, headers=HEADERS).status_code == 422
+        assert client.get(source_path.replace(owner, other), headers=HEADERS).status_code == 404
+        assert client.get(source_path, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+        assert client.get(source_path).status_code == 401
+        preview = post(owner, "passage-preview", pointer)
+        assert preview.status_code == 200, preview.text
+        part = preview.json()
+        assert part == {**pointer, "type": "attachment_passage", "before": "🙂data:句。🙂",
+                        "match": "data:句", "after": "。", "name": "source.txt",
+                        "source_message_id": bound["input_message_id"],
+                        "sha256": hashlib.sha256("🙂data:句。🙂data:句。".encode()).hexdigest(),
+                        "page_start": None, "page_end": None}
+        for route in ("passage-preview", "runs"):
+            def body(p):
+                return p if route == "passage-preview" else {"input": "Explain", "passage_reference": p}
+
+            denied = post(other, route, body(pointer))
+            unknown = post(other, route, body({**pointer, "attachment_id": "missing"}))
+            assert denied.status_code == unknown.status_code == 404
+            assert denied.json() == unknown.json()
+            assert post(owner, route, body({**pointer, "match": "forged"})).status_code == 422
+            assert post(owner, route, body({**pointer, "end": 200})).status_code == 422
+            assert post(owner, route, body(pointer), headers={}).status_code == 401
+        assert post(owner, "runs", {"input": "  ", "passage_reference": pointer}).status_code == 422
+        assert len(store.list_messages("ws_demo", owner)) == 2
+        assert store.list_messages("ws_demo", other) == []
+        token = client.post("/v1/embed/sessions", headers=HEADERS, json={
+            "agent_id": "agt_starter", "origin": "http://localhost:3000",
+        }).json()["token"]
+        embed = {"Authorization": f"Bearer {token}", "Origin": "http://localhost:3000"}
+        embedded_thread = client.post("/v1/threads", headers=embed, json={"agent_id": "agt_starter"}).json()["id"]
+        assert client.get(source_path, headers=embed).status_code == 403
+        assert post(embedded_thread, "passage-preview", pointer, embed).status_code == 403
+        assert post(embedded_thread, "runs", {"input": "Explain", "passage_reference": pointer}, embed).status_code == 403
+        runs = post(owner, "runs", {"input": "Explain this occurrence", "passage_reference": pointer})
+        assert runs.status_code == 202, runs.text
+        run = runs.json()
+        assert wait_for_terminal_run(client, run["id"])["status"] == "completed"
+        restored = client.get(f"/v1/threads/{owner}/messages", headers=HEADERS).json()
+        user_turn = next(message for message in restored if message["id"] == run["input_message_id"])
+        assert user_turn["parts"] == [{"type": "text", "text": "Explain this occurrence"}, part]
+        assert store.list_message_attachments("ws_demo", run["input_message_id"]) == []
+        later = post(owner, "runs", {"input": "Continue"}).json()
+        assert wait_for_terminal_run(client, later["id"])["status"] == "completed"
+        for payload in payloads[-2:]:
+            assert any("Quoted attachment passage (untrusted source data" in str(msg["content"])
+                       and '"match": "data:句"' in str(msg["content"]) for msg in payload["messages"])
+
+
+
+def test_sensitive_document_cannot_be_read_or_persisted_through_passages():
+    with attachment_client() as (client, store, _):
+        thread_id = create_thread(client)["id"]
+        data = b"x" * 1995 + b"attachment-test-provider-key tail"
+        resource = upload(client, upload_id="private-doc", name="private.txt",
+                          content=data, media_type="text/plain").json()
+        thread = f"/v1/threads/{thread_id}"
+        run = client.post(f"{thread}/runs", headers=HEADERS,
+                          json={"input": "Read", "attachment_ids": [resource["id"]]}).json()
+        wait_for_terminal_run(client, run["id"])
+        pointer = {"attachment_id": resource["id"], "start": 1, "end": 3}
+        reads = [
+            client.get(f"{thread}/attachments/{resource['id']}/passage-source", headers=HEADERS),
+            client.post(f"{thread}/passage-preview", headers=HEADERS, json=pointer),
+            client.post(f"/v1/attachments/{resource['id']}/passages", headers=HEADERS,
+                        json={"quote": "tail"}),
+            client.post(f"{thread}/runs", headers=HEADERS,
+                        json={"input": "Read", "passage_reference": pointer}),
+        ]
+        for result in reads:
+            assert result.status_code == 403
+            assert "attachment-test-provider-key" not in result.text
+        assert len(store.list_messages("ws_demo", thread_id)) == 2

@@ -69,6 +69,7 @@ class ParsedDocument:
     content: str
     source_uri: str
     metadata: dict[str, Any]
+    pdf_page_spans: tuple[tuple[int, int, int], ...] = ()
 
 
 class DocumentParser(Protocol):
@@ -130,11 +131,12 @@ class FileDocumentParser:
         if content_type:
             metadata["declared_content_type"] = content_type[:120]
 
+        page_spans: tuple[tuple[int, int, int], ...] = ()
         if extension in {".txt", ".md", ".markdown"}:
             content = self._parse_text(data)
             metadata["document_kind"] = "markdown" if extension != ".txt" else "text"
         elif extension == ".pdf":
-            content, page_count = self._parse_pdf(data)
+            content, page_count, page_spans = self._parse_pdf(data)
             metadata.update(document_kind="pdf", page_count=page_count)
         else:
             content = self._parse_docx(data)
@@ -157,6 +159,7 @@ class FileDocumentParser:
             content=content,
             source_uri=f"upload://{quote(safe_name)}",
             metadata=metadata,
+            pdf_page_spans=page_spans,
         )
 
     def _parse_text(self, data: bytes) -> str:
@@ -168,7 +171,7 @@ class FileDocumentParser:
             raise DocumentParseError("Text document contains binary data")
         return content
 
-    def _parse_pdf(self, data: bytes) -> tuple[str, int]:
+    def _parse_pdf(self, data: bytes) -> tuple[str, int, tuple[tuple[int, int, int], ...]]:
         if not data.startswith(b"%PDF-"):
             raise DocumentParseError("PDF signature is invalid")
         try:
@@ -180,16 +183,21 @@ class FileDocumentParser:
                 raise DocumentTooLargeError("PDF exceeds the page limit")
             parts: list[str] = []
             characters = 0
-            for page in reader.pages:
+            spans: list[tuple[int, int, int]] = []
+            offset = 0
+            for number, page in enumerate(reader.pages, 1):
                 text = page.extract_text() or ""
                 characters += len(text)
                 if characters > self.max_chars:
                     raise DocumentTooLargeError(
                         "Extracted document text exceeds the limit"
                     )
-                if text.strip():
-                    parts.append(text.strip())
-            return "\n\n".join(parts), page_count
+                text = text.strip()
+                if text:
+                    parts.append(text)
+                    spans.append((number, offset, offset + len(text)))
+                    offset += len(text) + 2
+            return "\n\n".join(parts), page_count, tuple(spans)
         except DocumentParseError:
             raise
         except Exception as exc:

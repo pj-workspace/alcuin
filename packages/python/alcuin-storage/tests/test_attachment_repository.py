@@ -261,3 +261,24 @@ def test_in_memory_attachment_binding_matches_atomic_contract() -> None:
             max_total_attachment_bytes=20 * 1024 * 1024,
         )
     assert reused.value.code == "attachment_already_bound"
+
+
+def test_bounded_preview_storage_contract(store: PostgresStore) -> None:
+    for repository in (store, InMemoryAttachmentRepository()):
+        data = "A语B".encode()
+        attachment = create_attachment(repository, upload_id="bounded", content=data)
+        assert repository.get_attachment_preview("ws_other", attachment["id"], 2) is None
+        assert repository.get_attachment_preview("ws_demo", attachment["id"], 2) == {
+            "name": "bounded.txt",
+            "media_type": "text/plain",
+            "kind": "document",
+            "size_bytes": len(data),
+            "content": data[:2],
+        }
+        assert repository.get_attachment_passage_source("ws_other", attachment["id"], 2) is None
+        assert repository.get_attachment_passage_source("ws_demo", attachment["id"], 2) == {
+            "name": "bounded.txt",
+            "kind": "document",
+            "metadata": {"document": {"format": "txt", "extracted_chars": 3}},
+            "extracted_text": "A语",
+        }

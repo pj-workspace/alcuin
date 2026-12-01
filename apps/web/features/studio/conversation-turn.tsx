@@ -11,6 +11,7 @@ import { approvalRecords, type ApprovalDecision } from "@/features/studio/approv
 import { QuestionCard } from "@/features/studio/questions/question-card";
 import { questionRecords } from "@/features/studio/questions/question-model";
 import { SavedCitationReferences } from "./citations/citation-followup";
+import { PassageReferenceButton } from "./attachments/passage-followup";
 import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
 
 export const ConversationTurn = memo(function ConversationTurn({
@@ -42,7 +43,7 @@ export const ConversationTurn = memo(function ConversationTurn({
 }) {
   const { t, locale } = useI18n();
   const approvals = approvalRecords(turn.events, turn.status);
-  const hasUserContent = Boolean(turn.input.trim() || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
+  const hasUserContent = Boolean(turn.input.trim() || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
 
   return (
     <section className="conversation-turn" data-run-id={turn.runId} data-source-current={atOrigin || undefined}
@@ -51,6 +52,7 @@ export const ConversationTurn = memo(function ConversationTurn({
       {hasUserContent && (
         <article className="user-turn" ref={userRef} aria-label={t("You said")}>
           <div className="user-message">
+            {turn.passageReference && <PassageReferenceButton allowFollowup reference={turn.passageReference} />}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}
             <MessageAttachments attachments={turn.attachments} />
@@ -66,6 +68,8 @@ export const ConversationTurn = memo(function ConversationTurn({
             runId={turn.runId}
             running={running}
             assistantText={turn.assistantText}
+            passageReference={turn.status === "completed" ? turn.passageReference : undefined}
+            attachments={turn.status === "completed" ? turn.attachments : undefined}
             onCopy={onCopy}
             interaction={turn.runId && questionRecords(turn.events, turn.status).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
               draftScope={threadId ? { workspaceId, threadId, runId: turn.runId! } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}

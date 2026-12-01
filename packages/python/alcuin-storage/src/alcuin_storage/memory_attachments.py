@@ -100,6 +100,35 @@ class InMemoryAttachmentRepository:
             blob = self.blobs.get((workspace_id, attachment_id))
             return dict(blob) if blob else None
 
+    def get_attachment_passage_source(
+        self, workspace_id: str, attachment_id: str, limit: int
+    ) -> dict[str, Any] | None:
+        with self.lock:
+            blob = self.blobs.get((workspace_id, attachment_id))
+            if blob is None:
+                return None
+            return {
+                "kind": blob["kind"],
+                "name": blob["name"],
+                "metadata": blob["metadata"],
+                "extracted_text": (blob["extracted_text"] or "")[:limit],
+            }
+
+    def get_attachment_preview(
+        self, workspace_id: str, attachment_id: str, limit: int
+    ) -> dict[str, Any] | None:
+        with self.lock:
+            blob = self.blobs.get((workspace_id, attachment_id))
+            if blob is None:
+                return None
+            return {
+                "name": blob["name"],
+                "kind": blob["kind"],
+                "media_type": blob["media_type"],
+                "size_bytes": blob["size_bytes"],
+                "content": blob["content"][:limit],
+            }
+
     def list_message_attachments(
         self,
         workspace_id: str,

@@ -6,7 +6,8 @@ import re
 import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
-from typing import Annotated, Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -51,7 +52,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from .config import Settings, get_settings
-from .attachments import AttachmentService, AttachmentUploadError, public_attachment
+from .document_passages import MAX_SOURCE_CHARS, PassageRequest, PassageResult, PassageSourcePage, locate_passage, passage_excerpt, passage_source_page
+from .attachments import (
+    DOCUMENT_MEDIA_TYPES, TEXT_PREVIEW_BYTES, AttachmentService, AttachmentUploadError, is_previewable_text, public_attachment,
+)
 from .artifact_references import resolve_artifact_references
 from .citation_references import resolve_citation_origin, resolve_citation_passage, resolve_citation_reference
 from alcuin_core.contracts import (
@@ -65,6 +69,8 @@ from alcuin_core.contracts import (
     ArtifactResource,
     ArtifactUpdate,
     AttachmentResource,
+    AttachmentPassage,
+    PassageReferenceInput,
     ApprovalDecision,
     BuiltinEntrypoint,
     EmbedClaims,
@@ -256,6 +262,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Alcuin-Preview-Truncated"],
     )
     app.state.store = repository
     app.state.settings = settings
@@ -640,18 +647,100 @@ def create_app(
             raise missing("Attachment")
         return public_attachment(attachment)
 
+    def passage_source(workspace_id: str, attachment_id: str) -> tuple[str, Any, bool]:
+        source = repository.get_attachment_passage_source(
+            workspace_id, attachment_id, MAX_SOURCE_CHARS + 1
+        )
+        if source is None:
+            raise missing("Attachment")
+        extension = Path(source["name"]).suffix.lower()
+        if source["kind"] != "document" or extension not in DOCUMENT_MEDIA_TYPES:
+            raise HTTPException(415, "Attachment does not support document passage lookup")
+        text = source["extracted_text"]
+        if len(text) > MAX_SOURCE_CHARS:
+            raise HTTPException(413, "Extracted document text exceeds the lookup limit")
+        if not text:
+            raise HTTPException(422, "Attachment has no extracted text")
+        if any(secret and (secret in text or secret in source["name"]) for secret in configured_secrets(settings)):
+            raise HTTPException(403, "Document passages are unavailable for sensitive content")
+        document = source["metadata"].get("document") or {}
+        spans = document.get("page_spans") if extension == ".pdf" else None
+        return text, spans, extension == ".pdf"
+
+    def passage_binding(scope: RequestScope, thread_id: str, attachment_id: str) -> dict:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        binding = repository.get_passage_binding(scope.workspace_id, thread_id, attachment_id)
+        if binding is None:
+            raise missing("Attachment passage")
+        return binding
+
+    @app.get("/v1/threads/{thread_id}/attachments/{attachment_id}/passage-source")
+    def read_thread_passage_source(
+        thread_id: str, attachment_id: str, scope: ScopeDependency, response: Response,
+        offset: Annotated[int, Query(ge=0, le=MAX_SOURCE_CHARS)] = 0,
+    ) -> PassageSourcePage:
+        passage_binding(scope, thread_id, attachment_id)
+        text, _, _ = passage_source(scope.workspace_id, attachment_id)
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            return passage_source_page(text, offset)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def resolve_passage(scope: RequestScope, thread_id: str, pointer: PassageReferenceInput) -> AttachmentPassage:
+        binding = passage_binding(scope, thread_id, pointer.attachment_id)
+        text, spans, pdf = passage_source(scope.workspace_id, pointer.attachment_id)
+        try:
+            excerpt = passage_excerpt(text, pointer.start, pointer.end, spans, pdf=pdf)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return AttachmentPassage(
+            type="attachment_passage", attachment_id=pointer.attachment_id, **binding, **excerpt,
+        )
+
+    @app.post("/v1/threads/{thread_id}/passage-preview")
+    def preview_thread_passage(
+        thread_id: str, payload: PassageReferenceInput, scope: ScopeDependency, response: Response,
+    ) -> AttachmentPassage:
+        response.headers["Cache-Control"] = "private, no-store"
+        return resolve_passage(scope, thread_id, payload)
+
+    @app.post("/v1/attachments/{attachment_id}/passages")
+    def find_attachment_passage(
+        attachment_id: str,
+        payload: PassageRequest,
+        scope: ScopeDependency,
+        response: Response,
+    ) -> PassageResult:
+        require_workspace_operator(scope)
+        text, spans, pdf = passage_source(scope.workspace_id, attachment_id)
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            return locate_passage(text, payload, spans, pdf=pdf)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @app.get("/v1/attachments/{attachment_id}/content")
     async def get_attachment_content(
         attachment_id: str,
         scope: ScopeDependency,
+        preview: bool = False,
     ) -> Response:
         require_workspace_operator(scope)
-        attachment = repository.get_attachment_blob(
-            scope.workspace_id,
-            attachment_id,
-        )
+        if preview:
+            attachment = repository.get_attachment_preview(scope.workspace_id, attachment_id, TEXT_PREVIEW_BYTES)
+        else:
+            attachment = repository.get_attachment_blob(scope.workspace_id, attachment_id)
         if attachment is None:
             raise missing("Attachment")
+        preview_headers = {}
+        if preview:
+            if not is_previewable_text(attachment):
+                raise HTTPException(415, "Only text and Markdown documents support previews")
+            preview_headers["X-Alcuin-Preview-Truncated"] = (
+                "true" if attachment["size_bytes"] > TEXT_PREVIEW_BYTES else "false"
+            )
         disposition = "inline" if attachment["kind"] == "image" else "attachment"
         filename = quote(str(attachment["name"]), safe="")
         return Response(
@@ -659,6 +748,7 @@ def create_app(
             media_type=str(attachment["media_type"]),
             headers={
                 "X-Content-Type-Options": "nosniff",
+                **preview_headers,
                 "Content-Disposition": f"{disposition}; filename*=UTF-8''{filename}",
                 "Cache-Control": "private, no-store",
             },
@@ -1377,6 +1467,8 @@ def create_app(
                 for pointer in payload.citation_references
             )
         message_parts.extend(artifact_references)
+        if payload.passage_reference:
+            message_parts.append(resolve_passage(scope, thread_id, payload.passage_reference).model_dump())
         attachment_texts = {
             str(attachment["id"]): str(blob["extracted_text"])
             for attachment in attachments

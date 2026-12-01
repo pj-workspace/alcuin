@@ -1,0 +1,39 @@
+.reference {
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 8px;
+  max-width: min(100%, 24rem);
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-strong);
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+}
+.reference span, .reference small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reference small { grid-column: 2; color: var(--muted); }
+.reference:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+
+.draft {
+  min-width: 0;
+  margin: 8px 10px 0;
+  padding: 2px 5px;
+  border-inline-start: 2px solid var(--ultramarine);
+  border-radius: 2px 8px 8px 2px;
+  background: color-mix(in srgb, var(--ultramarine) 5%, var(--panel));
+}
+.draftRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.draftRow .reference { max-width: 100%; background: transparent; border: 0; text-align: start; }
+.draftRow .reference:hover { background: var(--ultramarine-soft); }
+.draftRow > span { padding: 4px 9px; overflow-wrap: anywhere; }
+.draft p { margin: 2px 9px 6px; font-size: 12px; color: var(--muted); }
+.draft p button { margin-inline-start: 3px; }
+@media (pointer: coarse) {
+  .draftRow > button, .draft p button { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .draft { animation: stage-passage 180ms var(--ease-out) both; }
+}
+@keyframes stage-passage { from { opacity: 0; transform: translateY(4px); } }

@@ -51,3 +51,53 @@ test("promotes the first input into its created thread and isolates later edits"
   assert.equal(reload().read(thread).text, "first question");
   assert.equal(reload().read(key).text, "different conversation");
 });
+
+test("passage drafts retain the editable question and persist only a scoped source pointer", () => {
+  const { store, contents, reload } = fixture();
+  const pointer = { attachment_id: "file", start: 14, end: 20, name: "report.pdf" };
+  const passage = { ...pointer, type: "attachment_passage" as const, before: "secret before",
+    match: "secret", after: "secret after", page_start: 2, page_end: 2,
+    sha256: "digest", source_message_id: "message" };
+  store.writeText(thread, "Explain this");
+  assert.equal(store.stagePassage(thread, passage), true);
+  const saved = JSON.parse(contents.get(thread)!);
+  assert.deepEqual(saved.passage, pointer);
+  assert.doesNotMatch(contents.get(thread)!, /secret|digest|source_message_id|page_start/);
+  assert.equal(store.stagePassage(thread, { ...passage, end: 21 }), false);
+  const cold = reload();
+  const originalPointer = cold.read(thread).passagePointer!;
+  assert.deepEqual(originalPointer, pointer);
+  assert.equal(cold.read(thread).passage, null);
+  assert.equal(cold.read(key).passagePointer, null);
+  assert.equal(cold.read(thread).text, "Explain this");
+  assert.equal(cold.stagePassage(thread, passage), true);
+  cold.removePassage(thread, originalPointer);
+  assert.equal(cold.read(thread).passage, passage);
+  cold.removePassage(thread, cold.read(thread).passagePointer!);
+  assert.equal(cold.read(thread).passagePointer, null);
+  assert.equal(reload().read(thread).text, "Explain this");
+});
+
+test("confirmed passage replacement is atomic and applies only to the indicated previous source", () => {
+  const { store, reload } = fixture();
+  const first = { attachment_id: "a", start: 0, end: 4, name: "source.txt", type: "attachment_passage" as const,
+    match: "text", before: "", after: "", sha256: "sha", source_message_id: "message", page_start: null, page_end: null };
+  const second = { ...first, start: 10, end: 14 };
+  const third = { ...first, attachment_id: "b" };
+  store.writeText(thread, "My question");
+  store.stagePassage(thread, first);
+  const observed: unknown[] = [];
+  const unsubscribe = store.subscribe(() => observed.push(store.read(thread).passage));
+  assert.equal(store.stagePassage(thread, second), false);
+  assert.equal(store.stagePassage(thread, second, third), false);
+  assert.equal(store.stagePassage(thread, second, first), true);
+  assert.equal(store.stagePassage(thread, third, first), false);
+  assert.deepEqual(observed, [second]);
+  const saved = reload().read(thread);
+  assert.equal(saved.passagePointer?.start, 10);
+  assert.equal(saved.text, "My question");
+  store.removePassage(thread, store.read(thread).passagePointer!);
+  assert.equal(store.stagePassage(thread, third, second), false);
+  assert.equal(store.read(thread).passagePointer, null);
+  unsubscribe();
+});
