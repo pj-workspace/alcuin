@@ -899,6 +899,7 @@ export function StudioView({
             {reviews.length > 0 && <ParkedVoiceReview key={conversationKey} reviews={reviews} triggerRef={reviewTrigger}
               disabled={composerBlocked || Boolean(activeTask) || composerMode !== "chat"}
               onCorrection={(id, position, correction) => voiceReviews.correct(conversationKey, id, position, correction)}
+              onToggleHighlight={(id, position) => voiceReviews.toggleHighlight(conversationKey, id, position)}
               onSelection={(id, excluded) => voiceReviews.select(conversationKey, id, excluded)}
               onDiscard={id => voiceReviews.remove(conversationKey, id)}
               onAdd={(id, text) => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { AudioLines, X } from "lucide-react";
+import { AudioLines, Bookmark, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
@@ -12,6 +12,7 @@ type ReviewProps = {
   reviews: ParkedVoiceTranscript[];
   onSelection: (id: string, excludedPositions: number[]) => void;
   onCorrection: (id: string, position: number, correction: string | undefined) => void;
+  onToggleHighlight: (id: string, position: number) => void;
   onDiscard: (id: string) => void;
   onAdd: (id: string, text: string) => void;
   onAttach: (id: string, excerpt: VoiceExcerpt) => string | null;
@@ -19,7 +20,7 @@ type ReviewProps = {
   triggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
-export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onDiscard, onAdd, onAttach, disabled, triggerRef }: ReviewProps) {
+export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onToggleHighlight, onDiscard, onAdd, onAttach, disabled, triggerRef }: ReviewProps) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const title = zh ? "查看语音转写" : "Review voice transcript";
@@ -49,7 +50,7 @@ export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onDiscar
   function close(toComposer = false) {
     const trigger = entry.current;
     const target = toComposer
-      ? trigger?.closest(".composer")?.querySelector<HTMLTextAreaElement>("textarea")
+      ? trigger?.closest(".composer")?.querySelector<HTMLTextAreaElement>("textarea[data-message-draft-key]")
       : trigger;
     dialog.current?.close();
     setEditing(null);
@@ -75,6 +76,7 @@ export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onDiscar
   });
   const speaker = (role: "user" | "assistant") => role === "user" ? (zh ? "你" : "You") : (zh ? "助手" : "Assistant");
   const selected = review?.turns.filter((turn) => !review.excludedPositions.includes(turn.position)) ?? [];
+  const highlights = new Set(review?.highlightedPositions);
   return <>
     <button type="button" ref={entry} className={styles.entry} aria-label={title} aria-describedby={hintId} aria-haspopup="dialog" onClick={() => {
       setError(null);
@@ -107,13 +109,17 @@ export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onDiscar
           </select>
         </label>}
         <div className={styles.selection}>
-          <span aria-live="polite">{zh ? `已选 ${selected.length}/${review.turns.length} 条` : `${selected.length} of ${review.turns.length} selected`}</span>
+          <span aria-live="polite">{zh ? `已选 ${selected.length}/${review.turns.length} 条` : `${selected.length} of ${review.turns.length} selected`} · {zh ? `${highlights.size} 条重点` : `${highlights.size} highlighted`}</span>
+          <button type="button" disabled={editing !== null || !highlights.size} onClick={() =>
+            onSelection(review.id, review.turns.filter(turn => !highlights.has(turn.position)).map(turn => turn.position))
+          }>{zh ? "仅选重点" : "Select highlights"}</button>
           {selected.length === review.turns.length
             ? <button type="button" disabled={editing !== null} onClick={() => onSelection(review.id, review.turns.map(turn => turn.position))}>{zh ? "取消全选" : "Deselect all"}</button>
             : <button type="button" disabled={editing !== null} onClick={() => onSelection(review.id, [])}>{zh ? "全选" : "Select all"}</button>}
         </div>
         <ol className={styles.turns} key={review.id}>
-          {review.turns.map((turn) => <li key={turn.position}><label>
+          {review.turns.map((turn) => <li key={turn.position} className={turn.correction === undefined && editing !== turn.position ? styles.compactTurn : undefined}>
+            <div className={styles.turnHeader}><label>
             <input type="checkbox" id={titleId + "-check-" + turn.position} aria-label={`${turn.position}. ${speaker(turn.role)}`}
               aria-describedby={editing === turn.position ? undefined : titleId + "-check-" + turn.position + "-words"}
               disabled={editing !== null}
@@ -122,6 +128,13 @@ export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onDiscar
                 : [...review.excludedPositions, turn.position])} />
             <strong>{turn.position}. {speaker(turn.role)}</strong>
           </label>
+            <button type="button" className={styles.highlight} aria-pressed={highlights.has(turn.position)}
+              aria-label={zh ? `标记第 ${turn.position} 条发言为重点` : `Highlight turn ${turn.position}`}
+              title={highlights.has(turn.position) ? (zh ? "取消重点" : "Remove highlight") : (zh ? "标记重点" : "Highlight")}
+              disabled={editing !== null} onClick={() => onToggleHighlight(review.id, turn.position)}>
+              <Bookmark size={16} aria-hidden="true" />
+            </button>
+          </div>
             <VoiceTurnEditor turn={turn} locale={locale} selectionInputId={titleId + "-check-" + turn.position} editing={editing === turn.position}
               disabled={editing !== null && editing !== turn.position}
               onEditingChange={active => setEditing(active ? turn.position : null)}

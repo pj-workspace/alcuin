@@ -25,7 +25,12 @@
 .turns li { padding: 4px 10px 10px; border-radius: 8px; }
 .turns li:has(input:checked) { background: var(--panel); }
 .turns li + li { margin-top: 4px; }
-.turns li > label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.turnHeader { display: flex; align-items: center; gap: 8px; }
+.dialog .highlight { display: grid; place-items: center; min-width: 44px; padding: 0; background: transparent; border-color: transparent; color: var(--muted); }
+.dialog .highlight[aria-pressed="true"] { color: var(--ultramarine); }
+.highlight svg { fill: transparent; }
+.highlight[aria-pressed="true"] svg { fill: currentColor; }
+.turnHeader label { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .turns input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--ultramarine); }
 .turns strong { font-size: 12px; color: var(--muted); }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; padding-block: 10px; border-top: 1px solid var(--line); }
@@ -34,6 +39,8 @@
 .error { margin: 0; color: var(--ink); font-size: 13px; }
 @media (pointer: coarse) { .entry { min-height: 44px; } }
 @media (prefers-reduced-motion: no-preference) {
+  .highlight svg { transition: color 160ms ease, fill 160ms ease, transform 160ms var(--ease-out); }
+  .highlight:active svg { transform: scale(.86); }
   .dialog[open] { animation: appear 160ms ease-out; }
   .dialog[open][data-closing] { animation: depart 150ms ease-in both; }
   .dialog[data-closing]::backdrop { animation: dim 150ms ease-in both; }
@@ -43,6 +50,11 @@
 }
 .entry small { font-size: 11px; border-inline-start: 1px solid var(--line); padding-inline-start: 7px; color: var(--muted); }
 @media (max-width: 600px) {
+  .compactTurn { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; }
+  .compactTurn > .turnHeader + div { display: contents; }
+  .compactTurn > .turnHeader + div > p { grid-column: 1 / -1; grid-row: 2; }
+  .compactTurn > .turnHeader + div > div { grid-column: 2; grid-row: 1; }
+  .compactTurn > .turnHeader + div button { min-height: 44px; min-width: 44px; }
   .dialog { --entry-distance: 14px; inset: auto 0 0; width: 100%; max-width: none; margin: 0; max-height: 90dvh; border-radius: 18px 18px 0 0; border-bottom: 0; }
   .actions { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 }

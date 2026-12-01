@@ -15,7 +15,7 @@ async function createThread(request: APIRequestContext, title: string) {
   return (await res.json()).id as string;
 }
 
-async function mockVoice(page: Page, zh: boolean) {
+async function mockVoice(page: Page, zh: boolean, model = "fixture") {
   const sessions: unknown[] = [];
   const runs: string[] = [];
   const uploads: string[] = [];
@@ -69,13 +69,13 @@ async function mockVoice(page: Page, zh: boolean) {
   });
   await page.route("**/v1/providers", (route) => route.fulfill({
     headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" },
-    json: [{ id: "openai-compatible", configured: true, realtime_voice: true, base_url: "https://api.openai.com/v1", default_model: "fixture", protocol: "chat_completions", models: [], input_modalities: ["text"] }],
+    json: [{ id: "openai-compatible", configured: true, realtime_voice: true, base_url: "https://api.openai.com/v1", default_model: model, protocol: "chat_completions", models: [], input_modalities: ["text"] }],
   }));
   await page.route("**/v1/media/realtime/sessions", async (route) => {
     const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "POST, OPTIONS" };
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     sessions.push(route.request().postDataJSON());
-    return route.fulfill({ headers, status: 201, json: { sdp: "fixture-answer", model: "fixture" } });
+    return route.fulfill({ headers, status: 201, json: { sdp: "fixture-answer", model } });
   });
   return { sessions, runs, uploads };
 }
@@ -818,4 +818,185 @@ test("Studio sends a reviewed voice turn as a source and reopens the correction 
   for (const excluded of [original, firstCorrection, omitted, interrupted]) await expect(source).not.toContainText(excluded);
   await source.screenshot({ path: info.outputPath("reviewed-voice-citation-source.png"), scale: "css", animations: "disabled" });
   expect(runs).toHaveLength(2);
+});
+
+async function emitVoiceEvents(page: Page, ...events: object[]) {
+  await page.evaluate(events => events.forEach(event => window.liveVoiceFixture.emit!(event)), events);
+}
+
+test("Studio carries shift handover highlights from a live call into its saved source", async ({ page, request }, info) => {
+  const zh = info.project.name === "mobile";
+  const theme = zh ? "dark" : "light";
+  await page.emulateMedia({ colorScheme: theme, reducedMotion: zh ? "reduce" : "no-preference" });
+  await page.addInitScript(theme => localStorage.setItem("alcuin-theme", theme), theme);
+  const model = "gpt-realtime";
+  const { uploads, runs } = await mockVoice(page, zh, model);
+  const words = zh ? {
+    title: "晚班交接", other: "明日排班", aside: "先过一遍交接事项。",
+    userStart: "冷库温度", user: "冷库温度已经恢复正常。",
+    aiStart: "请晚班", ai: "请晚班在八点再测一次。",
+    interrupted: "我们还可以把时间改到", extra: "交接本放在值班室。",
+    prompt: "请根据附件整理晚班交接记录。",
+  } : {
+    title: "Evening shift handover", other: "Tomorrow’s rota", aside: "Let’s go over the handover.",
+    userStart: "The cold room", user: "The cold room is back at its usual temperature.",
+    aiStart: "Ask the evening shift", ai: "Ask the evening shift to check it again at eight.",
+    interrupted: "We could move the check to", extra: "The logbook is in the duty office.",
+    prompt: "Prepare the evening handover from the attached notes.",
+  };
+  const other = await createThread(request, words.other);
+  const thread = await createThread(request, words.title);
+  await page.goto(`/studio?thread=${other}`);
+  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  const threadButton = page.getByRole("button", { name: words.title, exact: true }).first();
+  if (!await threadButton.isVisible()) await page.getByRole("button", { name: zh ? "切换侧栏" : "Toggle sidebar", exact: true }).first().click();
+  await threadButton.click();
+  await expect(page).toHaveURL(new RegExp(thread));
+  const call = await openVoiceCall(page, zh);
+  const liveMark = (words: string) => call.getByRole("listitem").filter({ hasText: words })
+    .getByRole("button", { name: zh ? /标记.*重点/ : /Highlight turn/i });
+  await emitVoiceEvents(page,
+    { type: "conversation.item.input_audio_transcription.completed", item_id: "opening", transcript: words.aside },
+    { type: "conversation.item.input_audio_transcription.delta", item_id: "temperature", delta: words.userStart });
+  await liveMark(words.userStart).click();
+  await emitVoiceEvents(page, { type: "conversation.item.input_audio_transcription.completed", item_id: "temperature", transcript: words.user });
+  const userMark = liveMark(words.user);
+  await expect(userMark).toHaveAttribute("aria-pressed", "true");
+  const tapTarget = await userMark.boundingBox();
+  expect(tapTarget?.width).toBeGreaterThanOrEqual(44);
+  expect(tapTarget?.height).toBeGreaterThanOrEqual(44);
+  const iconMotion = await userMark.locator("svg").evaluate(icon => getComputedStyle(icon).transitionDuration);
+  const durationMs = Math.max(...iconMotion.split(",").map(value =>
+    parseFloat(value) * (value.trim().endsWith("ms") ? 1 : 1000)));
+  if (zh) expect(durationMs).toBeLessThan(1);
+  else expect(durationMs).toBe(160);
+  await userMark.focus();
+  await userMark.press("Space");
+  await expect(userMark).toBeFocused();
+  await expect(userMark).toHaveAttribute("aria-pressed", "false");
+  await userMark.click();
+  await emitVoiceEvents(page,
+    { type: "response.created", response: { id: "check", status: "in_progress" } },
+    { type: "output_audio_buffer.started", response_id: "check" },
+    { type: "response.output_audio_transcript.delta", response_id: "check", item_id: "check-time", delta: words.aiStart });
+  await liveMark(words.aiStart).click();
+  await emitVoiceEvents(page,
+    { type: "response.output_audio_transcript.done", response_id: "check", item_id: "check-time", transcript: words.ai },
+    { type: "response.done", response: { id: "check", status: "completed" } },
+    { type: "output_audio_buffer.stopped", response_id: "check" });
+  await expect(liveMark(words.ai)).toHaveAttribute("aria-pressed", "true");
+  await expect(call.getByText(zh ? "已标 2 条重点" : "2 highlighted", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("handover-live.png"), scale: "css" });
+  await emitVoiceEvents(page,
+    { type: "conversation.item.input_audio_transcription.completed", item_id: "logbook", transcript: words.extra },
+    { type: "response.created", response: { id: "change", status: "in_progress" } },
+    { type: "output_audio_buffer.started", response_id: "change" },
+    { type: "response.output_audio_transcript.delta", response_id: "change", item_id: "reschedule", delta: words.interrupted });
+  await liveMark(words.interrupted).click();
+  await call.getByRole("button", { name: zh ? "打断回复" : "Interrupt reply", exact: true }).click();
+  await call.getByRole("button", { name: zh ? "结束通话" : "End call", exact: true }).click();
+  const choice = (panel: Locator, text: string) => panel.getByRole("listitem").filter({ hasText: text }).getByRole("checkbox");
+  const bulk = (panel: Locator) => panel.getByRole("button", { name: zh ? "仅选重点" : "Select highlights", exact: true });
+  await expect(call.getByRole("checkbox")).toHaveCount(4);
+  await expect(call.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await expect(choice(call, words.user)).toBeChecked();
+  await expect(choice(call, words.ai)).toBeChecked();
+  await expect(call).not.toContainText(words.interrupted);
+  await choice(call, words.extra).check();
+  await choice(call, words.ai).uncheck();
+  await bulk(call).click();
+  await expect(choice(call, words.extra)).not.toBeChecked();
+  await expect(choice(call, words.ai)).toBeChecked();
+  await choice(call, words.extra).check();
+  await call.getByRole("button", { name: zh ? "关闭语音通话" : "Close voice call" }).click();
+  const label = zh ? "查看语音转写" : "Review voice transcript";
+  const entry = page.getByRole("button", { name: label, exact: true });
+  await entry.click();
+  const review = page.getByRole("dialog", { name: label, exact: true });
+  const parkedMark = (text: string) => review.getByRole("listitem").filter({ hasText: text })
+    .getByRole("button", { name: zh ? /标记.*重点/ : /Highlight turn/i });
+  await expect(choice(review, words.extra)).toBeChecked();
+  await expect(parkedMark(words.extra)).toHaveAttribute("aria-pressed", "false");
+  await parkedMark(words.extra).click();
+  await choice(review, words.extra).uncheck();
+  await review.getByRole("button", { name: zh ? "关闭审阅" : "Close review" }).click();
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(other));
+  await expect(entry).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(new RegExp(thread));
+  await entry.click();
+  await expect(parkedMark(words.extra)).toHaveAttribute("aria-pressed", "true");
+  await expect(choice(review, words.extra)).not.toBeChecked();
+  await bulk(review).click();
+  await expect(choice(review, words.extra)).toBeChecked();
+  await parkedMark(words.extra).click();
+  await bulk(review).click();
+  await expect(review.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await expect(choice(review, words.user)).toBeChecked();
+  await expect(choice(review, words.ai)).toBeChecked();
+  if (zh) {
+    const row = review.getByRole("listitem").filter({ hasText: words.user });
+    const edit = await row.getByRole("button", { name: "校对转写", exact: true }).boundingBox();
+    const mark = await parkedMark(words.user).boundingBox();
+    expect(edit?.height).toBeGreaterThanOrEqual(44);
+    expect(mark?.height).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(edit!.y - mark!.y)).toBeLessThan(3);
+  }
+  await page.screenshot({ path: info.outputPath("handover-review.png"), scale: "css" });
+  expect(uploads).toHaveLength(0);
+  expect(runs).toHaveLength(0);
+  const api = "http://localhost:8100/v1";
+  const uploading = page.waitForResponse(r => r.url() === api + "/attachments" && r.request().method() === "POST");
+  await review.getByRole("button", { name: zh ? "作为来源附件" : "Attach as a source" }).click();
+  const uploaded = await uploading;
+  expect(uploaded.status()).toBe(201);
+  const attachment = await uploaded.json();
+  const content = await request.get(`${api}/attachments/${attachment.id}/content`, { headers: { "X-Alcuin-Workspace": "ws_demo" } });
+  expect(content.status()).toBe(200);
+  const excerpt = await content.text();
+  expect(excerpt).toContain((zh ? "语音模型" : "Voice model") + " · " + model);
+  expect(excerpt).toMatch(/(?:通话开始时间|Call started) · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/);
+  expect(excerpt.trimEnd().split("\n\n").slice(1)).toEqual([
+    `2. ${zh ? "你" : "You"}\n  ${words.user}`,
+    `3. ${zh ? "助手" : "Assistant"}\n  ${words.ai}`,
+  ]);
+  const draft = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
+  await draft.fill(words.prompt);
+  const sending = page.waitForResponse(r => r.url() === `${api}/threads/${thread}/runs` && r.request().method() === "POST");
+  await page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }).click();
+  const sent = await sending;
+  expect(sent.status()).toBe(202);
+  expect(sent.request().postDataJSON()).toMatchObject({ input: words.prompt, attachment_ids: [attachment.id] });
+  await page.reload();
+  const message = page.locator(".user-message").filter({ hasText: words.prompt });
+  await message.getByRole("button", { name: (zh ? "预览 " : "Preview ") + attachment.name, exact: true }).click();
+  const saved = page.getByRole("dialog", { name: attachment.name, exact: true });
+  await expect(saved).toContainText(words.user);
+  await expect(saved).toContainText(words.ai);
+  await expect(saved).not.toContainText(words.extra);
+  await page.screenshot({ path: info.outputPath("handover-saved.png"), scale: "css" });
+});
+
+test("losing the only highlighted reply leaves other handover turns unselected", async ({ page, request }, info) => {
+  const zh = info.project.name === "mobile";
+  await mockVoice(page, zh, "gpt-realtime");
+  const thread = await createThread(request, zh ? "夜班巡检" : "Night shift checks");
+  await page.goto(`/studio?thread=${thread}`);
+  const call = await openVoiceCall(page, zh);
+  const user = zh ? "夜班几点巡检？" : "When is the night shift inspection?";
+  const partial = zh ? "可能在九点" : "It may be at nine";
+  await emitVoiceEvents(page,
+    { type: "conversation.item.input_audio_transcription.completed", item_id: "time", transcript: user },
+    { type: "response.created", response: { id: "schedule", status: "in_progress" } },
+    { type: "output_audio_buffer.started", response_id: "schedule" },
+    { type: "response.output_audio_transcript.delta", response_id: "schedule", item_id: "estimate", delta: partial });
+  await call.getByRole("listitem").filter({ hasText: partial }).getByRole("button", { name: zh ? /标记.*重点/ : /Highlight turn/i }).click();
+  await call.getByRole("button", { name: zh ? "打断回复" : "Interrupt reply", exact: true }).click();
+  await call.getByRole("button", { name: zh ? "结束通话" : "End call", exact: true }).click();
+  await expect(call.getByRole("checkbox")).toHaveCount(1);
+  await expect(call.getByRole("checkbox")).not.toBeChecked();
+  await expect(call).toContainText(user);
+  await expect(call).not.toContainText(partial);
+  await expect(call.getByRole("button", { name: zh ? "作为来源附件" : "Attach as a source" })).toBeDisabled();
 });

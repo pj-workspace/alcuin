@@ -1,7 +1,7 @@
 "use client";
 
 import type { Thread } from "@alcuin/contracts";
-import { CircleStop, Mic, MicOff, Phone, PhoneOff, X } from "lucide-react";
+import { Bookmark, CircleStop, Mic, MicOff, Phone, PhoneOff, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
@@ -18,7 +18,7 @@ const copy = {
     interrupt: "Interrupt reply", muteShort: "Mute", unmuteShort: "Unmute", preparingReply: "Assistant preparing a reply", userSpeaking: "You’re speaking",
     closeHint: "Closing stops the microphone immediately. You can review completed speech in the message composer.",
     transcript: "Live transcript", user: "You", assistant: "Assistant", interrupted: "Interrupted", partial: "In progress", start: "Start call", retry: "Reconnect", mute: "Mute microphone", unmute: "Unmute microphone", end: "End call", add: "Add transcript to draft",
-    attach: "Attach as a source", selectAll: "Select all", clear: "Clear selection", selected: "selected", awaiting: "Your conversation will appear here as you speak.", empty: "There is no transcript for this call.",
+    highlight: "Highlight turn", highlighted: "Highlighted", selectHighlights: "Select highlights", attach: "Attach as a source", selectAll: "Select all", clear: "Clear selection", selected: "selected", awaiting: "Your conversation will appear here as you speak.", empty: "There is no transcript for this call.",
     microphone_denied: "Allow microphone access in your browser, then try again.", unavailable: "Live voice is unavailable. Check the microphone, browser and voice provider settings.", connection_failed: "The connection failed. Check your connection and try again.", timeout: "The connection timed out. Try reconnecting.", playback_failed: "Audio playback was blocked. Check your browser’s audio settings and reconnect.",
   },
   zh: {
@@ -27,7 +27,7 @@ const copy = {
     interrupt: "打断回复", muteShort: "静音", unmuteShort: "取消静音", preparingReply: "助手正在准备回复", userSpeaking: "你正在说话",
     closeHint: "关闭后会立即停用麦克风。你可以回到消息输入框审阅已完成的发言。",
     transcript: "实时转写", user: "你", assistant: "助手", interrupted: "已中断", partial: "转写中", start: "开始通话", retry: "重新连接", mute: "麦克风静音", unmute: "取消麦克风静音", end: "结束通话", add: "将转写加入草稿",
-    attach: "作为来源附件", selectAll: "全选", clear: "清空选择", selected: "已选", awaiting: "说话后，双方的对话将显示在这里。", empty: "本次通话没有转写内容。",
+    highlight: "标记重点", highlighted: "已标重点", selectHighlights: "仅选重点", attach: "作为来源附件", selectAll: "全选", clear: "清空选择", selected: "已选", awaiting: "说话后，双方的对话将显示在这里。", empty: "本次通话没有转写内容。",
     microphone_denied: "请在浏览器中允许使用麦克风，然后重试。", unavailable: "实时语音暂不可用，请检查麦克风、浏览器及语音服务配置。", connection_failed: "连接失败，请检查网络后重新连接。", timeout: "连接超时，请重新连接。", playback_failed: "浏览器阻止了音频播放，请检查声音设置后重新连接。",
   },
 };
@@ -42,10 +42,11 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const { locale } = useI18n();
   const words = copy[locale];
   const audioRef = useRef<HTMLAudioElement>(null);
-  const { status: callStatus, session, activity, transcript: turns, muted, error, userSpeaking, canInterrupt, interrupt, start: connect, end: disconnect, toggleMute } = useRealtimeVoice(audioRef);
+  const { status: callStatus, session, activity, transcript: turns, completedTranscript, muted, error, userSpeaking, canInterrupt, interrupt, start: connect, end: disconnect, toggleMute } = useRealtimeVoice(audioRef);
   const [preparing, setPreparing] = useState(false);
   const [prepareFailed, setPrepareFailed] = useState(false);
-  const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const [highlights, setHighlights] = useState<Set<string>>(() => new Set());
+  const [manualExclusions, setExcluded] = useState<Set<string> | null>(null);
   const [corrections, setCorrections] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [editing, setEditing] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -67,7 +68,9 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const reviewTurn = (turn: (typeof turns)[number], index: number) => ({
     position: index + 1, role: turn.role, text: turn.text, correction: corrections.get(turn.id),
   });
-  const selected = transcript.flatMap((turn, index) => excluded.has(turn.id) ? [] : [reviewTurn(turn, index)]);
+  const isExcluded = (id: string) => manualExclusions?.has(id) ?? (highlights.size > 0 && !highlights.has(id));
+  const selected = transcript.flatMap((turn, index) => isExcluded(turn.id) ? [] : [reviewTurn(turn, index)]);
+  const visibleHighlights = transcript.filter(turn => highlights.has(turn.id)).length;
   const replying = callStatus === "connected" && !userSpeaking && (activity === "speaking" || canInterrupt);
   const activityLabel = userSpeaking ? words.userSpeaking : activity === "speaking" ? words.speaking :
     canInterrupt ? words.preparingReply : muted ? words.muted : words.listening;
@@ -112,7 +115,8 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
       if (attempt.signal.aborted) return;
       if (callStatus === "error") park();
       setPreparing(false);
-      setExcluded(new Set());
+      setExcluded(null);
+      setHighlights(new Set());
       setCorrections(new Map());
       setEditing(null);
       setAttachError(null);
@@ -138,14 +142,15 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
 
   function park() {
     if (!session || parked.current === session) return false;
-    const completed = turns.filter((turn) => turn.status === "completed" && turn.text.trim());
+    const completed = completedTranscript();
     if (!completed.length) return false;
     parked.current = session;
     onPark({
       ...session,
       interruptedReply,
+      ...(highlights.size ? { highlightedPositions: completed.flatMap((turn, index) => highlights.has(turn.id) ? [index + 1] : []) } : {}),
       turns: completed.map(reviewTurn),
-    }, completed.flatMap((turn, index) => excluded.has(turn.id) ? [index + 1] : []));
+    }, completed.flatMap((turn, index) => isExcluded(turn.id) ? [index + 1] : []));
     return true;
   }
 
@@ -189,13 +194,24 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
         {prepareFailed && <p role="alert" className={styles.note}>{words.connection_failed}</p>}
         {error && <p role="alert" className={styles.note}>{words[error]}</p>}
         {(active || finished) && <section className={styles.transcript}>
-          <h3>{finished && transcript.length ? (locale === "zh" ? "选择要保留的发言" : "Choose what to keep") : words.transcript}</h3>
+          <div className={styles.transcriptHeading}>
+            <h3>{finished && transcript.length ? (locale === "zh" ? "选择要保留的发言" : "Choose what to keep") : words.transcript}</h3>
+            {active && transcript.length > 0 && <span className={styles.markHint} data-marked={visibleHighlights > 0} aria-live="polite" aria-atomic="true">
+              {visibleHighlights
+                ? (locale === "zh" ? `已标 ${visibleHighlights} 条重点` : `${visibleHighlights} highlighted`)
+                : (locale === "zh" ? "点书签标重点" : "Tap a bookmark to highlight")}
+            </span>}
+          </div>
           {finished && transcript.length > 0 && <div className={styles.selection}>
             <span aria-live="polite">{locale === "zh" ? `${words.selected} ${selected.length}/${transcript.length} 条` : `${selected.length} of ${transcript.length} ${words.selected}`}</span>
             <button type="button" disabled={editing !== null || selected.length === transcript.length} onClick={() => {
               setAttachError(null);
               setExcluded(new Set());
             }}>{words.selectAll}</button>
+            {highlights.size > 0 && <button type="button" disabled={editing !== null || transcript.every(turn => !isExcluded(turn.id) === highlights.has(turn.id))} onClick={() => {
+              setAttachError(null);
+              setExcluded(null);
+            }}>{words.selectHighlights}</button>}
             <button type="button" disabled={editing !== null || !selected.length} onClick={() => {
               setAttachError(null);
               setExcluded(new Set(transcript.map((turn) => turn.id)));
@@ -203,15 +219,16 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
           </div>}
           {transcript.length ? <ol ref={log} data-review={finished} onScroll={() => { const el = log.current; if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
             {transcript.map((turn, index) => <li key={turn.id} data-speaker={turn.role}>{finished && <input
-              id={id + "-check-" + index} type="checkbox" disabled={editing !== null} checked={!excluded.has(turn.id)} aria-label={words[turn.role] + (locale === "zh" ? "：" : ": ") + effectiveVoiceText(reviewTurn(turn, index))}
+              id={id + "-check-" + index} type="checkbox" disabled={editing !== null} checked={!isExcluded(turn.id)} aria-label={words[turn.role] + (locale === "zh" ? "：" : ": ") + effectiveVoiceText(reviewTurn(turn, index))}
               onChange={() => {
                 setAttachError(null);
                 setExcluded((previous) => {
-                  const next = new Set(previous);
+                  const next = new Set(previous ?? transcript.filter(item => isExcluded(item.id)).map(item => item.id));
                   if (!next.delete(turn.id)) next.add(turn.id);
                   return next;
                 });
               }} />}<div id={id + "-turn-" + index}><strong>{words[turn.role]}</strong>
+              {finished && highlights.has(turn.id) && <span className={styles.marked} role="img" aria-label={words.highlighted}><Bookmark size={13} fill="currentColor" aria-hidden /></span>}
               {turn.status !== "completed" && <small>{turn.status === "interrupted" ? words.interrupted : finished ? words.interrupted : words.partial}</small>}{finished ? <VoiceTurnEditor
                 turn={reviewTurn(turn, index)} locale={locale} selectionInputId={id + "-check-" + index}
                 editing={editing === turn.id} disabled={editing !== null && editing !== turn.id}
@@ -224,7 +241,16 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
                     else next.set(turn.id, correction);
                     return next;
                   });
-                }} /> : <p>{turn.text}</p>}</div></li>)}
+                }} /> : <p>{turn.text}</p>}</div>
+              {!finished && turn.status !== "interrupted" && <button type="button" className={styles.bookmark}
+                aria-label={words.highlight} aria-describedby={id + "-turn-" + index} aria-pressed={highlights.has(turn.id)}
+                title={highlights.has(turn.id) ? (locale === "zh" ? "取消重点" : "Remove highlight") : words.highlight}
+                onClick={() => setHighlights(previous => {
+                  const next = new Set(previous);
+                  if (!next.delete(turn.id)) next.add(turn.id);
+                  return next;
+                })}><Bookmark size={16} aria-hidden /></button>}
+            </li>)}
           </ol> : <p>{finished ? words.empty : words.awaiting}</p>}
         </section>}
         {finished && (interruptedReply || transcript.length > 0) && <p className={styles.note}>

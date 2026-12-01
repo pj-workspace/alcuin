@@ -47,11 +47,17 @@ export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
   const [error, setError] = useState<VoiceError | null>(null);
   const [events, setEvents] = useState(initialRealtimeEvents);
   const transcript = useMemo(() => visibleTranscript(events), [events]);
+  const finalEvents = useRef(events);
+  const completedTranscript = useCallback(() => {
+    const current = active.current?.events ?? finalEvents.current;
+    return visibleTranscript(current).filter(turn => turn.status === "completed" && turn.text.trim());
+  }, []);
   const finish = useCallback((call: Call, reason?: VoiceError) => {
     if (active.current !== call) return;
     active.current = null;
     dispose(call);
-    setEvents(finishRealtimeEvents(call.events));
+    finalEvents.current = finishRealtimeEvents(call.events);
+    setEvents(finalEvents.current);
     setError(reason ?? null);
     setMuted(false);
     setStatus(reason ? "error" : "ended");
@@ -63,7 +69,10 @@ export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
       window.removeEventListener("pagehide", end);
       const call = active.current;
       active.current = null;
-      if (call) dispose(call);
+      if (call) {
+        finalEvents.current = finishRealtimeEvents(call.events);
+        dispose(call);
+      }
     };
   }, [end]);
 
@@ -72,6 +81,7 @@ export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
     const call: Call = { abort: new AbortController(), events: initialRealtimeEvents(), cancelRequests: new Set() };
     const startedAt = new Date().toISOString();
     active.current = call;
+    finalEvents.current = call.events;
     setSession(null);
     const alive = () => active.current === call;
     setEvents(call.events);
@@ -184,5 +194,5 @@ export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
   }, []);
   const canInterrupt = status === "connected" && Boolean(events.generating || events.playing);
   const userSpeaking = status === "connected" && !muted && events.speakingItem !== null;
-  return { status, session, userSpeaking, canInterrupt, interrupt, activity: events.activity, transcript, muted, error, start, end, toggleMute };
+  return { status, session, userSpeaking, canInterrupt, interrupt, activity: events.activity, transcript, completedTranscript, muted, error, start, end, toggleMute };
 }

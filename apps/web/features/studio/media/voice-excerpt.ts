@@ -6,7 +6,17 @@ export type VoiceExcerpt = {
   turns: Array<{ position: number; role: "user" | "assistant"; text: string; correction?: string }>;
 };
 
-export type VoiceCallReview = VoiceExcerpt & { interruptedReply?: boolean };
+export type VoiceCallReview = VoiceExcerpt & {
+  interruptedReply?: boolean;
+  highlightedPositions?: number[];
+};
+
+export function toggleVoiceHighlight<T extends VoiceCallReview>(review: T, position: number): T {
+  if (!review.turns.some(turn => turn.position === position)) return review;
+  const marked = new Set(review.highlightedPositions);
+  if (!marked.delete(position)) marked.add(position);
+  return { ...review, highlightedPositions: review.turns.filter(turn => marked.has(turn.position)).map(turn => turn.position) };
+}
 
 export type ParkedVoiceTranscript = VoiceCallReview & {
   id: string;
