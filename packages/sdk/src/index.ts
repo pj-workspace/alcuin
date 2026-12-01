@@ -179,6 +179,12 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
     }),
   getRunCitations: (runId: string) => request<ExecutionEvent[]>(`/v1/runs/${resourceId(runId)}/citations`),
+  rewritePreview: (runId: string, signal?: AbortSignal) =>
+    request<{ artifact_id: string; source_version: number; replacement: string }>(`/v1/runs/${resourceId(runId)}/rewrite-preview`, { cache: "no-store", signal }),
+  rewriteReceipt: (runId: string, signal?: AbortSignal) =>
+    request<{ artifact_id: string; applied_version: number } | null>(`/v1/runs/${resourceId(runId)}/rewrite-receipt`, { cache: "no-store", signal }),
+  applyRewrite: (runId: string, signal?: AbortSignal) => request<{ artifact_id: string; applied_version: number }>(
+    `/v1/runs/${resourceId(runId)}/apply-rewrite`, { method: "POST", signal }),
   getTask: (taskId: string) => request<Task>(`/v1/tasks/${resourceId(taskId)}`),
   listTasks: (options: { threadId?: string; statuses?: Task["status"][]; limit?: number } = {}) => {
     const search = new URLSearchParams();
@@ -249,7 +255,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         input,
         attachment_ids: attachmentIds,
         ...(runOptions.artifactReferences === undefined ? {} : {
-          artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version }) => ({ artifact_id, expected_version })),
+          artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version, selection }) => ({
+            artifact_id, expected_version,
+            ...(selection ? { selection: { start: selection.start, end: selection.end } } : {}),
+          })),
         }),
         ...(runOptions.passageReference ? { passage_reference: passagePointer(runOptions.passageReference) } : {}),
         ...(runOptions.citationReferences?.length ? { citation_references: runOptions.citationReferences.map(citationPointer) } : {}),
@@ -322,8 +331,8 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     const search = new URLSearchParams({ limit: String(limit) });
     return request<ArtifactResource[]>(`/v1/threads/${resourceId(threadId)}/artifacts?${search}`);
   },
-  getArtifact: (artifactId: string) =>
-    request<ArtifactResource>(`/v1/artifacts/${resourceId(artifactId)}`),
+  getArtifact: (artifactId: string, signal?: AbortSignal) =>
+    request<ArtifactResource>(`/v1/artifacts/${resourceId(artifactId)}`, { cache: "no-store", signal }),
   downloadArtifact: async (artifactId: string, format: "docx" | "html" | "md") => {
     const query = new URLSearchParams({ format });
     const response = await fetchImpl(`${baseUrl}/v1/artifacts/${resourceId(artifactId)}/download?${query}`, {

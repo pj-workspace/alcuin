@@ -344,6 +344,7 @@ const zh = {
   "System instructions": "系统指令",
   "{count} / 20,000 characters": "{count} / 20,000 字符",
   "Keep domain behavior in extensions. The core definition should describe intent, policies, and output expectations.": "领域行为应放在扩展中；核心定义只描述目标、策略和输出预期。",
+  "Show in document": "查看引文原文",
   "Provider adapter": "模型提供方适配器",
   "Generic OpenAI-compatible": "通用 OpenAI 兼容接口",
   "Provider-specific protocols stay behind the stable AgentRuntime interface.": "提供方协议封装在稳定的 AgentRuntime 接口之后。",

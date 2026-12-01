@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown, { type ExtraProps } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { remarkCitationMarkers } from "../../features/studio/citations/citation-model.ts";
+import { prepareArtifactMarkdown } from "./markdown.ts";
+import { artifactSourceBlocks } from "./markdown-source-blocks.ts";
+import { markdownDomRange, markdownVisibleOverlap } from "./markdown-dom-range.ts";
+
+function render(content: string) {
+  const { markdown, sourceOffset } = prepareArtifactMarkdown(content);
+  const blocks: Element[] = [];
+  const endpoints: unknown[] = [];
+  const range = { setStart: (node: Text, offset: number) => endpoints.push([node.data, offset]),
+    setEnd: (node: Text, offset: number) => endpoints.push([node.data, offset]) };
+  type ElementNode = NonNullable<ExtraProps["node"]>;
+  function dom(node: ElementNode) {
+    const childNodes: unknown[] = node.children.map(child => child.type === "element" ? dom(child) :
+      { nodeType: 3, data: child.type === "text" ? child.value : "" });
+    const block = { nodeType: 1, localName: node.tagName, childNodes,
+      getAttribute: (name: string) => node.properties[name] === undefined ? null : String(node.properties[name]),
+      ownerDocument: { createRange: () => range } } as unknown as Element;
+    if ("data-source-start" in node.properties) blocks.push(block);
+    return block;
+  }
+  const inspect = () => (root: Pick<ElementNode, "children">) => {
+    for (const child of root.children) if (child.type === "element") dom(child);
+  };
+  renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkCitationMarkers],
+    rehypePlugins: [artifactSourceBlocks(sourceOffset, content), inspect] }, markdown));
+  return { blocks, endpoints, range };
+}
+
+test("repeated text and punctuation use the requested UTF-16 occurrence", () => {
+  const content = "head\r\n\r\n😀重复 重复。";
+  const { blocks, endpoints, range } = render(content);
+  const block = blocks[1]!;
+  assert.equal(block.getAttribute("data-source-runs"), null);
+  const at = content.lastIndexOf("重复");
+  assert.equal(markdownDomRange(block, content, at, content.length), range);
+  assert.deepEqual(endpoints, [["😀重复 重复。", 5], ["😀重复 重复。", 8]]);
+  assert.ok(markdownVisibleOverlap(block, content.length - 1, content.length));
+});
+
+test("strikethrough and link labels retain identity, destinations and citation controls stay hidden", () => {
+  const content = "again ~~again~~ [again](https://a.co/again) [[cite:again]] again";
+  const { blocks: [block], endpoints, range } = render(content);
+  const strike = content.indexOf("~~") + 2;
+  const label = content.indexOf("[") + 1;
+  assert.equal(markdownDomRange(block!, content, strike, label + 5), range);
+  assert.deepEqual(endpoints, [["again", 0], ["again", 5]]);
+  const target = content.indexOf("https:");
+  const marker = content.indexOf("[[");
+  assert.equal(markdownVisibleOverlap(block!, target, target + 5), false);
+  assert.equal(markdownVisibleOverlap(block!, marker, marker + 14), false);
+  assert.ok(markdownDomRange(block!, content, content.lastIndexOf("again"), content.length));
+});
+
+test("fenced and inline code keep literal link syntax visible", () => {
+  const content = "```md\r\n](url)\r\n```\r\n\r\n`](url)`";
+  const { blocks } = render(content);
+  for (const [i, offset] of [content.indexOf("url"), content.lastIndexOf("url")].entries()) {
+    assert.ok(markdownVisibleOverlap(blocks[i]!, offset, offset + 3));
+    assert.ok(markdownDomRange(blocks[i]!, content, offset, offset + 3));
+  }
+});
+
+test("decoded entity has visible block overlap, without an invented character offset", () => {
+  const content = "before &amp; after";
+  const { blocks: [block] } = render(content);
+  assert.ok(markdownVisibleOverlap(block!, 7, 12));
+  assert.equal(markdownDomRange(block!, content, 7, 12), null);
+});

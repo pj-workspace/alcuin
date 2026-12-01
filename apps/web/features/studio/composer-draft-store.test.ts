@@ -101,3 +101,21 @@ test("confirmed passage replacement is atomic and applies only to the indicated 
   assert.equal(store.read(thread).passagePointer, null);
   unsubscribe();
 });
+
+test("rewrite drafts persist scoped version and offsets while keeping document text in memory", () => {
+  const { store, contents, reload } = fixture();
+  const reference = {
+    type: "artifact_reference" as const, artifact_id: "artifact", title: "Notice", version: 3,
+    selection: { start: 0, end: 4 }, content: "Private source text", sha256: "",
+    content_type: "text/markdown" as const, source_run_id: "run",
+  };
+  store.setDocument(thread, reference);
+  assert.equal(store.read(thread).reference, reference);
+  assert.doesNotMatch(contents.get(thread)!, /Private source text/);
+  assert.equal(reload().read(thread).reference, null);
+  assert.deepEqual(reload().read(thread).rewriteSource, {
+    kind: "artifact", artifact_id: "artifact", name: "Notice", version: 3, selection: { start: 0, end: 4 },
+  });
+  store.setDocument(thread, null);
+  assert.equal(contents.has(thread), false);
+});

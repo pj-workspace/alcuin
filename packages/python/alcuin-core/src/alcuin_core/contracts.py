@@ -202,11 +202,6 @@ class RequestedToolCall(StrictModel):
         return self
 
 
-class ArtifactReferenceInput(StrictModel):
-    artifact_id: str = Field(min_length=1, max_length=200)
-    expected_version: int = Field(gt=0, strict=True)
-
-
 def citation_locator_kind(locator: str) -> str | None:
     """Classify a recorded locator without connecting to it or resolving DNS."""
     if len(locator) > 4096 or "\\" in locator or any(
@@ -290,6 +285,39 @@ class CitationOrigin(StrictModel):
     reference: CitationReference
     question: str
     hops: int = Field(ge=0)
+
+
+class ArtifactSelection(StrictModel):
+    """Half-open UTF-16 code unit offsets in an immutable Markdown snapshot."""
+
+    start: int = Field(ge=0, lt=100_000, strict=True)
+    end: int = Field(gt=0, le=100_000, strict=True)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "ArtifactSelection":
+        if not 0 < self.end - self.start <= 16_384:
+            raise ValueError("Select between 1 and 16384 UTF-16 code units")
+        return self
+
+    def selected_text(self, content: str, content_type: str) -> str:
+        if content_type != "text/markdown":
+            raise ValueError("Only Markdown documents support passage rewrites")
+        encoded = content.encode("utf-16-le")
+        if self.end * 2 > len(encoded):
+            raise ValueError("Selection exceeds the saved document")
+        try:
+            text = encoded[self.start * 2:self.end * 2].decode("utf-16-le")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Selection splits a Unicode character") from exc
+        if not text.strip():
+            raise ValueError("Select a passage containing text")
+        return text
+
+
+class ArtifactReferenceInput(StrictModel):
+    artifact_id: str = Field(min_length=1, max_length=200)
+    expected_version: int = Field(gt=0, strict=True)
+    selection: ArtifactSelection | None = None
 
 
 PASSAGE_MATCH_CHARS = 16_384

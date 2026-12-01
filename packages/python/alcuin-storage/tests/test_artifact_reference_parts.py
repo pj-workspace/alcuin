@@ -45,3 +45,12 @@ def test_snapshot_cannot_bypass_structure_hash_size_or_metadata_checks(changes):
 def test_existing_inline_data_and_nested_data_url_guards_remain(part):
     with pytest.raises(ValueError):
         SqlRepository._validate_persisted_parts([reference(), part])
+
+
+def test_selection_validated_against_immutable_snapshot():
+    part = reference(content="A🐈选", content_type="text/markdown", selection={"start": 1, "end": 3})
+    SqlRepository._validate_persisted_parts([part])
+    for changes in ({"content_type": "text/plain"}, {"selection": {"start": 1, "end": 2}},
+                    {"selection": {"start": 1, "end": 5}}, {"selection": None}):
+        with pytest.raises(ValueError):
+            SqlRepository._validate_persisted_parts([{**part, **changes}])

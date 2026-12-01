@@ -6,13 +6,15 @@ import remarkGfm from "remark-gfm";
 import { clsx } from "clsx";
 import { createContext, memo, useContext, useMemo, type ComponentProps, type ReactNode } from "react";
 
-import { preprocessMarkdown } from "@/shared/lib/markdown";
+import { artifactSourceBlocks } from "@/shared/lib/markdown-source-blocks";
+import { prepareArtifactMarkdown, preprocessMarkdown } from "@/shared/lib/markdown";
 
 type LinkRenderer = (link: { href?: string; children: ReactNode }) => ReactNode | undefined;
 const LinkRendererContext = createContext<LinkRenderer | undefined>(undefined);
 export const MarkdownQuoteAction = createContext<((quote: string) => ReactNode) | undefined>(undefined);
 type ParserProps = {
   content: string;
+  withSourcePositions?: boolean;
   remarkPlugins?: NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
   urlTransform?: Parameters<typeof ReactMarkdown>[0]["urlTransform"];
 };
@@ -58,10 +60,12 @@ const components: Components = {
 
 // Source metadata and popover state flow to MarkdownLink through context. They
 // do not invalidate the Markdown syntax tree or replace its existing anchors.
-const ParsedMarkdown = memo(function ParsedMarkdown({ content, remarkPlugins = noPlugins, urlTransform }: ParserProps) {
+const ParsedMarkdown = memo(function ParsedMarkdown({ content, withSourcePositions, remarkPlugins = noPlugins, urlTransform }: ParserProps) {
   const plugins = useMemo(() => [remarkGfm, ...remarkPlugins], [remarkPlugins]);
-  return <ReactMarkdown remarkPlugins={plugins} urlTransform={urlTransform} components={components}>
-    {preprocessMarkdown(content)}
+  const prepared = useMemo(() => withSourcePositions ? prepareArtifactMarkdown(content) : undefined, [withSourcePositions, content]);
+  const sourcePlugins = useMemo(() => prepared ? [artifactSourceBlocks(prepared.sourceOffset, content)] : undefined, [prepared, content]);
+  return <ReactMarkdown rehypePlugins={sourcePlugins} remarkPlugins={plugins} urlTransform={urlTransform} components={components}>
+    {prepared?.markdown ?? preprocessMarkdown(content)}
   </ReactMarkdown>;
 });
 
@@ -69,16 +73,18 @@ export function MarkdownContent({
   content,
   variant = "answer",
   renderLink,
+  withSourcePositions = false,
   remarkPlugins = noPlugins,
   urlTransform,
 }: {
   content: string;
   variant?: "answer" | "thinking" | "artifact";
   renderLink?: LinkRenderer;
+  withSourcePositions?: boolean;
   remarkPlugins?: NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
   urlTransform?: Parameters<typeof ReactMarkdown>[0]["urlTransform"];
 }) {
   return <LinkRendererContext.Provider value={renderLink}><div className={clsx("markdown-content", `markdown-${variant}`)}>
-    <ParsedMarkdown content={content} remarkPlugins={remarkPlugins} urlTransform={urlTransform} />
+    <ParsedMarkdown withSourcePositions={withSourcePositions} content={content} remarkPlugins={remarkPlugins} urlTransform={urlTransform} />
   </div></LinkRendererContext.Provider>;
 }

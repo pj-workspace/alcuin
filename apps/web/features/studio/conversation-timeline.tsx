@@ -1,5 +1,6 @@
 "use client";
 
+import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import type { ReactNode, RefObject } from "react";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
@@ -22,6 +23,8 @@ export function ConversationTimeline({
   onDecision,
   workspaceId,
   threadId,
+  onOpenDocument,
+  onRewriteApplied,
   onAnswer,
   emptyState,
 }: {
@@ -39,6 +42,8 @@ export function ConversationTimeline({
   onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => Promise<void>;
   workspaceId: string;
   threadId: string | null;
+  onOpenDocument: OpenReviewDocument;
+  onRewriteApplied: () => void;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   emptyState?: ReactNode;
 }) {
@@ -67,6 +72,8 @@ export function ConversationTimeline({
           onDecision={onDecision}
           workspaceId={workspaceId}
           threadId={threadId}
+          onOpenDocument={onOpenDocument}
+          onRewriteApplied={onRewriteApplied}
           onAnswer={onAnswer}
         />
       ))}

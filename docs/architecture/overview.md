@@ -265,7 +265,7 @@ through “Use in conversation”. It does not silently include every open docum
 send unsaved editor contents, or overwrite the original. Tasks, requested-tool
 Runs, and Embed sessions do not support this reference in the current slice.
 
-`RunCreate.artifact_references` contains only `artifact_id` and `expected_version`.
+`RunCreate.artifact_references` carries `artifact_id`, `expected_version` and an optional Markdown selection.
 The API's `artifact_references` module checks the same Workspace and Thread,
 rejects a stale version with `artifact_reference_changed` (409), and captures a
 server-owned snapshot in the accepted user Message parts. Each part preserves
@@ -289,6 +289,34 @@ A stale-reference rejection preserves the draft, refreshes the Canvas, and asks
 the user to attach the updated document explicitly. Scoped 180ms entry and 140ms
 dialog exit motion respect reduced-motion settings; the native modal restores
 focus on close and renders reference HTML as literal text.
+
+A selected rewrite records a nonempty half-open UTF-16 range in the server-owned
+Markdown snapshot. Both ends must lie on Unicode character boundaries and the
+selection may span up to 16,384 UTF-16 units. The model sees the selected text
+and the document for context. The unsent draft stores the range with the
+document pointer. A changed document requires a fresh selection.
+
+For a completed rewrite, `GET /v1/runs/{id}/rewrite-preview` obtains the exact
+replacement from the persisted final answer. The Studio comparison reads the
+original from the sent message. For closely related passages it marks removed
+and inserted text inline, preserving grapheme boundaries and the complete text
+on both sides. On confirmation, `POST /v1/runs/{id}/apply-rewrite`
+checks the operator's workspace, run and original document in a transaction,
+replaces that range at the expected revision, and records the proposing run on
+the result. This endpoint takes no document body. Conflicting edits return 409.
+Repeat calls return the saved receipt, also available from
+`GET /v1/runs/{id}/rewrite-receipt`. The source snapshot stays readable after
+later changes. Suggestions with run-local citation markers cannot be inserted
+into a different document's citation context.
+
+A receipt can open its applied passage in Canvas. Studio reads the artifact by ID
+and checks workspace, thread, applied revision and replacement at its UTF-16 range.
+The Markdown renderer maps parsed blocks back to the saved text through list-marker
+normalization and removal of a duplicated title. Visible text with verified source
+positions can be highlighted within a paragraph. Other visible changes use the
+containing block. A later revision opens with a notice. Returning to the
+comparison reopens the originating run in Chat. Canvas also retains the originating
+document and citation occurrence when navigating from a source back to its retrieval turn.
 
 See [ADR-0001](adr-0001-runtime-extension-contracts.md) for the contract decisions implemented by the prototype.
 See [ADR-0002](adr-0002-modular-package-boundaries.md) for the implemented package dependency rules and staged extraction order.

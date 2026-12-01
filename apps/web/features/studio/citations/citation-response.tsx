@@ -11,7 +11,7 @@ import { useI18n } from "@/shared/lib/i18n";
 import { hasCitationReferences } from "./citation-cache";
 import { loadRunCitations } from "./citation-access";
 import { portableRunMarkdown } from "./portable-run-markdown";
-import { OriginalRetrieval } from "./citation-navigation";
+import { CanvasCitationReturnContext, OriginalRetrieval } from "./citation-navigation";
 import { AddCitationReference } from "./citation-followup";
 import { CitationThreadContext, DocumentPassageButton } from "./citation-document";
 import { citationCopy } from "./citation-copy";
@@ -26,9 +26,10 @@ const citationPlugins = [remarkCitationMarkers];
 const noEvents: ExecutionEvent[] = [];
 const citationUrlTransform = (url: string) => citationIdFromHref(url) || url.startsWith("knowledge://") ? url : defaultUrlTransform(url);
 
-export const CitationResponse = memo(function CitationResponse({ content, events, runId, running = false, variant = "answer", onCopy }: { content: string; events: ExecutionEvent[]; runId?: string | null; running?: boolean; variant?: "answer" | "thinking" | "artifact"; onCopy?: (content: string) => void | Promise<void> }) {
+export const CitationResponse = memo(function CitationResponse({ content, events, runId, running = false, variant = "answer", withSourcePositions = false, onCopy }: { content: string; events: ExecutionEvent[]; runId?: string | null; running?: boolean; variant?: "answer" | "thinking" | "artifact"; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void> }) {
   const { locale, t } = useI18n();
   const copy = useMemo(() => citationCopy(locale), [locale]);
+  const returning = useContext(CanvasCitationReturnContext);
   const [history, setHistory] = useState<{ runId?: string | null; status: HistoryStatus; events: ExecutionEvent[] }>({ status: "idle", events: [] });
   const historyStatus = history.runId === runId ? history.status : "idle";
   const historyPending = Boolean(runId && !running && historyStatus !== "ready");
@@ -62,6 +63,16 @@ export const CitationResponse = memo(function CitationResponse({ content, events
     );
   }, [runId, running, historyStatus]);
 
+  useLayoutEffect(() => {
+    if (!returning) return;
+    if (sources.some(source => source.eventId === returning.eventId) ||
+        !runId || running || historyStatus === "ready" || historyStatus === "error") {
+      returning.settled();
+    } else if (historyStatus === "idle") {
+      loadHistory();
+    }
+  }, [returning, sources, runId, running, historyStatus, loadHistory]);
+
   const copyResponse = async () => {
     if (!onCopy || copying) return;
     setCopying(true);
@@ -86,6 +97,7 @@ export const CitationResponse = memo(function CitationResponse({ content, events
       type="button"
       className={`citation-inline ${source || historyPending ? "" : "citation-unmatched"}`}
       data-citation-number={source?.number}
+      data-citation-event={source?.eventId}
       aria-label={source ? `${copy.open} ${source.number}: ${source.title || copy.unknownTitle}` : historyPending ? copy.loadSources : copy.missing}
       aria-haspopup="dialog"
       aria-controls={previewHref === href ? previewId : undefined}
@@ -99,10 +111,11 @@ export const CitationResponse = memo(function CitationResponse({ content, events
     </button>;
   }, [sources, historyPending, copy, previewHref, previewId, showPreview, scheduleClose]);
 
-  return <div className="citation-response">
+  return <div className="citation-response" data-history-status={historyStatus}>
     {content && <MarkdownContent
       content={content}
       variant={variant}
+      withSourcePositions={withSourcePositions}
       remarkPlugins={citationPlugins}
       urlTransform={citationUrlTransform}
       renderLink={renderLink}
@@ -130,8 +143,13 @@ export const CitationResponse = memo(function CitationResponse({ content, events
 });
 
 export const CitationSourceList = memo(function CitationSourceList({ sources, copy, locale, defaultExpanded = false }: { sources: CitationSource[]; copy: Copy; locale: "en" | "zh"; defaultExpanded?: boolean }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const [selected, setSelected] = useState<string | null>(null);
+  const returning = useContext(CanvasCitationReturnContext);
+  const restoreKey = returning?.entry === "list" ? sources.find(source => source.eventId === returning.eventId)?.key : undefined;
+  const [expanded, setExpanded] = useState(defaultExpanded || Boolean(restoreKey));
+  const [selected, setSelected] = useState<string | null>(restoreKey ?? null);
+  useLayoutEffect(() => {
+    if (restoreKey) { setExpanded(true); setSelected(restoreKey); }
+  }, [restoreKey]);
   const listId = useId();
   return <section className="citation-sources" aria-label={copy.sources}>
     <button className="citation-sources-toggle" aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
@@ -149,14 +167,16 @@ export const CitationSourceList = memo(function CitationSourceList({ sources, co
             {sources.map((source) => {
               const open = selected === source.key;
               const detailId = `${listId}-${source.number}`;
-              return <li key={source.key}>
+              return <li key={source.key} data-citation-event={source.eventId}>
                 <button className="citation-source-row" aria-expanded={open} aria-controls={detailId} onClick={() => setSelected(open ? null : source.key)}>
                   <span className="citation-list-number">{source.number}</span>
                   <span className="citation-source-row-text"><strong>{source.title || copy.unknownTitle}</strong><small>{source.publisher || sourceKind(source, copy)}{source.kind === "knowledge" && source.chunkIndex !== null ? ` · ${copy.chunk} ${source.chunkIndex + 1}` : ""}</small></span>
                   <ChevronDown size={14} className={open ? "expanded" : ""} />
                 </button>
                 <div className="citation-collapse" data-expanded={open} aria-hidden={!open} inert={!open} id={detailId}>
-                  <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} /><SourceActions source={source} /></div></div>
+                  <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} />
+                    <SourceActions source={source} />
+                  </div></div>
                 </div>
               </li>;
             })}

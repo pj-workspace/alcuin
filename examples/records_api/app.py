@@ -117,6 +117,41 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
             )
             return answer
         return "No selected sources reached the model."
+    visitor_notices = {
+        "Draft a visitor notice for the City Archives.": ("City Archives visitor notice", "The archive opens on Friday."),
+        "请起草一份市档案馆来访须知。": ("市档案馆来访须知", "档案馆将于周五开放。"),
+    }
+    for prompt, (title, passage) in visitor_notices.items():
+        if prompt in last_user:
+            return f'<alcuin-artifact title="{title}" content-type="text/markdown">{passage}</alcuin-artifact>'
+    rewrites = {
+        "Rewrite this sentence from the visitor’s perspective and keep the opening day.": (
+            "The archive opens on Friday.", "Visitors can enter the archive on Friday.",
+        ),
+        "请从访客的角度改写这句话，保留开放时间。": ("档案馆将于周五开放。", "访客可于周五到档案馆查阅资料。"),
+        "请将开放日改为周六。": ("档案馆将于周五开放。", "档案馆将于周六开放。"),
+    }
+    for instruction, (target, replacement) in rewrites.items():
+        if instruction not in last_user:
+            continue
+        # The model must see the second occurrence in a server-resolved snapshot.
+        for envelope in last_user.split("JSON:\n")[1:]:
+            try:
+                snapshot, _ = json.JSONDecoder().raw_decode(envelope)
+            except ValueError:
+                continue
+            if not isinstance(snapshot, dict):
+                continue
+            document = snapshot.get("content")
+            selection = snapshot.get("selection")
+            if not isinstance(document, str) or not isinstance(selection, dict):
+                continue
+            if snapshot.get("selected_text") != target or document.count(target) != 2:
+                continue
+            offset = len(document[:document.rindex(target)].encode("utf-16-le")) // 2
+            if selection.get("start") == offset and selection.get("end") == offset + len(target):
+                return replacement
+        return "The requested selection did not reach the model."
     reading_room_question = "我应该几点到服务台？" in last_user or "When should I arrive at the desk?" in last_user
     if "请帮我看看这份开放安排。" in last_user and "周五下午两点开放。" in last_user:
         return "阅读室周五下午两点开放，请提前十分钟到服务台登记。"

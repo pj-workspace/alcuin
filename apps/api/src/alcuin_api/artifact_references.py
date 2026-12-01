@@ -44,6 +44,13 @@ def resolve_artifact_references(
                 "code": "artifact_reference_too_large",
                 "message": "The referenced document exceeds 100000 UTF-8 bytes",
             })
+        if reference.selection is not None:
+            try:
+                reference.selection.selected_text(content, artifact["content_type"])
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail={
+                    "code": "artifact_selection_invalid", "message": str(exc),
+                }) from exc
         source_run = repository.get_run(workspace_id, artifact["source_run_id"])
         snapshots.append({
             "type": "artifact_reference",
@@ -55,5 +62,6 @@ def resolve_artifact_references(
             "source_run_status": source_run["status"] if source_run else "unknown",
             "sha256": hashlib.sha256(encoded).hexdigest(),
             "content": content,
+            **({"selection": reference.selection.model_dump()} if reference.selection else {}),
         })
     return snapshots

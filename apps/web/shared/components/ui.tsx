@@ -24,5 +24,5 @@ export function PanelEmpty({ title, body }: { title: string; body: string }) {
 }
 
 export function Toast({ message, tone = "default" }: { message: string; tone?: "default" | "error" }) {
-  return <div className={clsx("toast", tone === "error" && "toast-error")}>{message}</div>;
+  return <div role={tone === "error" ? "alert" : "status"} className={clsx("toast", tone === "error" && "toast-error")}>{message}</div>;
 }

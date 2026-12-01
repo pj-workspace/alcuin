@@ -1,6 +1,6 @@
 "use client";
 
-import type { AttachmentPassageMessagePart, ExecutionEvent, RunStatus } from "@alcuin/contracts";
+import type { ArtifactReferenceMessagePart, AttachmentPassageMessagePart, ExecutionEvent, RunStatus } from "@alcuin/contracts";
 import { Check, ChevronRight, CircleAlert, Clock3, Database, Search, Wrench } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { clsx } from "clsx";
@@ -8,7 +8,7 @@ import type { OrbState } from "thinking-orbs";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
 import type { ConversationAttachment } from "./thread-session-reducer";
-import { AttachmentQuoteActions } from "./attachments/attachment-quote-actions";
+import { DocumentQuoteActions } from "./artifacts/document-quote-actions";
 import { CitationResponse } from "@/features/studio/citations";
 import { ThinkingMarkdown } from "@/shared/components/thinking-markdown";
 import { useI18n } from "@/shared/lib/i18n";
@@ -39,6 +39,7 @@ export function RunOutput({
   events,
   running,
   assistantText,
+  documentReference,
   passageReference,
   attachments,
   onCopy,
@@ -50,6 +51,7 @@ export function RunOutput({
   running: boolean;
   assistantText: string;
   attachments?: ConversationAttachment[];
+  documentReference?: ArtifactReferenceMessagePart;
   passageReference?: AttachmentPassageMessagePart;
   onCopy: (text: string) => void | Promise<void>;
   runId?: string | null;
@@ -172,9 +174,9 @@ export function RunOutput({
     </div>}
     {(assistantText || events.some((event) => event.type === "citation.created")) && (
       <div className={clsx("assistant-output", running && "streaming")}>
-        <AttachmentQuoteActions passageReference={passageReference} attachments={attachments}>
+        <DocumentQuoteActions reference={documentReference} passageReference={passageReference} attachments={attachments}>
           <CitationResponse content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy} />
-        </AttachmentQuoteActions>
+        </DocumentQuoteActions>
       </div>
     )}
     {!assistantText && errorMessage && <div className="run-error"><CircleAlert size={14} /><span>{String(errorMessage)}</span></div>}

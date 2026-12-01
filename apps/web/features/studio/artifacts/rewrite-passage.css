@@ -1,0 +1,60 @@
+.rewrite-passage-dialog {
+  box-sizing: border-box;
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: 86dvh;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.rewrite-passage-dialog::backdrop { background: rgb(16 18 14 / 44%); }
+.rewrite-panel { display: flex; flex-direction: column; max-height: calc(86dvh - 2px); }
+.rewrite-panel header, .rewrite-panel footer { flex: none; display: flex; align-items: center; gap: 1rem; padding: .85rem 1.2rem; }
+.rewrite-panel header { justify-content: space-between; border-bottom: 1px solid var(--line-soft); }
+.rewrite-panel header > div { min-width: 0; }
+.rewrite-panel header .icon-button { width: 44px; height: 44px; flex: none; }
+.rewrite-filename { display: flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .76rem; }
+.rewrite-filename svg { flex: none; }
+.rewrite-filename span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rewrite-panel h3 { margin: .25rem 0 0; font-size: 1.13rem; font-weight: 600; }
+.rewrite-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .45rem 1.2rem 1rem; }
+.rewrite-panel footer { justify-content: flex-end; border-top: 1px solid var(--line-soft); background: var(--surface); }
+.rewrite-panel footer .button { flex: none; min-height: 44px; }
+.rewrite-panel footer p { margin: 0 auto 0 0; color: var(--warning); font-size: .8rem; }
+.rewrite-paragraphs label { box-sizing: border-box; display: flex; align-items: start; gap: .65rem; min-height: 44px; font-size: .86rem; cursor: pointer; }
+.rewrite-mode { display: inline-flex; max-width: 100%; gap: 2px; padding: 2px; margin: .4rem 0 .8rem; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.rewrite-mode button { min-width: 5.5rem; min-height: 44px; padding: 0 .75rem; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: .83rem; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+.rewrite-mode button[aria-pressed="true"] { border-color: var(--line); background: var(--surface-strong); color: var(--ink); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) {
+  .rewrite-mode button { transition: none; }
+}
+.rewrite-panel input { flex: none; accent-color: var(--ultramarine); }
+.rewrite-paragraphs { min-width: 0; margin: 0; padding: .25rem; border: 1px solid var(--line); border-radius: 9px; }
+.rewrite-source, .rewrite-preview strong { color: var(--muted); font-size: .8rem; font-weight: 500; }
+.rewrite-paragraphs label { align-items: baseline; padding: .65rem .45rem; line-height: 1.55; border-radius: 6px; }
+.rewrite-paragraphs label:has(:checked) { background: var(--ultramarine-soft); }
+.rewrite-paragraphs span, .rewrite-preview div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rewrite-paragraphs span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.rewrite-source textarea { box-sizing: border-box; display: block; width: 100%; height: 35dvh; margin-top: .4rem; padding: .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: .88rem/1.6 ui-monospace, monospace; }
+.rewrite-preview { margin-top: .85rem; }
+.rewrite-preview div { max-height: 13dvh; overflow: auto; margin-top: .35rem; font-size: .88rem; line-height: 1.65; }
+.rewrite-preview mark { background: var(--ultramarine-soft); color: var(--ink); }
+.rewrite-panel :focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (max-width: 480px) {
+  .rewrite-passage-dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: min(92dvh, 49rem);
+    margin: auto 0 0;
+    border-bottom: 0;
+    border-radius: 1.15rem 1.15rem 0 0;
+  }
+  .rewrite-panel { max-height: calc(min(92dvh, 49rem) - 1px); }
+  .rewrite-panel footer { flex-wrap: wrap; padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+  .rewrite-panel footer .button { width: 100%; }
+  .rewrite-panel header, .rewrite-body, .rewrite-panel footer { padding-inline: .9rem; }
+}
