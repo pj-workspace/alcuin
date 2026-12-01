@@ -41,6 +41,7 @@ import { ParkedVoiceReview } from "./media/parked-voice-review";
 import { voiceExcerptFile, type VoiceExcerpt } from "./media/voice-excerpt";
 import { voiceReviews } from "./media/voice-review-store";
 import { appendComposerInstruction } from "./composer-instruction";
+import { SentImageEditContext } from "./attachments/sent-image-edit-context";
 import { ConversationTimeline } from "@/features/studio/conversation-timeline";
 import { StudioWelcome } from "@/features/studio/studio-welcome";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
@@ -788,6 +789,18 @@ export function StudioView({
             event.preventDefault();
             origin.goBack();
           }}>
+          <SentImageEditContext.Provider value={imageAvailable && questionThreadId && !composerBlocked && !activeTask && composerMode === "chat" ? {
+            workspaceId: workspace.id,
+            threadId: questionThreadId,
+            attachDisabledReason: selectedModel && !selectedModel.input_modalities.includes("image") ? t("The selected model does not support image input") : undefined,
+            onAttach: (resource, blob) => {
+              if (resource.workspace_id !== workspace.id || viewScopeRef.current.threadId !== activeThreadId) return false;
+              const issue = attachmentController.adoptReady(resource, blob);
+              if (issue) { showToast(attachmentIssueMessage(issue, t)); return false; }
+              requestAnimationFrame(() => promptRef.current?.focus());
+              return true;
+            },
+          } : null}>
           <ConversationTimeline onOpenDocument={openRewriteDocument} onRewriteApplied={refreshCanvas} originRun={origin.targetRun}
             turns={state.stop?.pending ? state.turns.map((turn) => turn.runId === state.stop?.runId ? { ...turn, status: "cancel_requested" as const } : turn) : state.turns}
             workspaceName={workspace.name}
@@ -805,6 +818,7 @@ export function StudioView({
             onDecision={onDecision}
             emptyState={<StudioWelcome starterPrompts={agent.definition.starter_prompts} disabled={composerBlocked} onSelectPrompt={(value) => { setPrompt(value); promptRef.current?.focus(); }} />}
           />
+          </SentImageEditContext.Provider>
         </div>
 
         <div className="composer-wrap">

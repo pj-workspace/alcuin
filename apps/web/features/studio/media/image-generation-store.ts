@@ -14,8 +14,23 @@ export function imageGenerationScope(workspaceId: string, agentId: string, threa
   return JSON.stringify([workspaceId, agentId, threadId]);
 }
 
+export function imageEditScope(workspaceId: string, threadId: string, attachmentId: string) {
+  return JSON.stringify([workspaceId, threadId, attachmentId, "image-edit"]);
+}
+
+type EditTarget = { threadId: string; attachmentId: string };
+function editTarget(scope: string): EditTarget | undefined {
+  const [, threadId, attachmentId, mode] = JSON.parse(scope);
+  if (mode === "image-edit") return { threadId, attachmentId };
+}
+
 function validImage(image: AttachmentResource, scope: string) {
-  return image.id && image.kind === "image" && image.status === "ready" && image.generation &&
+  const target = editTarget(scope);
+  const source = image.generation?.source;
+  const matchesSource = target
+    ? source?.thread_id === target.threadId && source?.attachment_id === target.attachmentId && image.id !== target.attachmentId
+    : !source;
+  return matchesSource && image.id && image.kind === "image" && image.status === "ready" && image.generation &&
     image.workspace_id === JSON.parse(scope)[0];
 }
 
@@ -26,7 +41,7 @@ type Entry = { key: string; value: ImageSession; busy: boolean };
 // identity is persisted so reopening never makes a paid generation request.
 export function createImageGenerationStore(deps: {
   storage: () => StorageAccess | null;
-  generate: (prompt: string) => Promise<AttachmentResource>;
+  generate: (prompt: string, target?: EditTarget) => Promise<AttachmentResource>;
   restore: (id: string) => Promise<AttachmentResource>;
   unavailable: (error: unknown) => boolean;
 }) {
@@ -88,7 +103,7 @@ export function createImageGenerationStore(deps: {
       item.busy = true;
       update(item, { phase: "generating", error: undefined });
       try {
-        const image = await deps.generate(prompt);
+        const image = await deps.generate(prompt, editTarget(item.key));
         if (!image.generation || !validImage(image, item.key)) throw new Error("Missing image provenance");
         persist(item.key, image.id);
         update(item, { phase: "ready", image, prompt: image.generation.prompt, savedId: image.id });

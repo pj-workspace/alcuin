@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AttachmentResource } from "@alcuin/contracts";
-import { createImageGenerationStore, emptyImageSession, imageGenerationScope } from "./image-generation-store.ts";
+import { createImageGenerationStore, emptyImageSession, imageEditScope, imageGenerationScope } from "./image-generation-store.ts";
 
 const draft = imageGenerationScope("workspace", "agent", null);
 const thread = imageGenerationScope("workspace", "agent", "thread");
@@ -145,4 +145,36 @@ test("recovery discards wrong-workspace and ordinary uploads without exposing th
     assert.equal(store.read(draft).prompt, "");
     assert.equal(h.disk.size, 0);
   }
+});
+
+test("edits, new generations and edits of another source cannot replace each other's saved results", async () => {
+  const h = harness();
+  const store = h.open();
+  const scope = imageEditScope("workspace", "thread", "a");
+  const other = imageEditScope("workspace", "thread", "b");
+  const source = { attachment_id: "a", thread_id: "thread", name: "Original.jpg", sha256: "a".repeat(64) };
+  const result = image("edited", "Make the cup white");
+  result.generation = { ...result.generation!, source };
+  store.edit(scope, "Make the cup white");
+  h.generation.resolve(result);
+  await store.generate(scope);
+  assert.equal(store.read(scope).image?.id, "edited");
+  assert.equal(store.read(other), emptyImageSession);
+  assert.equal(store.read(thread), emptyImageSession);
+  assert.deepEqual([...h.disk.values()], ["edited"]);
+
+  const reopened = h.open();
+  h.recovery.resolve({ ...result, generation: { ...result.generation, source: { ...source, attachment_id: "b" } } });
+  await reopened.restore(scope);
+  assert.equal(reopened.read(scope).error, "unavailable");
+  assert.equal(reopened.read(scope).image, null);
+  assert.equal(reopened.read(scope).prompt, "");
+  assert.equal(h.disk.size, 0);
+
+  h.nextGeneration();
+  h.generation.resolve(result);
+  store.edit(other, "edit a different picture");
+  await store.generate(other);
+  assert.equal(store.read(other).error, "generation");
+  assert.equal(store.read(other).image, null);
 });

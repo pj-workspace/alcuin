@@ -674,7 +674,12 @@ export interface AttachmentResource {
   size_bytes: number;
   status: "ready";
   document?: AttachmentDocumentMetadata | null;
-  generation?: { provider: "openai"; model: string; prompt: string } | null;
+  generation?: {
+    provider: "openai";
+    model: string;
+    prompt: string;
+    source?: { attachment_id: string; thread_id: string; name: string; sha256: string } | null;
+  } | null;
   created_at: string;
   expires_at: string;
 }

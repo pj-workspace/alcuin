@@ -169,6 +169,11 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     request<{ attachment: AttachmentResource; model: string; prompt: string }>("/v1/media/images", {
       method: "POST", body: JSON.stringify({ prompt }), cache: "no-store", signal,
     }),
+  editImage: (threadId: string, attachmentId: string, prompt: string, signal?: AbortSignal) =>
+    request<{ attachment: AttachmentResource; model: string; prompt: string }>(
+      `/v1/threads/${resourceId(threadId)}/attachments/${resourceId(attachmentId)}/image-edits`,
+      { method: "POST", body: JSON.stringify({ prompt }), cache: "no-store", signal },
+    ),
   getRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${runId}`, { signal }),
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),
   previewCitation: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
@@ -309,9 +314,13 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       cache: "no-store", signal,
       headers: expectedSha256 ? { "X-Alcuin-Expected-SHA256": expectedSha256 } : {},
     }),
-  getAttachmentContent: async (attachmentId: string, signal?: AbortSignal) => {
+  getAttachmentContent: async (attachmentId: string, signal?: AbortSignal, expectedSha256?: string) => {
     const response = await fetchImpl(`${baseUrl}/v1/attachments/${resourceId(attachmentId)}/content`, {
-      headers: { "X-Alcuin-Workspace": workspaceId },
+      headers: {
+        "X-Alcuin-Workspace": workspaceId,
+        ...(expectedSha256 !== undefined ? { "X-Alcuin-Expected-SHA256": expectedSha256 } : {}),
+      },
+      cache: "no-store",
       signal,
     });
     if (!response.ok) {

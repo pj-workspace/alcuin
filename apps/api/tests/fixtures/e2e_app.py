@@ -109,6 +109,9 @@ class BrowserProviderTransport(httpx.AsyncHTTPTransport):
         if request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/generations":
             jpeg = Path(__file__).with_name("blue-cup.jpg").read_bytes()
             return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]})
+        if image_fixture_enabled.get() and request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/edits":
+            jpeg = Path(__file__).with_name("monochrome-cup.jpg").read_bytes()
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]})
         raise AssertionError(f"Unexpected external provider destination: {request.url.host}")
 
 

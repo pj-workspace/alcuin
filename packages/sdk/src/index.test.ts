@@ -952,6 +952,29 @@ test("startRealtimeVoice negotiates audio for a workspace thread and forwards ca
   assert.deepEqual(await client.startRealtimeVoice("thread-a", "offer", controller.signal), answer);
 });
 
+test("an image edit sends the instruction to the selected thread and attachment exactly once", async () => {
+  const prompt = "把杯子改成白色";
+  const controller = new AbortController();
+  const source = { thread_id: "conversation one", attachment_id: "photo one", name: "Cup.jpg", sha256: "a".repeat(64) };
+  const output = { attachment: { id: "edit", generation: { model: "image-model", prompt, provider: "openai", source } }, model: "image-model", prompt };
+  let calls = 0;
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      calls++;
+      assert.equal(String(url), "https://agents.example.test/v1/threads/conversation%20one/attachments/photo%20one/image-edits");
+      assert.equal(init?.method, "POST");
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.signal, controller.signal);
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "workspace");
+      assert.deepEqual(JSON.parse(String(init?.body)), { prompt });
+      return Response.json(output, { status: 201 });
+    },
+  });
+  assert.deepEqual(await client.editImage(source.thread_id, source.attachment_id, prompt, controller.signal), output);
+  assert.equal(calls, 1);
+});
+
 test("image generation sends only the description and returns the saved attachment provenance", async () => {
   const prompt = "海上的灯塔\nA lighthouse at dusk";
   const model = "gpt-image-2.6-flare";

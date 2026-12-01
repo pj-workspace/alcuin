@@ -7,7 +7,12 @@ import { createImageGenerationStore, emptyImageSession } from "./image-generatio
 
 export const imageSessions = createImageGenerationStore({
   storage: () => typeof window === "undefined" ? null : window.sessionStorage,
-  generate: async prompt => (await alcuinApi.generateImage(prompt)).attachment,
+  generate: async (prompt, target) => {
+    const reply = target
+      ? await alcuinApi.editImage(target.threadId, target.attachmentId, prompt)
+      : await alcuinApi.generateImage(prompt);
+    return reply.attachment;
+  },
   restore: id => alcuinApi.getStagedAttachment(id, AbortSignal.timeout(12_000)),
   unavailable: error => error instanceof AlcuinApiError && [403, 404, 409, 410].includes(error.status),
 });
