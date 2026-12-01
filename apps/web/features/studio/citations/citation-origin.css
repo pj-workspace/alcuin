@@ -44,9 +44,9 @@
 .citation-passage-error button { color: var(--ultramarine); }
 @media (prefers-reduced-motion: no-preference) {
   .citation-passage dt button svg:last-child { transition: transform 160ms var(--ease-out); }
-  .citation-passage-text { animation: citation-passage-in 160ms var(--ease-out) both; }
+  .citation-passage-text mark { animation: citation-passage-in 180ms var(--ease-out); }
 }
-@keyframes citation-passage-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes citation-passage-in { from { background-color: transparent; } }
 .citation-origin-dialog footer { flex-wrap: wrap; }
 @media (min-width: 641px) {
   .citation-origin-dialog { width: min(560px, calc(100vw - 36px)); }

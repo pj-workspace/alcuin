@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -222,6 +224,10 @@ class RequestedToolCall(StrictModel):
         return self
 
 
+def attachment_passage_locator(part: Mapping[str, Any]) -> str:
+    return f"attachment://{part['attachment_id']}/passage/{part['start']}-{part['end']}"
+
+
 def citation_locator_kind(locator: str) -> str | None:
     """Classify a recorded locator without connecting to it or resolving DNS."""
     if len(locator) > 4096 or "\\" in locator or any(
@@ -235,6 +241,8 @@ def citation_locator_kind(locator: str) -> str | None:
         if url.scheme in {"http", "https"}:
             _ = url.port  # Reject malformed/out-of-range ports.
             return "web"
+        if url.scheme == "attachment" and re.fullmatch(r"attachment://[A-Za-z0-9_-]+/passage/[0-9]+-[0-9]+", locator):
+            return "attachment"
         if url.scheme == "knowledge" and url.path.strip("/") and not url.query and url.port is None:
             return "knowledge"
     except ValueError:
@@ -256,7 +264,7 @@ def citation_reference_metadata(raw: dict[str, Any], kind: str) -> dict[str, Any
         value = raw.get(key)
         if isinstance(value, str) and 0 < len(value) <= 200 and not value.lstrip().lower().startswith("data:"):
             metadata[key] = value
-    for key in ("chunk_index", "page_number", "page"):
+    for key in ("chunk_index", "page_number", "page_end", "page"):
         value = raw.get(key)
         if type(value) is int and 0 <= value <= 2**31 - 1:
             metadata[key] = value

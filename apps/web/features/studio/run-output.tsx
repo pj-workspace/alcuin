@@ -45,6 +45,7 @@ export function RunOutput({
   onCopy,
   runId,
   interaction,
+  documentLinks,
   status,
 }: {
   events: ExecutionEvent[];
@@ -56,6 +57,7 @@ export function RunOutput({
   onCopy: (text: string) => void | Promise<void>;
   runId?: string | null;
   interaction?: ReactNode;
+  documentLinks?: ReactNode;
   status?: RunStatus | "submitting";
 }) {
   const { t } = useI18n();
@@ -172,10 +174,10 @@ export function RunOutput({
       <span>{t(cancelled ? "Generation stopped. Existing output was kept." : stopRequest?.payload.tool_in_flight ? "Stopping after the current action returns…" : "Stopping…")}</span>
       {cancelled && (cancellation?.payload.external_actions_may_have_completed === true || !cancellation) && <small>{t("Actions already started may have completed. Check their results before retrying.")}</small>}
     </div>}
-    {(assistantText || events.some((event) => event.type === "citation.created")) && (
+    {(assistantText || documentLinks || events.some((event) => event.type === "citation.created")) && (
       <div className={clsx("assistant-output", running && "streaming")}>
         <DocumentQuoteActions reference={documentReference} passageReference={passageReference} attachments={attachments}>
-          <CitationResponse content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy} />
+          <CitationResponse afterContent={documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy} />
         </DocumentQuoteActions>
       </div>
     )}

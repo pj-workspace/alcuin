@@ -1,8 +1,8 @@
 # Source evidence
 
-Alcuin keeps retrieved evidence separate from the assistant's claims. A `citation.created`
-event means a tool returned a source. It does not mean that source verifies every sentence
-in the answer.
+A `citation.created` event records evidence available to a Run. The evidence can come
+from a tool, a saved citation, or a passage the reader explicitly selects in a sent file.
+An inline reference identifies the source the assistant associated with a claim.
 
 ## Runtime contract
 
@@ -49,6 +49,21 @@ not be reused even when both Runs have an `s1` marker.
 A reader can open a numbered reference in an answer or Markdown Artifact and choose **Read in document**. The same action is available in the expanded source list. On small screens the source opens in a bottom sheet. Its close control remains visible as the excerpt scrolls. Closing returns focus to the originating reference.
 
 `POST /v1/threads/{thread_id}/citation-passage` takes the saved run ID and event ID. It verifies the operator, workspace, thread, recorded source and indexed document. It returns the highlighted excerpt and up to 400 characters on either side from the normalized import. Versioned chunks are reconstructed at their recorded index. For historical chunks, the reader requires the excerpt to map to consecutive offsets in the original text. Unavailable passages retain the saved excerpt in the interface. Opening a citation does not run a new search or invoke a model.
+
+### Reading a passage selected in a conversation file
+
+Sending a `passage_reference` stores the selected character range with the user message.
+The Run registers the selected text before the model responds. Its citation event uses
+`metadata.kind = "attachment"`, a private occurrence-specific locator, the filename, and an
+excerpt of up to 1,200 characters. PDF page metadata comes from the stored extraction.
+The model can use the same run-local marker in a reply and in a Markdown Artifact.
+
+For this source kind, `citation-passage` follows any reused citation back to its original
+Run. It checks the input message, file binding and digest, selected offsets, and saved text
+in the same Workspace and Thread. Opening the source highlights that occurrence in
+the extracted text. The saved excerpt remains available if the original can no longer
+be matched. Markdown copy and both document downloads include the filename, recorded
+pages when available, and excerpt for a cited file.
 
 ### Asking with selected evidence
 

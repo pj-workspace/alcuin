@@ -12,6 +12,7 @@ from alcuin_core.tools import ToolCitation
 from alcuin_operations_copilot import operations_demo_adapter, seed_operations_demo
 from alcuin_storage import RepositoryConflict
 from support import create_test_store
+from test_attachments import upload
 from test_conversation_context import _wait_for_run
 
 HEADERS = {"X-Alcuin-Workspace": "ws_demo"}
@@ -43,6 +44,9 @@ def approval_client(request_sibling_again=False):
         body = json.loads(request.content)
         if not body.get("tools"):
             return stream_response(content="Ticket update")
+        user_message = next((m for m in reversed(body["messages"]) if m["role"] == "user"), {})
+        if "Bind the report for later review" in str(user_message.get("content")):
+            return stream_response(content="Report received.")
         payloads.append(body)
         if len(payloads) == 1:
             return stream_response([("read", "ops_search_incidents", {"query": "current incident"})])
@@ -126,6 +130,49 @@ def test_studio_approval_resumes_same_model_loop_without_replaying_tools(decisio
         assert store._one("SELECT checkpoint_json FROM approval_continuations WHERE approval_id = ?", (approval["approval_id"],))["checkpoint_json"] is None
         assert client.post(url, headers=HEADERS, json=body).status_code == 409
         assert executions == expected
+
+
+def test_attachment_selection_preserves_source_id_after_tool_approval():
+    client, payloads, _ = approval_client()
+    with client:
+        thread = client.post("/v1/threads", headers=HEADERS, json={"agent_id": "agt_operations"}).json()
+        base = f"/v1/threads/{thread['id']}"
+        source = upload(client, upload_id="approval-evidence", name="incident.txt",
+                        content=b"Ticket A is resolved.", media_type="text/plain")
+        assert source.status_code == 201, source.text
+        attachment_id = source.json()["id"]
+        bound = client.post(base + "/runs", headers=HEADERS, json={
+            "input": "Bind the report for later review", "attachment_ids": [attachment_id],
+        }).json()
+        assert _wait_for_run(client, bound["id"], HEADERS)["status"] == "completed"
+        run = client.post(base + "/runs", headers=HEADERS, json={
+            "input": "Resolve the ticket with this evidence",
+            "passage_reference": {"attachment_id": attachment_id, "start": 0, "end": 8},
+        }).json()
+        pending = _wait_for_run(client, run["id"], HEADERS, terminal={"waiting_for_approval", "failed"})
+        assert pending["status"] == "waiting_for_approval", pending
+        original = next(event for event in pending["events"] if event["type"] == "citation.created"
+                        and event["payload"].get("metadata", {}).get("kind") == "attachment")
+        assert original["payload"]["citation_id"] == "s1"
+        approval = next(e["payload"]["approval_id"] for e in pending["events"] if e["type"] == "approval.required")
+        decision = client.post(f"/v1/runs/{run['id']}/approvals/{approval}", headers=HEADERS,
+                               json={"decision": "approved"})
+        assert decision.status_code == 200, decision.text
+        done = _wait_for_run(client, run["id"], HEADERS)
+        assert done["status"] == "completed", done
+        sources = [e for e in done["events"] if e["type"] == "citation.created"]
+        assert [e["id"] for e in sources if e["payload"]["citation_id"] == "s1"] == [original["id"]]
+        receipt = next(e for e in sources if e["payload"].get("call_id") == "mutation")
+        assert receipt["payload"]["citation_id"] != "s1"
+        assert len({e["payload"]["citation_id"] for e in sources}) == len(sources)
+        messages = payloads[-1]["messages"]
+        assert any('"citation_id":"s1"' in str(m["content"]) and "incident.txt" in str(m["content"])
+                   for m in messages if m["role"] == "user")
+        assert any(json.loads(m["content"])["evidence"][0]["citation_id"] == receipt["payload"]["citation_id"]
+                   for m in messages if m.get("tool_call_id") == "mutation")
+        passage = client.post(base + "/citation-passage", headers=HEADERS,
+                              json={"run_id": run["id"], "event_id": original["id"]})
+        assert passage.json()["excerpt"] == "Ticket A"
 
 
 def test_approval_suspend_is_atomic_and_checkpoint_claim_is_scoped_one_shot(monkeypatch):

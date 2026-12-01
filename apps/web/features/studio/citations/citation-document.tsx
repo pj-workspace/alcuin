@@ -7,7 +7,7 @@ import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
 import { AddCitationReference } from "./citation-followup";
 import styles from "./citation-document-followup.module.css";
 import { CitationPassageExcerpt } from "./citation-passage";
-import type { CitationSource } from "./citation-model";
+import { citationPageLabel, type CitationSource } from "./citation-model";
 
 export const CitationThreadContext = createContext<string | null>(null);
 
@@ -33,7 +33,7 @@ function DocumentDialog({ threadId, source, zh, trigger, onClose, onLeavePreview
     onCancel={event => { event.preventDefault(); close(); }}
     onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <header>
-      <div><span>{zh ? "知识库原文" : "Knowledge document"}{source.pageNumber !== null ? (zh ? ` · 第 ${source.pageNumber} 页` : ` · Page ${source.pageNumber}`) : source.chunkIndex !== null ? (zh ? ` · 片段 ${source.chunkIndex + 1}` : ` · Passage ${source.chunkIndex + 1}`) : ""}</span><h2 id={title}>{source.title || (zh ? "未命名文档" : "Untitled document")}</h2></div>
+      <div><span>{source.kind === "attachment" ? (zh ? "对话文件" : "Conversation file") : (zh ? "知识库原文" : "Knowledge document")}{source.pageNumber !== null ? ` · ${citationPageLabel(source, zh)}` : source.chunkIndex !== null ? (zh ? ` · 片段 ${source.chunkIndex + 1}` : ` · Passage ${source.chunkIndex + 1}`) : ""}</span><h2 id={title}>{source.title || (zh ? "未命名文档" : "Untitled document")}</h2></div>
       <button type="button" ref={back} onClick={close}><ArrowLeft size={15} aria-hidden/>{zh ? "返回" : "Back"}</button>
     </header>
     <div className="citation-document-body"><dl>

@@ -9,15 +9,20 @@ export interface CitationSource {
   locator: string;
   url: string | null;
   snippet: string | null;
-  kind: "web" | "knowledge" | "other";
+  kind: "web" | "knowledge" | "attachment" | "other";
   documentId: string | null;
   sourceId: string | null;
   chunkIndex: number | null;
   pageNumber: number | null;
+  pageEnd?: number | null;
   runId: string;
   eventId: string;
   retrievedAt: string;
   reused: boolean;
+}
+
+export function isInternalCitationUrl(value: string): boolean {
+  return value.startsWith("knowledge://") || value.startsWith("attachment://");
 }
 
 export function safeSourceUrl(value: unknown): string | null {
@@ -47,6 +52,19 @@ function integer(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+export function attachmentPages(meta: Record<string, unknown>) {
+  const start = integer(meta.page_start ?? meta.page_number ?? meta.page);
+  const end = integer(meta.page_end);
+  return { pageNumber: start && start > 0 ? start : null, pageEnd: start && end && end > start ? end : null };
+}
+
+export function citationPageLabel(source: Pick<CitationSource, "pageNumber" | "pageEnd">, zh: boolean) {
+  const { pageNumber, pageEnd } = source;
+  if (pageNumber === null) return "";
+  const range = pageEnd ? `${pageNumber}–${pageEnd}` : String(pageNumber);
+  return zh ? `第 ${range} 页` : `${pageEnd ? "Pages" : "Page"} ${range}`;
+}
+
 /** IDs belong to this run's persisted source events, never to model-created numbering. */
 export function collectCitationSources(events: ExecutionEvent[]): CitationSource[] {
   const sources: CitationSource[] = [];
@@ -67,7 +85,8 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
     const originalEvent = nonempty(payload.source_event_id);
     const reused = Boolean(originalRun && originalEvent);
     // Ordinary results may repeat, but a selected snapshot belongs to one original retrieval.
-    const identity = JSON.stringify([key, originalRun, originalEvent]);
+    const attachment = meta.kind === "attachment";
+    const identity = JSON.stringify([key, originalRun, originalEvent, ...(attachment ? ["attachment", meta.attachment_id] : [])]);
     const candidates = seenSources.get(identity) ?? [];
     const previous = candidates.find((source) => !snippet || !source.snippet || source.snippet === snippet);
     const originalTime = reused ? nonempty(payload.retrieved_at) : null;
@@ -83,21 +102,21 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
       continue;
     }
     const knowledge = meta.kind === "knowledge" || locator.startsWith("knowledge://");
-    const url = safeSourceUrl(knowledge ? meta.source_uri : locator);
+    const url = attachment ? null : safeSourceUrl(knowledge ? meta.source_uri : locator);
     const source: CitationSource = {
       key: usedKeys.has(key) ? `event:${event.id}` : key,
       number: sources.length + 1,
       ids: id ? [id] : [],
-      title: nonempty(payload.label) ?? nonempty(payload.source) ?? locator,
-      publisher: nonempty(payload.source) ?? (url ? new URL(url).hostname : ""),
+      title: attachment ? nonempty(meta.filename) ?? nonempty(payload.label) ?? "" : nonempty(payload.label) ?? nonempty(payload.source) ?? locator,
+      publisher: attachment ? "" : nonempty(payload.source) ?? (url ? new URL(url).hostname : ""),
       locator,
       url,
       snippet,
-      kind: knowledge ? "knowledge" : url ? "web" : "other",
+      kind: attachment ? "attachment" : knowledge ? "knowledge" : url ? "web" : "other",
       sourceId: nonempty(meta.source_id),
       documentId: nonempty(meta.document_id),
       chunkIndex: integer(meta.chunk_index),
-      pageNumber: integer(meta.page_number) ?? integer(meta.page),
+      ...(attachment ? attachmentPages(meta) : { pageNumber: integer(meta.page_number) ?? integer(meta.page) }),
       runId: event.run_id,
       eventId: event.id,
       retrievedAt: originalTime ?? event.timestamp,
@@ -139,7 +158,7 @@ export function resolveCitationSource(href: string, sources: CitationSource[]): 
     // An ambiguous backend ID must never point confidently at the wrong source.
     return matches.length === 1 ? matches[0] : null;
   }
-  if (!safeSourceUrl(href) && !href.startsWith("knowledge://")) return null;
+  if (!safeSourceUrl(href) && !isInternalCitationUrl(href)) return null;
   const locator = canonicalLocator(href);
   const matches = sources.filter((source) => canonicalLocator(source.locator) === locator);
   return matches.length === 1 ? matches[0] : null;

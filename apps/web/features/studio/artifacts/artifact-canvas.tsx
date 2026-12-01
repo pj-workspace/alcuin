@@ -1,7 +1,7 @@
 "use client";
 
 import type { ArtifactResource, ExecutionEvent } from "@alcuin/contracts";
-import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import {
   AlertTriangle,
   Check,
@@ -50,6 +50,7 @@ export function ArtifactCanvas({
   running,
   refreshKey,
   onNotify,
+  onResourcesChange,
   onRewriteLookup,
   onUseInConversation,
   canUseInConversation = false,
@@ -64,6 +65,7 @@ export function ArtifactCanvas({
   running: boolean;
   refreshKey?: string | null;
   onNotify: (message: string) => void;
+  onResourcesChange: (resources: ArtifactResource[]) => void;
   onRewriteLookup: (pending: boolean) => void;
   onUseInConversation?: (artifact: ArtifactResource, instruction?: string, selection?: PassageRange) => void;
   canUseInConversation?: boolean;
@@ -73,6 +75,7 @@ export function ArtifactCanvas({
   const zh = locale === "zh";
   const workspace = useArtifactWorkspace({ threadId, eventArtifacts, running, refreshKey });
   const { state, displayedArtifact } = workspace;
+  useEffect(() => onResourcesChange(state.resources), [onResourcesChange, state.resources]);
   const status = artifactStatus(state.phase, running, t);
   const [downloading, setDownloading] = useState(false);
   const [copying, setCopying] = useState(false);

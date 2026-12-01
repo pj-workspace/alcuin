@@ -4,6 +4,7 @@ import test from "node:test";
 import type { ArtifactResource, Task } from "@alcuin/contracts";
 
 import {
+  conversationDocumentsByRun,
   artifactDraftHasChanges,
   artifactEditorScope,
   artifactWorkspaceReducer,
@@ -314,4 +315,15 @@ test("Task artifact refresh hints are thread-scoped and stable across unrelated 
   const withArtifact = taskArtifactRefreshKey({ ...task, evidence: [evidence] }, "thr_1");
   assert.notEqual(withArtifact, initial);
   assert.equal(taskArtifactRefreshKey({ ...task, evidence: [evidence, evidence] }, "thr_1"), withArtifact);
+});
+
+test("conversation document results keep same-title identities and exclude other scopes and non-documents", () => {
+  const doc = resource(1);
+  const other = { ...doc, id: "art_2" };
+  const result = conversationDocumentsByRun([doc, other, { ...doc, id: "art_3", source_run_id: "later" },
+    { ...doc, workspace_id: "foreign" }, { ...doc, thread_id: "foreign" },
+    { ...doc, content_type: "application/json" }, { ...doc, content_type: "text/html" }],
+  doc.workspace_id, doc.thread_id);
+  assert.deepEqual(result.get(doc.source_run_id), [{ id: doc.id, title: doc.title }, { id: other.id, title: doc.title }]);
+  assert.deepEqual(result.get("later"), [{ id: "art_3", title: doc.title }]);
 });

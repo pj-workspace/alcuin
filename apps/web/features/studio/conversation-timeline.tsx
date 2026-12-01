@@ -1,5 +1,6 @@
 "use client";
 
+import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import type { ReactNode, RefObject } from "react";
 
@@ -10,6 +11,7 @@ import { useI18n } from "@/shared/lib/i18n";
 
 export function ConversationTimeline({
   turns,
+  documentsByRun,
   originRun,
   workspaceName,
   threadTitle,
@@ -29,6 +31,7 @@ export function ConversationTimeline({
   emptyState,
 }: {
   turns: ConversationTurnModel[];
+  documentsByRun?: ReadonlyMap<string, ConversationDocument[]>;
   originRun?: string;
   workspaceName: string;
   threadTitle: string;
@@ -62,6 +65,7 @@ export function ConversationTimeline({
         <ConversationTurn
           key={turn.id}
           turn={turn}
+          documents={turn.status === "completed" && turn.runId ? documentsByRun?.get(turn.runId) : undefined}
           atOrigin={Boolean(originRun && originRun === turn.runId)}
           active={index === latestIndex}
           running={running && turn.runId === activeRunId}

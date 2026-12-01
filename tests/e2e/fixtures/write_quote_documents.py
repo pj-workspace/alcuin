@@ -32,10 +32,9 @@ def write_pdf(path, unique, repeated):
     writer.write(path)
 
 
-def write_chinese_notice(path):
+def write_chinese_pdf(path, pages):
     """Use the standard Adobe-GB1 CJK font and an explicit code-to-Unicode map."""
-    lines = ["档案室开放通知", "请按预约时间到馆。", "材料将在", "周五开放。", "查阅完毕后，请将材料交还服务台。"]
-    codes = sorted(set("".join(lines)))
+    codes = sorted({char for lines in pages for line in lines for char in line})
     mappings = "\n".join(f"<{c.encode('gbk').hex()}> <{c.encode('utf-16-be').hex()}>" for c in codes)
     cmap = DecodedStreamObject()
     cmap.set_data(f"""/CIDInit /ProcSet findresource begin
@@ -54,15 +53,18 @@ endbfchar endcmap CMapName currentdict /CMap defineresource pop end end
                /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>] >>
     """.strip()), None)
     font[NameObject("/ToUnicode")] = writer._add_object(cmap)
-    writer.add_blank_page(width=595, height=842)
-    page = writer.add_blank_page(width=595, height=842)
-    page[NameObject("/Resources")] = DictionaryObject({
-        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
-    })
-    stream = DecodedStreamObject()
-    commands = [f"<{line.encode('gbk').hex()}> Tj T*" for line in lines]
-    stream.set_data("\n".join(["BT /F1 16 Tf 25 TL 72 760 Td", *commands, "ET"]).encode())
-    page[NameObject("/Contents")] = writer._add_object(stream)
+    font_id = writer._add_object(font)
+    for lines in pages:
+        page = writer.add_blank_page(width=595, height=842)
+        if not lines:
+            continue
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_id})
+        })
+        stream = DecodedStreamObject()
+        commands = [f"<{line.encode('gbk').hex()}> Tj T*" for line in lines]
+        stream.set_data("\n".join(["BT /F1 16 Tf 25 TL 72 760 Td", *commands, "ET"]).encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
     writer.write(path)
 
 
@@ -78,9 +80,18 @@ def write_word(path, unique):
 
 
 if __name__ == "__main__":
-    directory, unique, repeated = sys.argv[1:]
+    directory, unique, repeated = sys.argv[1:4]
     destination = Path(directory)
     destination.mkdir(parents=True, exist_ok=True)
+    if sys.argv[4:] == ["--chinese-report"]:
+        write_chinese_pdf(destination / "市档案馆查阅须知.pdf", [
+            ["馆藏目录", "第一阅览室提供原件。", repeated],
+            ["到馆登记", "请在服务台出示预约凭证。"],
+            ["周五开放安排", unique, repeated, "阅毕请将材料交还服务台。"],
+        ])
+        sys.exit(0)
     write_pdf(destination / "archive.pdf", unique, repeated)
     write_word(destination / "access.docx", unique)
-    write_chinese_notice(destination / "档案室开放通知.pdf")
+    write_chinese_pdf(destination / "档案室开放通知.pdf", [
+        [], ["档案室开放通知", "请按预约时间到馆。", "材料将在", "周五开放。", "查阅完毕后，请将材料交还服务台。"],
+    ])

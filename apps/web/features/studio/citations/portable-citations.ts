@@ -1,7 +1,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { ExecutionEvent } from "@alcuin/contracts";
 
-import { citationIdFromHref, collectCitationSources, resolveCitationSource, type CitationSource } from "./citation-model.ts";
+import { citationIdFromHref, citationPageLabel, collectCitationSources, isInternalCitationUrl, resolveCitationSource, type CitationSource } from "./citation-model.ts";
 
 type MarkdownNode = {
   type: string;
@@ -16,6 +16,14 @@ type Reference = { start: number; end: number; href: string; label?: string };
 
 function escapeLabel(value: string): string {
   return value.replace(/[\\`*{}\[\]<>_!|]/g, "\\$&").replace(/[\r\n]+/g, " ");
+}
+
+// Literal text in a blockquote must survive block and inline Markdown parsing.
+function attachmentExcerptLine(line: string): string {
+  return escapeLabel(line)
+    .replace(/&(?=#?[a-zA-Z0-9]+;)/g, "\\&")
+    .replace(/^( {0,3})([#=+~-])/, "$1\\$2")
+    .replace(/^( {0,3}\d{1,9})([.)])(?=\s|$)/, "$1\\$2");
 }
 
 function plainText(node: MarkdownNode): string {
@@ -39,12 +47,12 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined || ["code", "inlineCode", "html", "image", "imageReference"].includes(node.type)) return;
     if (node.type === "definition") {
-      if (node.url && (citationIdFromHref(node.url) || node.url.startsWith("knowledge://"))) definitions.push({ start, end, text: "" });
+      if (node.url && (citationIdFromHref(node.url) || isInternalCitationUrl(node.url))) definitions.push({ start, end, text: "" });
       return;
     }
     if (node.type === "link" || node.type === "linkReference") {
       const href = node.type === "link" ? node.url : definitionsById.get(node.identifier ?? "");
-      if (href && (citationIdFromHref(href) || href.startsWith("knowledge://"))) references.push({ start, end, href, label: plainText(node) });
+      if (href && (citationIdFromHref(href) || isInternalCitationUrl(href))) references.push({ start, end, href, label: plainText(node) });
       return;
     }
     if (node.type === "text") {
@@ -65,8 +73,14 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
   return { references, definitions };
 }
 
+function portableSource(href: string, sources: CitationSource[]): CitationSource | null {
+  const source = resolveCitationSource(href, sources);
+  if (source && (source.kind === "attachment") !== source.locator.startsWith("attachment://")) return null;
+  return source;
+}
+
 export function hasUnresolvedPortableCitations(content: string, sources: CitationSource[]): boolean {
-  return referencesInMarkdown(content).references.some((reference) => !resolveCitationSource(reference.href, sources));
+  return referencesInMarkdown(content).references.some((reference) => !portableSource(reference.href, sources));
 }
 
 /** Resolve evidence only for the copied Run; an unavailable history is not fabricated. */
@@ -97,8 +111,8 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   const used = new Map<string, CitationSource>();
   const edits: Edit[] = [...definitions];
   for (const reference of references) {
-    const source = resolveCitationSource(reference.href, sources);
-    const label = reference.label && !source?.ids.includes(reference.label) ? escapeLabel(reference.label) : undefined;
+    const source = portableSource(reference.href, sources);
+    const label = reference.label && !isInternalCitationUrl(reference.label) && !source?.ids.includes(reference.label) ? escapeLabel(reference.label) : undefined;
     let replacement: string;
     if (!source) {
       replacement = locale === "zh" ? "（引用来源未核验）" : "(unverified source)";
@@ -120,17 +134,20 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   if (excerptNotes.length) {
     const notes = excerptNotes.sort((a, b) => a.number - b.number).map((source) => {
       const location = [
-        source.kind === "knowledge" ? locale === "zh" ? "知识库" : "Knowledge" : source.publisher,
+        source.kind === "attachment" ? (locale === "zh" ? "对话文件" : "Conversation file") : source.kind === "knowledge" ? locale === "zh" ? "知识库" : "Knowledge" : source.publisher,
         source.reused ? source.retrievedAt : "",
-        source.pageNumber !== null ? `${locale === "zh" ? "页" : "Page"} ${source.pageNumber}` : "",
+        source.kind === "attachment" ? citationPageLabel(source, locale === "zh") : source.pageNumber !== null ? `${locale === "zh" ? "页" : "Page"} ${source.pageNumber}` : "",
         source.chunkIndex !== null ? `${locale === "zh" ? "片段" : "Passage"} ${source.chunkIndex + 1}` : "",
       ].filter(Boolean).map(escapeLabel).join(" · ");
       // Opaque/unsafe locators are not useful portable titles and may contain private identifiers.
       const title = escapeLabel(source.title && source.title !== source.locator ? source.title : locale === "zh" ? "未命名来源" : "Untitled source");
-      const excerpt = source.snippet ? `\n\n${source.snippet.split(/\r?\n/).map((line) => `> ${escapeLabel(line)}`).join("\n")}` : "";
+      const excerpt = source.snippet ? `\n\n${source.snippet.split(/\r?\n/).map((line) => `> ${source.kind === "attachment" ? attachmentExcerptLine(line) : escapeLabel(line)}`).join("\n")}` : "";
       return `${locale === "zh" ? "来源" : "Source"} ${source.number}: ${title}${location ? ` — ${location}` : ""}${excerpt}`;
     });
-    result = `${result.trimEnd()}\n\n---\n\n${locale === "zh" ? "引用来源（保存的检索摘录）" : "Sources (saved retrieval excerpts)"}\n\n${notes.join("\n\n")}`;
+    const heading = usedSources.some((source) => source.kind === "attachment")
+      ? (locale === "zh" ? "引用来源（已保存的摘录）" : "Sources (saved excerpts)")
+      : (locale === "zh" ? "引用来源（保存的检索摘录）" : "Sources (saved retrieval excerpts)");
+    result = `${result.trimEnd()}\n\n---\n\n${heading}\n\n${notes.join("\n\n")}`;
   }
   return result;
 }

@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
 import { useI18n } from "@/shared/lib/i18n";
 import { OriginalRetrieval } from "./citation-navigation";
-import { safeSourceUrl, type CitationSource } from "./citation-model";
+import { attachmentPages, citationPageLabel, isInternalCitationUrl, safeSourceUrl, type CitationSource } from "./citation-model";
 import "./citation-evidence.css";
 
 export const CitationFollowupContext = createContext<{
@@ -53,27 +53,31 @@ export function AddCitationReference({ source, onStaged, onAsk }: {
 }
 
 function readableTitle(ref: CitationReferenceMessagePart, zh: boolean) {
-  return [ref.label, ref.source].find(value => value && !value.startsWith("knowledge://")) || (zh ? "来源" : "Source");
+  const filename = ref.metadata.kind === "attachment" ? ref.metadata.filename : null;
+  return [filename, ref.label, ref.source].find((value): value is string => typeof value === "string" && Boolean(value.trim()) && !isInternalCitationUrl(value)) || (zh ? "来源" : "Source");
 }
 
 function SnapshotBody({ reference }: { reference: CitationReferenceMessagePart }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const knowledge = reference.metadata.kind === "knowledge" || reference.locator.startsWith("knowledge://");
-  const url = safeSourceUrl(reference.locator) ?? safeSourceUrl(reference.metadata.source_uri);
-  const kind = knowledge ? (zh ? "知识库" : "Knowledge") : (zh ? "网页" : "Web");
+  const attachment = reference.metadata.kind === "attachment";
+  const url = attachment ? null : safeSourceUrl(reference.locator) ?? safeSourceUrl(reference.metadata.source_uri);
+  const kind = attachment ? (zh ? "对话文件" : "Conversation file") : knowledge ? (zh ? "知识库" : "Knowledge") : (zh ? "网页" : "Web");
   const time = new Date(reference.retrieved_at);
   const page = reference.metadata.page_number ?? reference.metadata.page;
+  const attachmentPage = attachment ? citationPageLabel(attachmentPages(reference.metadata), zh) : "";
   const source = reference.source;
   return <div className="citation-snapshot-body">
     <div className="citation-snapshot-origin">
-      <span>{knowledge ? <BookOpen size={13}/> : <Globe2 size={13}/>} {kind}</span>
-      {source && source !== reference.label && !source.startsWith("knowledge://") && <span>{source}</span>}
-      {typeof page === "number" && <span>{zh ? "页码" : "Page"} {page}</span>}
+      <span>{knowledge || attachment ? <BookOpen size={13}/> : <Globe2 size={13}/>} {kind}</span>
+      {!attachment && source && source !== reference.label && !source.startsWith("knowledge://") && <span>{source}</span>}
+      {attachmentPage && <span>{attachmentPage}</span>}
+      {!attachment && typeof page === "number" && <span>{zh ? "页码" : "Page"} {page}</span>}
     </div>
     <blockquote className="citation-excerpt">{reference.snippet}</blockquote>
     <div className="citation-snapshot-origin">
-      {!Number.isNaN(time.valueOf()) && <time dateTime={reference.retrieved_at}>{zh ? "原检索时间" : "Originally retrieved"} {new Intl.DateTimeFormat(zh ? "zh-CN" : "en", {dateStyle: "medium", timeStyle: "short"}).format(time)}</time>}
+      {!Number.isNaN(time.valueOf()) && <time dateTime={reference.retrieved_at}>{attachment ? (zh ? "首次引用" : "First cited") : (zh ? "原检索时间" : "Originally retrieved")} {new Intl.DateTimeFormat(zh ? "zh-CN" : "en", {dateStyle: "medium", timeStyle: "short"}).format(time)}</time>}
       {url && <a href={url} target="_blank" rel="noreferrer noopener"><ExternalLink size={12}/>{zh ? "打开原文" : "Open original"}</a>}
     </div>
   </div>;
@@ -85,7 +89,7 @@ export function SavedCitationReferences({ references }: { references: CitationRe
     <details className="citation-snapshot" key={ref.run_id + "/" + ref.event_id}>
       <summary><Quote size={14}/><strong>{readableTitle(ref, locale === "zh")}</strong><ChevronDown size={13}/></summary>
       <SnapshotBody reference={ref}/>
-      <OriginalRetrieval pointer={ref}/>
+      <OriginalRetrieval attachment={ref.metadata.kind === "attachment"} pointer={ref}/>
     </details>)}</div>;
 }
 

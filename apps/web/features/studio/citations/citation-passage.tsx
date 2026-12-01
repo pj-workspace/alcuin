@@ -94,9 +94,9 @@ export function CitationPassageExcerpt({ threadId, pointer, snippet, title, zh, 
       {state.status === "ready"
         ? <blockquote className="citation-passage-text">{state.passage.before}<mark ref={highlight}>{state.passage.excerpt}</mark>{state.passage.after}</blockquote>
         : <blockquote>{snippet}</blockquote>}
-      {state.status === "loading" && <p role="status">{zh ? "正在核对知识库原文…" : "Checking the knowledge document…"}</p>}
+      {state.status === "loading" && <p role="status">{zh ? "正在核对原文…" : "Checking the source document…"}</p>}
       {state.status === "ready" && <span role="status" className="visually-hidden">{zh ? "已显示原文上下文。" : "Source context loaded."}</span>}
-      {state.status === "unavailable" && <p role="status">{zh ? "无法在原文中定位这段内容，上方保留了检索时的摘录。" : "This passage could not be located in the document. The saved excerpt is shown above."}</p>}
+      {state.status === "unavailable" && <p role="status">{zh ? "无法在原文中定位这段内容，上方仍显示已保存的摘录。" : "This passage could not be located in the document. The saved excerpt is shown above."}</p>}
       {state.status === "failed" && <div className="citation-passage-error">
         <p role="alert">{zh ? "上下文加载失败。" : "Could not load the passage."}</p>
         <button type="button" onClick={() => void read(focusTarget.current)}>{zh ? "重试" : "Retry"}</button>

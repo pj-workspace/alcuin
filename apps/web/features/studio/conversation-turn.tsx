@@ -1,5 +1,8 @@
 "use client";
 
+import { FileText, PanelRightOpen } from "lucide-react";
+import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
+import styles from "./conversation-document.module.css";
 import { memo } from "react";
 
 import { MessageAttachments } from "@/features/studio/attachments";
@@ -18,6 +21,7 @@ import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-
 
 export const ConversationTurn = memo(function ConversationTurn({
   turn,
+  documents,
   active,
   atOrigin,
   running,
@@ -33,6 +37,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onAnswer,
 }: {
   turn: ConversationTurnModel;
+  documents?: ConversationDocument[];
   active: boolean;
   atOrigin?: boolean;
   running: boolean;
@@ -78,6 +83,11 @@ export const ConversationTurn = memo(function ConversationTurn({
             documentReference={turn.status === "completed" ? turn.artifactReferences?.[0] : undefined}
             passageReference={turn.status === "completed" ? turn.passageReference : undefined}
             attachments={turn.status === "completed" ? turn.attachments : undefined}
+            documentLinks={documents?.map(document => <button key={document.id} type="button" className={styles.result}
+              onClick={() => onOpenDocument(document.id)} aria-controls="canvas-panel-artifact">
+              <FileText size={16} aria-hidden/><strong title={document.title}>{document.title}</strong>
+              <span>{locale === "zh" ? "在画布中打开" : "Open in Canvas"}</span><PanelRightOpen size={15} aria-hidden/>
+            </button>)}
             onCopy={onCopy}
             interaction={turn.runId && questionRecords(turn.events, turn.status).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
               draftScope={threadId ? { workspaceId, threadId, runId: turn.runId! } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}

@@ -25,5 +25,5 @@ export function createRunCitationCache({ maxEntries = 64, ttlMs = 120_000, now =
 
 export function hasCitationReferences(content: string): boolean {
   const prose = content.replace(/```[^\n]*\n[\s\S]*?(?:```|$)|~~~[^\n]*\n[\s\S]*?(?:~~~|$)|`[^`]*`/g, "");
-  return /\[\[cite:[a-zA-Z0-9_-]{1,128}\]\]|\]\((?:https?:\/\/|knowledge:\/\/|alcuin-citation:)/.test(prose);
+  return /\[\[cite:[a-zA-Z0-9_-]{1,128}\]\]|\]\((?:https?:\/\/|(?:knowledge|attachment):\/\/|alcuin-citation:)/.test(prose);
 }
