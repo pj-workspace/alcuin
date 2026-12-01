@@ -76,6 +76,7 @@ class RuntimeRequest:
     requested_tool: dict[str, Any] | None = None
     include_workspace_preferences: bool = True
     interactive: bool = False
+    task_step: bool = False
     continuation: dict[str, Any] | None = None
     selected_citation_events: tuple[dict[str, Any], ...] = ()
 
@@ -88,6 +89,12 @@ class RuntimeRequest:
             effort = ReasoningEffort(effort)
         object.__setattr__(self, "effective_model", model)
         object.__setattr__(self, "reasoning_effort", effort)
+
+    @property
+    def supports_questions(self) -> bool:
+        # Task steps share user-input checkpoints, but keep their existing
+        # Task-owned approval path for governed mutations.
+        return self.interactive or self.task_step
 
     @property
     def thinking_enabled(self) -> bool:
@@ -206,7 +213,7 @@ def _runtime_tool_names(request: RuntimeRequest) -> tuple[str, ...]:
     Skill metadata never participates in this decision and therefore cannot expand access.
     """
     names = [name for name in request.definition.tools if name != "human.ask"]
-    if request.interactive:
+    if request.supports_questions:
         names.append("human.ask")
     if request.definition.skills:
         names.extend(SKILL_RUNTIME_TOOL_IDS)
@@ -854,7 +861,7 @@ class OpenAICompatibleRuntime:
                             continue
                         tool_call_counts[name] = previous_calls + 1
 
-                    if definition and definition.interaction == "question" and request.interactive:
+                    if definition and definition.interaction == "question" and request.supports_questions:
                         try:
                             question = HumanQuestion.model_validate(arguments).model_dump()
                             if _step + 1 >= request.definition.runtime.max_steps:
@@ -1279,9 +1286,10 @@ class RuntimeOrchestrator:
             async for emission in runtime.stream(request):
                 payload = self.redact_payload(emission.payload)
                 if emission.type == EventType.INPUT_REQUIRED:
-                    if not request.interactive or not emission.continuation:
+                    if not request.supports_questions or not emission.continuation:
                         raise RuntimeError("Runtime did not supply a question continuation")
                     checkpoint = prepare_continuation(emission.continuation, {
+                        "task_step": request.task_step,
                         "effective_model": request.effective_model,
                         "reasoning_effort": str(request.reasoning_effort),
                         "current_message_id": request.current_message_id,
@@ -1581,7 +1589,7 @@ class RuntimeOrchestrator:
             await self.execute(RuntimeRequest(
                 workspace_id=workspace_id, run_id=run_id, prompt=run["input"],
                 thread_context=thread["context"], definition=AgentDefinition.model_validate(version["definition"]),
-                attachments=attachments, interactive=True, continuation=checkpoint, **profile,
+                attachments=attachments, interactive=not profile.get("task_step"), continuation=checkpoint, **profile,
             ))
         except Exception as exc:
             partial = "".join(str(event["payload"].get("delta") or "") for event in self.store.list_events(workspace_id, run_id) if event["type"] == "message.delta")

@@ -13,7 +13,7 @@ export function filterRuns(runs: readonly Run[], query = "", filter: RunFilter =
     const matches = filter === "all" || (filter === "active" ? !terminal.has(run.status)
       : filter === "needs_attention" ? ["waiting_for_input", "waiting_for_approval"].includes(run.status)
         : run.status === filter);
-    return matches && (!needle || [run.title, run.input, run.agent_name, run.id].some((value) => value?.toLocaleLowerCase().includes(needle)));
+    return matches && (!needle || [run.task_step_title, run.title, run.input, run.agent_name, run.id].some((value) => value?.toLocaleLowerCase().includes(needle)));
   });
 }
 
@@ -51,7 +51,7 @@ export interface ReceiptItem {
   status: ReceiptStatus;
   name?: string;
   approvalId?: string;
-  question?: { inputId: string; skipped: boolean };
+  question?: { inputId: string; skipped: boolean; taskId?: string };
 }
 export interface ToolReceipt {
   callId: string;
@@ -95,7 +95,7 @@ export function shouldPollRecord(snapshot: RecordSnapshot, following: boolean): 
   return !terminal.has(snapshot.status) || !snapshot.events.some((event) => event.type === `run.${snapshot.status}`);
 }
 
-export type PendingRequest = { kind: "question" | "approval"; id: string; title?: string };
+export type PendingRequest = { kind: "question" | "approval"; id: string; title?: string; taskId?: string };
 
 function approvalPreviewTitle(title: string, tool: string): string | undefined {
   const customTitle = text(title);
@@ -112,7 +112,7 @@ export function pendingRequests(run: Run, events: readonly ExecutionEvent[]): Pe
   if (owned.some((event) => ["run.cancel_requested", "run.cancelled", "run.failed", "run.completed"].includes(event.type))) return [];
   if (run.status === "waiting_for_input") {
     return questionRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
-      .map((record) => ({ kind: "question", id: record.id, title: text(record.question) }));
+      .map((record) => ({ kind: "question", id: record.id, title: text(record.question), ...(record.taskId ? { taskId: record.taskId } : {}) }));
   }
   return approvalRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
     .map((record) => ({ kind: "approval", id: record.id, title: approvalPreviewTitle(record.title, record.tool) }));
@@ -201,11 +201,12 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
       const requested = event.type === "input.required";
       const skipped = p.skip === true;
       const inputId = id(p.input_id);
+      const taskId = id(p.task_id);
       items.push({
         ...base, kind: "input",
         label: requested ? "Your input requested" : skipped ? "Your input skipped" : "Your input received",
         status: requested ? "pending" : "recorded",
-        ...(!requested && inputId ? { question: { inputId, skipped } } : {}),
+        ...(!requested && inputId ? { question: { inputId, skipped, ...(taskId ? { taskId } : {}) } } : {}),
       });
     } else if (event.type === "artifact.updated") {
       const artifact = ownedArtifact(run, event);

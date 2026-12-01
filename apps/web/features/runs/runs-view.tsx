@@ -219,7 +219,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
         <div className="activity-records">
           {visible.map((run) => <button className="activity-record" key={run.id} data-run-id={run.id} aria-pressed={selected === run.id} onClick={() => select(run.id)}>
             <span className="activity-record-top"><StatusPill status={run.status} /><time dateTime={run.created_at}>{dateText(run.created_at, locale, true)}</time></span>
-            <strong>{run.input || run.title || copy("Untitled work")}</strong><span className="activity-record-meta">{run.agent_name || copy("Agent")}{run.title && <> · {run.title}</>}</span>
+            <strong>{run.task_step_title || run.input || run.title || copy("Untitled work")}</strong><span className="activity-record-meta">{run.agent_name || copy("Agent")}{run.title && <> · {run.title}</>}</span>
           </button>)}
           {needsAttention && <div className="activity-page-controls">
             {refreshing && <p role="status">{copy("Loading requests…")}</p>}
@@ -233,13 +233,13 @@ export function RunsView({ runs }: { runs: Run[] }) {
       <section className="activity-detail" aria-label={copy("Work details")}>
         <button className="activity-back" onClick={back}><ArrowLeft size={16} />{copy("Back to records")}</button>
         {!active ? <div className="activity-empty"><Clock3 size={24} /><h2>{copy("Choose a record")}</h2><p>{copy("Results, decisions and sources will appear here.")}</p></div> : <>
-          <header className="activity-detail-header"><StatusPill status={active.status} /><h2 tabIndex={-1} ref={headingRef}>{active.input || active.title || copy("Untitled work")}</h2><p>{active.agent_name || copy("Agent")} · {dateText(active.created_at, locale)}</p><div className="activity-actions">{requests.length === 0 && <Link className="button secondary" href={`/studio?thread=${encodeURIComponent(active.thread_id)}`}><MessageCircle size={14} />{copy("Open conversation")}<ArrowUpRight size={13} /></Link>}<button className="button secondary" onClick={download} disabled={!ready}><ArrowDownToLine size={14} />{copy("Download receipt")}</button></div>{downloadError && <p className="activity-error" role="alert">{copy("Could not download the receipt. Try again.")}</p>}</header>
+          <header className="activity-detail-header"><StatusPill status={active.status} /><h2 tabIndex={-1} ref={headingRef}>{active.task_step_title || active.input || active.title || copy("Untitled work")}</h2><p>{active.agent_name || copy("Agent")} · {dateText(active.created_at, locale)}</p><div className="activity-actions">{requests.length === 0 && <Link className="button secondary" href={`/studio?thread=${encodeURIComponent(active.thread_id)}`}><MessageCircle size={14} />{copy("Open conversation")}<ArrowUpRight size={13} /></Link>}<button className="button secondary" onClick={download} disabled={!ready}><ArrowDownToLine size={14} />{copy("Download receipt")}</button></div>{downloadError && <p className="activity-error" role="alert">{copy("Could not download the receipt. Try again.")}</p>}</header>
           {!ready ? detail.id === runId && detail.status === "error" ? <div className="activity-empty" role="alert"><p>{copy("Could not load this record.")}</p><button className="button secondary" onClick={() => { setDetail({ id: null, status: "loading" }); setRevision((value) => value + 1); }}>{copy("Try again")}</button></div> : <div className="activity-loading" role="status">{copy("Loading this record…")}</div> : <div className="activity-detail-content">
             {requests.length > 0 && <section className="activity-requests" aria-label={copy("Needs attention")}>
               <h3>{copy("Needs attention")}</h3>
               {requests.map((request) => <div className="activity-request" key={request.id}>
                 {request.title && <p>{request.title}</p>}
-                <Link className="button dark" href={{ pathname: "/studio", query: { thread: active.thread_id, run: active.id, [request.kind]: request.id } }}>
+                <Link className="button dark" href={{ pathname: "/studio", query: { thread: active.thread_id, run: active.id, [request.kind]: request.id, ...(request.taskId ? { task: request.taskId } : {}) } }}>
                   {copy(request.kind === "question" ? "Answer question" : "Review approval")}<ArrowUpRight size={14} aria-hidden />
                 </Link>
               </div>)}
@@ -257,7 +257,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
                 {copy("View approval decision")}<ArrowUpRight size={14} aria-hidden />
               </Link>}
               {item.question && <Link className="activity-text-link activity-question-link"
-                href={{ pathname: "/studio", query: { thread: active.thread_id, run: active.id, question: item.question.inputId } }}>
+                href={{ pathname: "/studio", query: { thread: active.thread_id, run: active.id, question: item.question.inputId, ...(item.question.taskId ? { task: item.question.taskId } : {}) } }}>
                 {copy(item.question.skipped ? "View skipped question" : "View my answer")}<ArrowUpRight size={14} aria-hidden />
               </Link>}
             </div></li>)}</ol>{receipt?.items.length === 0 && <p className="activity-muted">{copy("No activity details were saved.")}</p>}</section>

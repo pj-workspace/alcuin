@@ -68,7 +68,7 @@ Alcuin is a working **pre-alpha prototype**. It currently includes:
 - Workspace-owned Artifacts with independent storage, optimistic edits, multiple outputs per Run, live Canvas updates, isolated HTML preview, and editable Word export from Markdown/plain text/JSON; ordinary chat answers do not automatically become Artifacts
 - Run-local citation IDs shared by tool evidence, inline answer references, source inspection, Markdown Artifacts, and Word references; sources include available snippets and metadata without invented PDF pages or claims of automatic fact verification
 - Installed native Skills, always/conditional/manual Rules, Workspace preferences, and scoped per-Run snapshots; plugin importers adapt supported declarative resources without executing arbitrary imported scripts or hooks
-- Durable sequential Tasks with explicit steps, attempts, checkpoints, approvals, pause/resume/cancel/retry, and user guidance; selected model and thinking effort persist through steps and recovery
+- Durable sequential Tasks with explicit steps, checkpoints, approvals, and pause/resume/cancel/retry controls. A step can ask for missing information. You can answer or skip, continue the same step, and reopen its question and your response from the task or work records.
 - Workspace-scoped Agent creation and selection with versioned declarative definitions behind a FastAPI control plane
 - An authoritative Workspace Tool Catalog that exposes configured built-ins and installed Extension tools with runtime availability, mutation metadata, and contributing Extension ownership
 - A replaceable runtime boundary with a LangGraph ReAct demo adapter and an optional OpenAI-compatible streaming adapter

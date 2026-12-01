@@ -35,6 +35,7 @@ export function TaskInlineStatus({
 
   const currentStep = task.plan.steps.find((step) => step.id === task.current_step_id)
     ?? task.plan.steps.find((step) => step.status === "running" || step.status.startsWith("waiting_"));
+  const pendingInput = task.clarifications?.find(item => item.status === "pending");
   const waiting = isTaskWaiting(task.status);
   const working = isTaskWorking(task.status) && !waiting;
   const label = phase === "reconnecting" ? copy.reconnecting : statusLabel(task.status, copy);
@@ -52,12 +53,12 @@ export function TaskInlineStatus({
         className="task-inline-summary"
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={`${copy.taskActivity}: ${label}`}
+        aria-label={`${copy.taskActivity}: ${pendingInput ? copy.answerQuestion : label}` }
       >
         <AgentPresenceOrb state={orbState(task.status)} active={working} size={22} />
         <span className="task-inline-copy">
           <span className="task-inline-kicker" aria-live="polite">
-            {label}<i aria-hidden>·</i>{projection.progress.completed}/{projection.progress.total}
+            {pendingInput ? copy.answerQuestion : label}<i aria-hidden>·</i>{projection.progress.completed}/{projection.progress.total}
           </span>
           <strong>{currentStep?.title ?? (task.status === "completed" ? copy.result : copy.noCurrentStep)}</strong>
         </span>

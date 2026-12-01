@@ -37,6 +37,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onOpenDocument,
   onRewriteApplied,
   onAnswer,
+  canvasQuestions,
 }: {
   turn: ConversationTurnModel;
   documents?: ConversationDocument[];
@@ -52,6 +53,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   threadId: string | null;
   onOpenDocument: OpenReviewDocument;
   onRewriteApplied: () => void;
+  canvasQuestions?: readonly string[];
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
@@ -93,7 +95,7 @@ export const ConversationTurn = memo(function ConversationTurn({
               <span>{locale === "zh" ? "在画布中打开" : "Open in Canvas"}</span><PanelRightOpen size={15} aria-hidden/>
             </button>)}
             onCopy={onCopy}
-            interaction={turn.runId && questionRecords(turn.events, turn.status).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
+            interaction={turn.runId && questionRecords(turn.events, turn.status).filter(record => !canvasQuestions?.includes(record.id)).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
               draftScope={threadId ? { workspaceId, threadId, runId: turn.runId! } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
           />
           {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&

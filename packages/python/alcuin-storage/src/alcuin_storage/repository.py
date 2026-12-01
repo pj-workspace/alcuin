@@ -2678,7 +2678,7 @@ class SqlRepository(HumanInputStorage):
 
     def get_run(self, workspace_id: str, run_id: str) -> dict[str, Any] | None:
         row = self._one(
-            """SELECT r.*,
+            """SELECT r.*, step.title AS task_step_title,
             (SELECT m.id FROM messages m
              WHERE m.workspace_id = r.workspace_id AND m.run_id = r.id AND m.role = 'user'
              LIMIT 1) AS input_message_id,
@@ -2688,7 +2688,9 @@ class SqlRepository(HumanInputStorage):
             (SELECT c.id FROM run_context_assemblies c
              WHERE c.workspace_id = r.workspace_id AND c.run_id = r.id
              LIMIT 1) AS context_assembly_id
-            FROM runs r WHERE r.workspace_id = ? AND r.id = ?""",
+            FROM runs r LEFT JOIN task_run_links link ON link.workspace_id = r.workspace_id AND link.run_id = r.id
+            LEFT JOIN task_steps step ON step.workspace_id = link.workspace_id AND step.task_id = link.task_id AND step.id = link.step_id
+            WHERE r.workspace_id = ? AND r.id = ?""",
             (workspace_id, run_id),
         )
         return self._run(row) if row else None
@@ -2696,7 +2698,7 @@ class SqlRepository(HumanInputStorage):
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
     ) -> list[dict[str, Any]]:
-        query = """SELECT r.*, t.title, a.name AS agent_name,
+        query = """SELECT r.*, t.title, a.name AS agent_name, step.title AS task_step_title,
             (SELECT m.id FROM messages m
              WHERE m.workspace_id = r.workspace_id AND m.run_id = r.id AND m.role = 'user'
              LIMIT 1) AS input_message_id,
@@ -2709,6 +2711,8 @@ class SqlRepository(HumanInputStorage):
             FROM runs r JOIN threads t ON t.id = r.thread_id
             JOIN agent_versions v ON v.id = r.agent_version_id
             JOIN agents a ON a.id = v.agent_id
+            LEFT JOIN task_run_links link ON link.workspace_id = r.workspace_id AND link.run_id = r.id
+            LEFT JOIN task_steps step ON step.workspace_id = link.workspace_id AND step.task_id = link.task_id AND step.id = link.step_id
             WHERE r.workspace_id = ?"""
         params: list[Any] = [workspace_id]
         if needs_attention:
@@ -4873,6 +4877,12 @@ class SqlRepository(HumanInputStorage):
             "completed_at",
         }
         normalized_changes = changes or {}
+        # Every pause/interrupt entry point passes through this transition. A
+        # pending clarification already *is* a safe, durable pause. Interrupting
+        # its Attempt would cause a later Resume to create a new Run and repeat
+        # tools that completed before the question.
+        if normalized_changes.get("status") == "pause_requested" and self._pending_task_input_locked(workspace_id, task["id"]):
+            raise RepositoryConflict("This step is already waiting for an answer. Answer, skip, or stop the Task.")
         unknown = set(normalized_changes) - allowed_change_columns
         if unknown:
             raise ValueError(f"Unsupported Task transition fields: {sorted(unknown)}")
@@ -5071,12 +5081,21 @@ class SqlRepository(HumanInputStorage):
             )
         return cursor.rowcount == 1
 
-    def wake_task_dispatch(self, workspace_id: str, task_id: str) -> bool:
+    def wake_task_dispatch(self, workspace_id: str, task_id: str, *, run_id: str | None = None) -> bool:
         """Release a blocked running Task after an external Run reaches a boundary."""
         with self.lock, self.connection:
             task = self._get_task_locked(workspace_id, task_id, for_update=True)
             if task["status"] != "running":
                 return False
+            if run_id:
+                link = self.get_task_run_link(workspace_id, run_id)
+                run = self.get_run(workspace_id, run_id)
+                if (not link or link["task_id"] != task_id or link["step_id"] != task["current_step_id"]
+                        or not run or run["status"] not in {"completed", "failed", "cancelled", "waiting_for_approval"}):
+                    return False
+                attempt = self._latest_task_attempt_locked(workspace_id, task_id, link["step_id"])
+                if not attempt or attempt["id"] != link["attempt_id"]:
+                    return False
             self._set_task_dispatch_locked(workspace_id, task_id, "ready")
         return True
 
@@ -5256,7 +5275,16 @@ class SqlRepository(HumanInputStorage):
         return self.get_task(workspace_id, task_id) or {}
 
     def get_task(self, workspace_id: str, task_id: str) -> dict[str, Any] | None:
-        return self._hydrate_task_locked(workspace_id, task_id)
+        task = self._hydrate_task_locked(workspace_id, task_id)
+        if task:
+            task["clarifications"] = self.list_task_clarifications(workspace_id, task_id)
+        return task
+
+    def get_task_status(self, workspace_id: str, task_id: str) -> str | None:
+        row = self._one(
+            "SELECT status FROM tasks WHERE workspace_id = ? AND id = ?", (workspace_id, task_id)
+        )
+        return str(row["status"]) if row else None
 
     @classmethod
     def _task_command_record(cls, row: Mapping[str, Any]) -> dict[str, Any]:
@@ -5389,6 +5417,8 @@ class SqlRepository(HumanInputStorage):
                 changes = {"status": "pause_requested", "control_reason": message}
                 self._set_task_dispatch_locked(workspace_id, task_id, "blocked")
             elif name == "resume":
+                if self._pending_task_input_locked(workspace_id, task_id):
+                    raise RepositoryConflict("Answer or skip the pending Task question to resume")
                 self._require_task_status(
                     task,
                     "resume",
@@ -6578,6 +6608,8 @@ class SqlRepository(HumanInputStorage):
         with self.lock, self.connection:
             task = self._get_task_locked(workspace_id, task_id, for_update=True)
             self._assert_task_revision(task, expected_revision)
+            if self._pending_task_input_locked(workspace_id, task_id):
+                raise RepositoryConflict("Answer or skip the pending Task question to resume")
             self._require_task_status(
                 task,
                 "resume",
@@ -6677,6 +6709,7 @@ class SqlRepository(HumanInputStorage):
             task = self._get_task_locked(workspace_id, task_id, for_update=True)
             self._assert_task_revision(task, expected_revision)
             self._require_task_status(task, "mark cancelled", {"cancel_requested"})
+            self._cancel_task_input_locked(workspace_id, task_id)
             normalized_reason = reason.strip() if reason else task["control_reason"]
             self.connection.execute(
                 """UPDATE task_step_attempts SET status = 'cancelled',
@@ -7260,6 +7293,7 @@ class SqlRepository(HumanInputStorage):
                     recovered.append(reconciled)
                     continue
                 if current_status == "cancel_requested":
+                    self._cancel_task_input_locked(workspace_id, task_id)
                     self.connection.execute(
                         """UPDATE task_step_attempts SET status = 'cancelled',
                             updated_at = ?, completed_at = ?

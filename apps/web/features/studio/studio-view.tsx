@@ -203,6 +203,44 @@ export function StudioView({
     ensureThread: session.ensureThread,
   });
   const activeTask = taskSession.activeTask;
+  const [dismissedLocation, setDismissedLocation] = useState<StudioLocation | null>(null);
+  const linkedId = destination?.kind === "question" && destination.threadId === activeThreadId
+    && dismissedLocation !== destination ? destination.taskId : undefined;
+  const linkedSession = useTaskSession({
+    threadId: linkedId && taskSession.state.phase === "ready" && linkedId !== taskSession.task?.id ? activeThreadId : null,
+    targetTaskId: linkedId,
+    workspaceId: workspace.id,
+    ensureThread: session.ensureThread,
+  });
+  const linkedTask = linkedId && linkedSession.task?.id === linkedId && linkedSession.task.thread_id === activeThreadId
+    && linkedSession.task.workspace_id === workspace.id && destination?.kind === "question"
+    && linkedSession.task.clarifications?.some(item => item.run_id === destination.runId && item.id === destination.inputId);
+  const canvasSession = linkedTask ? linkedSession : taskSession;
+  const taskQuestions = canvasSession.task?.clarifications;
+  const canvasQuestions = useMemo(() => {
+    const result = new Map<string, string[]>();
+    for (const item of taskQuestions ?? []) {
+      const ids = result.get(item.run_id) ?? [];
+      ids.push(item.id);
+      result.set(item.run_id, ids);
+    }
+    return result;
+  }, [taskQuestions]);
+  const taskDestination = destination?.kind === "question" && dismissedLocation !== destination && destination.threadId === canvasSession.task?.thread_id && (!destination.taskId || destination.taskId === canvasSession.task?.id)
+    ? taskQuestions?.find(item => item.id === destination.inputId && item.run_id === destination.runId) : undefined;
+  const [taskLanding, setTaskLanding] = useState<{ inputId: string; stepId: string } | null>(null);
+  const selectTaskStep = canvasSession.selectStep;
+  const targetInputId = taskDestination?.id;
+  const targetStepId = taskDestination?.step_id;
+  useEffect(() => {
+    if (!targetInputId || !targetStepId) return;
+    userSelectedCanvasRef.current = true;
+    setCanvasTab("task");
+    setCanvasOpen(true);
+    setMobileSurface("canvas");
+    selectTaskStep(targetStepId);
+    setTaskLanding({ inputId: targetInputId, stepId: targetStepId });
+  }, [destination, targetInputId, targetStepId, selectTaskStep]);
   const threadWithInput = state.turns.length > 0 ? state.thread?.id : undefined;
   const taskThreadId = taskSession.task?.thread_id;
   const taskId = taskSession.task?.id;
@@ -485,6 +523,12 @@ export function StudioView({
   };
 
   const openTaskCanvas = () => {
+    setDismissedLocation(destination ?? null);
+    const pending = taskSession.task?.clarifications?.find(item => item.status === "pending");
+    if (pending) {
+      taskSession.selectStep(pending.step_id);
+      setTaskLanding({ inputId: pending.id, stepId: pending.step_id });
+    }
     selectCanvasTab("task");
     setCanvasOpen(true);
     setMobileSurface("canvas");
@@ -788,6 +832,10 @@ export function StudioView({
     if (reasoningEffort && profile && !profile.reasoning_efforts.includes(reasoningEffort)) setReasoningEffort(null);
   };
 
+  const inlineTaskStatus = <TaskInlineStatus
+    projection={taskSession.state.projection} phase={taskSession.state.phase}
+    pendingCommands={taskSession.state.pendingCommands} onOpen={openTaskCanvas} onCommand={controlTask}
+  />;
   return (
     <CitationThreadContext.Provider value={questionThreadId}><CitationNavigationContext.Provider value={origin.navigation}><CitationFollowupContext.Provider value={citationActions}><PassageFollowupContext.Provider value={passageActions}>
     <div className={clsx("studio-layout", !canvasOpen && "canvas-closed")}>
@@ -844,20 +892,28 @@ export function StudioView({
             busy={approvalBusy}
             workspaceId={workspace.id}
             threadId={questionThreadId}
+            canvasQuestions={hasProposal && !taskDestination ? undefined : canvasQuestions}
             onAnswer={onAnswer}
             anchorRef={anchorRef}
             endRef={endRef}
             spacerPx={spacerPx}
             onCopy={copyResponse}
             onDecision={onDecision}
-            emptyState={<StudioWelcome showSuggestions={!draft.messages.length} starterPrompts={agent.definition.starter_prompts} disabled={composerBlocked} onSelectPrompt={(value) => { setPrompt(value); promptRef.current?.focus(); }} />}
+            emptyState={taskSession.task ? <div className="task-conversation-start">
+              <div className="user-turn"><div className="user-message"><small>{locale === "zh" ? "任务目标" : "Task goal"}</small><p>{taskSession.task.goal}</p></div></div>
+              {inlineTaskStatus}
+            </div> : <StudioWelcome showSuggestions={!draft.messages.length} starterPrompts={agent.definition.starter_prompts} disabled={composerBlocked} onSelectPrompt={(value) => { setPrompt(value); promptRef.current?.focus(); }} />}
           />
           </PositionedMessageContext.Provider>
           </SentImageEditContext.Provider>
         </div>
 
         <div className="composer-wrap">
-          {destination && <StudioLocationLanding key={JSON.stringify([workspace.id, destination])}
+          {linkedId && !taskDestination && (linkedSession.state.phase === "error" ||
+            linkedSession.state.phase === "ready" ||
+            (taskSession.task?.id === linkedId && taskSession.state.phase === "ready")) &&
+            <p role="status" className="question-location-note">{locale === "zh" ? "找不到这条任务提问记录。" : "This task question could not be found."}</p>}
+          {destination && !linkedId && !taskDestination && dismissedLocation !== destination && (destination.kind !== "question" || !taskHydrating) && <StudioLocationLanding key={JSON.stringify([workspace.id, destination])}
             destination={destination} rawText={quoteText} ready={questionThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
             history={timelineRef} holdPosition={holdPosition} showConversation={showConversation} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
@@ -874,13 +930,7 @@ export function StudioView({
             disabled={!showJumpToLatest}
             onClick={jumpToLatest}
           ><ArrowDown size={14} aria-hidden="true" />{t("Back to latest")}</button>}
-          <TaskInlineStatus
-            projection={taskSession.state.projection}
-            phase={taskSession.state.phase}
-            pendingCommands={taskSession.state.pendingCommands}
-            onOpen={openTaskCanvas}
-            onCommand={controlTask}
-          />
+          {state.turns.length > 0 && inlineTaskStatus}
           <div className={clsx("composer", pendingRequest && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
             {imageAvailable && imageScope === conversationKey && !composerBlocked && !activeTask && composerMode === "chat" && <ImageGenerationPanel
               key={imageKey} scopeKey={imageKey}
@@ -995,7 +1045,7 @@ export function StudioView({
         <header className="canvas-header">
           <div className="canvas-tabs" role="tablist" aria-label={t("Canvas")}>
             <button id="canvas-tab-artifact" role="tab" aria-controls="canvas-panel-artifact" aria-selected={canvasTab === "artifact"} className={clsx(canvasTab === "artifact" && "active")} onClick={() => selectCanvasTab("artifact")}>{t("Artifact")}</button>
-            {(taskSession.task || hasProposal) && <button id="canvas-tab-task" role="tab" aria-controls="canvas-panel-task" aria-selected={canvasTab === "task"} className={clsx(canvasTab === "task" && "active")} onClick={() => selectCanvasTab("task")}>{locale === "zh" ? "任务" : "Task"} {!hasProposal && <span>{taskSession.state.projection.progress.completed}/{taskSession.state.projection.progress.total}</span>}</button>}
+            {(taskSession.task || hasProposal) && <button id="canvas-tab-task" role="tab" aria-controls="canvas-panel-task" aria-selected={canvasTab === "task"} className={clsx(canvasTab === "task" && "active")} onClick={() => selectCanvasTab("task")}>{locale === "zh" ? "任务" : "Task"} {!hasProposal && <span>{canvasSession.state.projection.progress.completed}/{canvasSession.state.projection.progress.total}</span>}</button>}
             <button id="canvas-tab-trace" role="tab" aria-controls="canvas-panel-trace" aria-selected={canvasTab === "trace"} className={clsx(canvasTab === "trace" && "active")} onClick={() => selectCanvasTab("trace")}>{t("Trace")} <span>{activeEvents.length}</span></button>
             <button id="canvas-tab-extensions" role="tab" aria-controls="canvas-panel-extensions" aria-selected={canvasTab === "extensions"} className={clsx(canvasTab === "extensions" && "active")} onClick={() => selectCanvasTab("extensions")}>{t("Blocks")} <span>{extensionBlocks.length}</span></button>
             <button id="canvas-tab-context" role="tab" aria-controls="canvas-panel-context" aria-selected={canvasTab === "context"} className={clsx(canvasTab === "context" && "active")} onClick={() => selectCanvasTab("context")}>{t("Context")}</button>
@@ -1007,15 +1057,17 @@ export function StudioView({
             <ArtifactCanvas onResourcesChange={setCanvasResources} workspaceId={workspace.id} citationReturnRef={citationReturnRef} onRewriteLookup={setLocatingRewrite} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
-            {hasProposal ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
-              session={taskSession.state}
-              onSelectStep={taskSession.selectStep}
-              onBeginPlanEdit={taskSession.beginPlanEdit}
-              onPlanDraftChange={taskSession.changePlanDraft}
-              onSavePlan={() => { void taskSession.savePlan().catch((error) => showToast(error instanceof Error ? error.message : (locale === "zh" ? "保存任务计划失败" : "Unable to save Task plan"))); }}
-              onCancelPlanEdit={taskSession.cancelPlanEdit}
-              onCommand={controlTask}
-              onDismissError={taskSession.clearError}
+            {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
+              session={canvasSession.state}
+              landing={taskLanding}
+              onAnswer={canvasSession.answerClarification}
+              onSelectStep={canvasSession.selectStep}
+              onBeginPlanEdit={canvasSession.beginPlanEdit}
+              onPlanDraftChange={canvasSession.changePlanDraft}
+              onSavePlan={() => { void canvasSession.savePlan().catch((error) => showToast(error instanceof Error ? error.message : (locale === "zh" ? "保存任务计划失败" : "Unable to save Task plan"))); }}
+              onCancelPlanEdit={canvasSession.cancelPlanEdit}
+              onCommand={(command, stepId) => { void canvasSession.sendCommand(command, stepId).catch(error => showToast(error instanceof Error ? error.message : (locale === "zh" ? "任务操作失败" : "Task action failed"))); }}
+              onDismissError={canvasSession.clearError}
             />}
           </div>}
           <div id="canvas-panel-trace" role="tabpanel" aria-labelledby="canvas-tab-trace" aria-hidden={canvasTab !== "trace"} className={clsx("canvas-panel", canvasTab === "trace" && "active")}>

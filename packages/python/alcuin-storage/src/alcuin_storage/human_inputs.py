@@ -1,6 +1,8 @@
 """Durable user clarification storage, mixed into the scoped SQL repository."""
 import json
 import uuid
+from collections.abc import Mapping
+from typing import Any
 
 from alcuin_core.contracts import utc_now
 from alcuin_core.human_input import HumanAnswer, HumanQuestion
@@ -8,6 +10,93 @@ from .errors import RepositoryConflict
 
 
 class HumanInputStorage:
+    def _task_input_owner_locked(
+        self, workspace_id: str, run_id: str,
+    ) -> tuple[Mapping[str, Any] | None, dict | None]:
+        # Task commands take the Task row first. Use that same order for input
+        # claims and expiry so concurrent answer/cancel requests serialize.
+        link = self.get_task_run_link(workspace_id, run_id)
+        if not link:
+            return None, None
+        task = self._get_task_locked(workspace_id, link["task_id"], for_update=True)
+        return task, link
+
+    def _transition_task_input_locked(
+        self, workspace_id: str, task: Mapping[str, Any], link: dict, input_id: str, status: str,
+    ) -> None:
+        waiting = status == "pending"
+        previous = "running" if waiting else "waiting_for_user"
+        following = "waiting_for_user" if waiting else "running"
+        self._require_task_status(task, "process clarification for", {previous})
+        if task["current_step_id"] != link["step_id"]:
+            raise RepositoryConflict("Question no longer belongs to the current Task step")
+        step = self._active_task_step_locked(workspace_id, task, link["step_id"])
+        attempt = self._latest_task_attempt_locked(workspace_id, task["id"], step["id"])
+        if (not attempt or attempt["id"] != link["attempt_id"]
+                or step["status"] != previous or attempt["status"] != previous):
+            raise RepositoryConflict("Question does not belong to the active Task attempt")
+        self.connection.execute(
+            "UPDATE task_steps SET status = ? WHERE workspace_id = ? AND task_id = ? AND id = ?",
+            (following, workspace_id, task["id"], step["id"]),
+        )
+        self.connection.execute(
+            """UPDATE task_step_attempts SET status = ?, updated_at = ?
+            WHERE workspace_id = ? AND task_id = ? AND id = ?""",
+            (following, utc_now(), workspace_id, task["id"], attempt["id"]),
+        )
+        self._set_task_dispatch_locked(workspace_id, task["id"], "blocked")
+        self._record_task_transition_locked(
+            workspace_id, task, expected_revision=int(task["revision"]),
+            event_type="task.waiting_for_user" if waiting else "task.resumed",
+            payload={"step_id": step["id"], "attempt_id": attempt["id"],
+                     "run_id": link["run_id"], "input_id": input_id, "status": status},
+            changes={"status": following, "control_reason": None},
+            checkpoint_step_id=step["id"], checkpoint_attempt_id=attempt["id"],
+        )
+
+    def _pending_task_input_locked(self, workspace_id: str, task_id: str) -> Mapping[str, Any] | None:
+        return self._one(
+            """SELECT i.id, i.run_id FROM task_run_links l JOIN run_inputs i
+            ON i.workspace_id = l.workspace_id AND i.run_id = l.run_id
+            WHERE l.workspace_id = ? AND l.task_id = ?
+              AND i.status = 'pending' AND i.continuation_json IS NOT NULL""",
+            (workspace_id, task_id),
+        )
+
+    def _cancel_task_input_locked(self, workspace_id: str, task_id: str) -> None:
+        pending = self._pending_task_input_locked(workspace_id, task_id)
+        if pending:
+            self.connection.execute(
+                "UPDATE run_inputs SET continuation_json = NULL WHERE workspace_id = ? AND id = ?",
+                (workspace_id, pending["id"]),
+            )
+            self.connection.execute(
+                "UPDATE runs SET status = 'cancelled', completed_at = ? WHERE workspace_id = ? AND id = ?",
+                (utc_now(), workspace_id, pending["run_id"]),
+            )
+            self._append_event_locked(workspace_id, pending["run_id"], "run.cancelled",
+                                      {"reason": "Task operator interrupted the waiting step"})
+
+    def list_task_clarifications(self, workspace_id: str, task_id: str) -> list[dict[str, Any]]:
+        rows = self._all(
+            """SELECT i.id, i.run_id, l.step_id, l.attempt_id, s.title AS step_title, i.created_at, i.answered_at,
+              i.question_json, i.answer_json, CASE WHEN i.status = 'pending'
+              AND i.continuation_json IS NULL THEN 'cancelled' ELSE i.status END AS status
+            FROM task_run_links l JOIN run_inputs i
+              ON i.workspace_id = l.workspace_id AND i.run_id = l.run_id
+            JOIN task_steps s ON s.workspace_id = l.workspace_id AND s.task_id = l.task_id AND s.id = l.step_id
+            WHERE l.workspace_id = ? AND l.task_id = ? ORDER BY i.created_at, i.id""",
+            (workspace_id, task_id),
+        )
+        results = []
+        for row in rows:
+            result = dict(row)
+            question = json.loads(result.pop("question_json"))
+            answer = json.loads(result.pop("answer_json") or "{}")
+            results.append({**result, "question": question["question"], "options": question["options"],
+                            "answer": answer.get("answer") or None})
+        return results
+
     def suspend_run_for_input(self, workspace_id: str, run_id: str, question: dict, continuation: dict) -> dict:
         public = HumanQuestion.model_validate({key: question[key] for key in ("question", "options")}).model_dump()
         public["call_id"] = str(question["call_id"])
@@ -17,11 +106,12 @@ class HumanInputStorage:
             raise ValueError("Interaction continuation exceeds the safe size limit")
         input_id, created_at = f"inp_{uuid.uuid4().hex[:20]}", utc_now()
         with self.lock, self.connection:
+            task, link = self._task_input_owner_locked(workspace_id, run_id)
             run = self._one("SELECT * FROM runs WHERE workspace_id = ? AND id = ? FOR UPDATE", (workspace_id, run_id))
             if not run or run["status"] != "running":
                 raise RepositoryConflict("Run is not available for a question")
-            if self._one("SELECT 1 FROM task_run_links WHERE workspace_id = ? AND run_id = ?", (workspace_id, run_id)):
-                raise RepositoryConflict("Task questions require a Task suspension boundary")
+            if task:
+                self._transition_task_input_locked(workspace_id, task, link, input_id, "pending")
             self.connection.execute(
                 """INSERT INTO run_inputs
                 (id, workspace_id, run_id, status, question_json, continuation_json, created_at)
@@ -29,13 +119,15 @@ class HumanInputStorage:
                 (input_id, workspace_id, run_id, self._json(public), self._json(continuation), created_at),
             )
             self.connection.execute("UPDATE runs SET status = 'waiting_for_input' WHERE workspace_id = ? AND id = ?", (workspace_id, run_id))
-            return self._append_event_locked(workspace_id, run_id, "input.required", {**public, "input_id": input_id})
+            owner = {key: link[key] for key in ("task_id", "step_id", "attempt_id")} if link else {}
+            return self._append_event_locked(workspace_id, run_id, "input.required", {**public, **owner, "input_id": input_id})
 
     def answer_run_input(self, workspace_id: str, run_id: str, input_id: str, answer: dict) -> dict | None:
         answer = HumanAnswer.model_validate(answer).model_dump()
         self._validate_no_raw_secrets(answer)
         answered_at = utc_now()
         with self.lock, self.connection:
+            task, link = self._task_input_owner_locked(workspace_id, run_id)
             run = self._one("SELECT * FROM runs WHERE workspace_id = ? AND id = ? FOR UPDATE", (workspace_id, run_id))
             row = self._one("SELECT * FROM run_inputs WHERE workspace_id = ? AND run_id = ? AND id = ? FOR UPDATE", (workspace_id, run_id, input_id))
             if not run or not row:
@@ -43,6 +135,8 @@ class HumanInputStorage:
             if row["status"] != "pending" or run["status"] != "waiting_for_input":
                 raise RepositoryConflict("This question is no longer waiting for an answer")
             status = "skipped" if answer["skip"] else "answered"
+            if task:
+                self._transition_task_input_locked(workspace_id, task, link, input_id, status)
             question = json.loads(row["question_json"])
             continuation = json.loads(row["continuation_json"])
             self.connection.execute(
@@ -53,7 +147,9 @@ class HumanInputStorage:
             # Atomic claim. A restart now fails this Run instead of replaying
             # already completed tools or reusing the same answer twice.
             self.connection.execute("UPDATE runs SET status = 'queued' WHERE workspace_id = ? AND id = ?", (workspace_id, run_id))
+            owner = {key: link[key] for key in ("task_id", "step_id", "attempt_id")} if link else {}
             self._append_event_locked(workspace_id, run_id, "input.answered", {
+                **owner,
                 "input_id": input_id, "call_id": question["call_id"],
                 "question": question["question"], **answer, "answered_at": answered_at,
             })
@@ -62,7 +158,7 @@ class HumanInputStorage:
                 "result_summary": "User chose to continue without answering" if answer["skip"] else "User answered the question",
                 "duration_ms": 0,
             })
-        return {"id": input_id, "run_id": run_id, "workspace_id": workspace_id, "status": status,
+        return {"task_id": link["task_id"] if link else None, "id": input_id, "run_id": run_id, "workspace_id": workspace_id, "status": status,
                 "question": question, "answer": answer, "continuation": continuation}
 
     def list_thread_input_events(self, workspace_id: str, thread_id: str, run_ids: list[str]) -> list[dict]:
@@ -75,6 +171,7 @@ class HumanInputStorage:
         rows = self._all(
             f"""SELECT e.* FROM events e JOIN runs r ON r.workspace_id = e.workspace_id AND r.id = e.run_id
             WHERE e.workspace_id = ? AND r.thread_id = ? AND e.run_id IN ({placeholders})
+              AND NOT EXISTS (SELECT 1 FROM task_run_links l WHERE l.workspace_id = r.workspace_id AND l.run_id = r.id)
               AND e.type IN ('input.required', 'input.answered') ORDER BY e.run_id, e.sequence LIMIT 400""",
             (workspace_id, thread_id, *ids),
         )

@@ -108,6 +108,7 @@ class RuntimeTaskStepRunner:
             reasoning_effort=effort,
             requested_tool=None,
             include_workspace_preferences=True,
+            task_step=True,
         )
         await self.runtime.execute(request)
         canonical = self.repository.get_run(workspace_id, str(run["id"]))
@@ -135,7 +136,8 @@ class RuntimeTaskStepRunner:
             + (f"\n\nStep details:\n{description}" if description else "")
             + intervention_text
             + "\n\nUse only capabilities bound to this Agent. Ground factual claims in "
-            "available evidence, preserve citations, and request approval before any governed "
+            "available evidence and preserve citations. When missing information materially affects "
+            "this step, call human.ask before proceeding. Request approval before any governed "
             "mutation. Return the concrete result of this step; do not claim that the overall "
             "Task is complete."
         )
@@ -153,6 +155,7 @@ class TaskCoordinator:
         self.step_runner = step_runner
         self._lease_owner = f"task-coordinator:{uuid.uuid4().hex}"
         self._active: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._reschedule: set[tuple[str, str]] = set()
         self._closed = False
 
     def schedule(self, workspace_id: str, task_id: str) -> None:
@@ -161,6 +164,7 @@ class TaskCoordinator:
         key = (workspace_id, task_id)
         running = self._active.get(key)
         if running is not None and not running.done():
+            self._reschedule.add(key)
             return
         worker = asyncio.create_task(
             self._drive(workspace_id, task_id),
@@ -174,7 +178,7 @@ class TaskCoordinator:
     def recover(self) -> list[dict[str, Any]]:
         recovered = self.repository.recover_nonterminal_tasks()
         for task in recovered:
-            if task.get("status") == "running":
+            if task.get("status") in {"running", "pause_requested", "cancel_requested"}:
                 self.schedule(str(task["workspace_id"]), str(task["id"]))
         return recovered
 
@@ -190,6 +194,9 @@ class TaskCoordinator:
     def _forget(self, key: tuple[str, str], completed: asyncio.Task[None]) -> None:
         if self._active.get(key) is completed:
             self._active.pop(key, None)
+            if key in self._reschedule:
+                self._reschedule.discard(key)
+                self.schedule(*key)
         with suppress(asyncio.CancelledError, Exception):
             completed.result()
 
@@ -201,6 +208,23 @@ class TaskCoordinator:
                 if task is None:
                     return
                 status = str(task["status"])
+                if status in {"pause_requested", "cancel_requested"}:
+                    step = self._current_step(task)
+                    attempt = self._active_attempt(step) if step else None
+                    if attempt and attempt.get("run_id"):
+                        linked = self.repository.get_run(workspace_id, attempt["run_id"])
+                        # A claimed answer may still be executing outside this worker.
+                        # Its completion schedules another pass at the Run boundary.
+                        if linked and linked["status"] in {"queued", "running"}:
+                            return
+                        if linked and linked["status"] == "waiting_for_approval":
+                            self._abandon_pending_approval(workspace_id, linked)
+                        if linked and linked["status"] == "completed":
+                            task = self.repository.complete_task_step(
+                                workspace_id, task_id, step["id"], expected_revision=int(task["revision"]),
+                                output=self._run_output(workspace_id, linked),
+                                evidence=self._run_evidence(workspace_id, linked),
+                            )
                 if status == "pause_requested":
                     self.repository.mark_task_paused(
                         workspace_id,
@@ -317,6 +341,9 @@ class TaskCoordinator:
                             expected_revision=int(task["revision"]),
                             reason=task.get("control_reason"),
                         )
+                    return
+                if run_status == "waiting_for_input":
+                    # Run, Task, Step, and Attempt were suspended in one transaction.
                     return
                 if run_status == "waiting_for_approval":
                     approval_id = self._approval_id(workspace_id, str(run["id"]))
@@ -528,8 +555,16 @@ class TaskCoordinator:
                         "resource_id": artifact.get("id"),
                     }
                 )
+            elif event["type"] == "input.answered":
+                evidence.append({
+                    "kind": "tool_result",
+                    "label": "human.ask",
+                    "summary": "Question skipped" if payload.get("skip") else "Question answered",
+                    "resource_id": payload["input_id"],
+                })
             elif (
                 event["type"] == "tool.completed"
+                and payload.get("tool") != "human.ask"
                 and payload.get("status") == "succeeded"
             ):
                 evidence.append(

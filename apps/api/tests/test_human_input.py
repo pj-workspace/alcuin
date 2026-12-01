@@ -213,3 +213,160 @@ async def test_resuming_does_not_reset_the_model_step_budget():
     assert len(requests) == 2
     assert all(event.type != "input.required" for event in resumed)
     assert any(event.type == "tool.completed" and event.payload.get("error", {}).get("code") == "invalid_question" for event in resumed)
+
+
+def start_task_question(client, titles=("Prepare a report",)):
+    thread = client.post("/v1/threads", headers=HEADERS, json={"agent_id": "agt_operations"}).json()
+    response = client.post(f"/v1/threads/{thread['id']}/tasks", headers=HEADERS, json={
+        "goal": "Prepare an incident report.", "steps": [{"title": title} for title in titles],
+    })
+    assert response.status_code == 201, response.text
+    task = response.json()
+    path = f"/v1/tasks/{task['id']}"
+    response = client.post(path + "/commands", headers=HEADERS, json={
+        "command": "start", "expected_revision": task["revision"], "idempotency_key": "start-report",
+    })
+    assert response.status_code == 200, response.text
+    return path, wait_task_status(client, path, "waiting_for_user")
+
+
+def wait_task_status(client, path, status):
+    import time
+    for _ in range(200):
+        task = client.get(path, headers=HEADERS).json()
+        if task["status"] == status:
+            return task
+        time.sleep(0.01)
+    pytest.fail(f"Expected {status}, observed {task}")
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_task_question_resumes_original_attempt_and_preserves_step_receipt(skip):
+    client, payloads = question_client()
+    with client:
+        path, waiting = start_task_question(client, ("Prepare a report", "follow-up"))
+        question, = waiting["clarifications"]
+        step, later = waiting["plan"]["steps"]
+        attempt, = step["attempts"]
+        run_id, input_id = question["run_id"], question["id"]
+        assert (step["status"], attempt["status"], later["status"]) == ("waiting_for_user", "waiting_for_user", "pending")
+        assert (step["id"], attempt["id"], attempt["run_id"]) == (question["step_id"], question["attempt_id"], run_id)
+        answer_url = f"/v1/runs/{run_id}/inputs/{input_id}"
+        store = client.app.state.store
+        listed = client.get("/v1/tasks", headers=HEADERS, params={"thread_id": waiting["thread_id"]}).json()
+        assert len(listed) == 1 and not listed[0].get("clarifications")
+        boundary = next(event for event in store.list_task_events("ws_demo", waiting["id"])
+                        if event["type"] == "task.waiting_for_user")
+        assert boundary["payload"]["input_id"] == input_id
+        assert question["question"] not in json.dumps(boundary)
+        assert "continuation" not in question
+        store.recover_interrupted_runs()
+        store.recover_nonterminal_tasks()
+        assert client.get(path, headers=HEADERS).json() == waiting
+        assert question["step_title"] == step["title"]
+        for command in ("pause", "interrupt", "resume"):
+            response = client.post(path + "/commands", headers=HEADERS, json={
+                "command": command, "expected_revision": waiting["revision"], "idempotency_key": command,
+            })
+            assert response.status_code == 409, response.text
+        assert client.get(path, headers=HEADERS).json() == waiting
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={
+            "agent_id": "agt_operations", "origin": "http://localhost:3000",
+        })
+        embed = {"Authorization": f"Bearer {session.json()['token']}", "Origin": "http://localhost:3000"}
+        body = {"skip": True} if skip else {"answer": "Engineering"}
+        assert client.post(answer_url, headers=embed, json=body).status_code == 403
+        assert client.post(answer_url, headers={"X-Alcuin-Workspace": "ws_other"}, json=body).status_code == 404
+        assert client.post(answer_url, headers=HEADERS, json=body).status_code == 202
+        assert client.post(answer_url, headers=HEADERS, json=body).status_code == 409
+        done = wait_task_status(client, path, "completed")
+        receipt, = done["clarifications"]
+        assert receipt["status"] == ("skipped" if skip else "answered")
+        assert receipt["answer"] == body.get("answer")
+        first, second = done["plan"]["steps"]
+        assert [a["id"] for a in first["attempts"]] == [attempt["id"]]
+        assert second["status"] == "completed"
+        assert [e["resource_id"] for e in first["evidence"] if e["label"] == "human.ask"] == [input_id]
+        events = store.list_events("ws_demo", run_id)
+        assert len([e for e in events if e["type"] == "tool.completed" and e["payload"]["tool"] == "ops.search_incidents"]) == 1
+        assert [e["payload"]["task_id"] for e in events if e["type"].startswith("input.")] == [done["id"]] * 2
+        assert len(payloads) == 4  # read, question, continuation, following step
+        following_context = [message["content"] for message in payloads[-1]["messages"] if message["role"] == "user"]
+        prior_step = next(content for content in following_context if input_id in content)
+        assert question["question"] in prior_step
+        assert ('"skip": true' if skip else body["answer"]) in prior_step
+        assert len([e for e in events if e["type"] == "run.started"]) == 1
+
+
+def test_task_cancel_invalidates_unanswered_question():
+    client, payloads = question_client()
+    with client:
+        path, waiting = start_task_question(client)
+        question, = waiting["clarifications"]
+        response = client.post(path + "/commands", headers=HEADERS, json={
+            "command": "cancel", "expected_revision": waiting["revision"], "idempotency_key": "cancel",
+        })
+        assert response.status_code == 200
+        stopped = wait_task_status(client, path, "cancelled")
+        assert stopped["clarifications"][0]["status"] == "cancelled"
+        run_url = f"/v1/runs/{question['run_id']}"
+        assert client.get(run_url, headers=HEADERS).json()["status"] == "cancelled"
+        assert client.post(run_url + "/inputs/" + question["id"], headers=HEADERS, json={"skip": True}).status_code == 409
+        assert len(payloads) == 2
+
+
+def test_task_answer_claim_survives_crash_without_replaying_provider_work():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from alcuin_storage import RepositoryConflict
+
+    client, payloads = question_client()
+    with client:
+        path, waiting = start_task_question(client)
+        store = client.app.state.store
+        question, = waiting["clarifications"]
+        barrier = Barrier(2)
+
+        def claim(answer):
+            barrier.wait(timeout=3)
+            try:
+                return store.answer_run_input("ws_demo", question["run_id"], question["id"], {"answer": answer})
+            except RepositoryConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            records = list(workers.map(claim, ["Audience A", "Audience B"]))
+        winner, = [record for record in records if record is not None]
+        assert winner["continuation"]["next_step"] == 2
+
+        # Simulate losing the answering process after its atomic claim but before
+        # it invokes the provider. Startup reconciles the failed original Run.
+        store.recover_interrupted_runs()
+        client.portal.call(client.app.state.task_coordinator.recover)
+        recovered = wait_task_status(client, path, "waiting_for_user")
+        step, = recovered["plan"]["steps"]
+        assert step["status"] == "failed"
+        assert [a["id"] for a in step["attempts"]] == [question["attempt_id"]]
+        receipt, = recovered["clarifications"]
+        assert receipt["status"] == "answered" and receipt["answer"] == winner["answer"]["answer"]
+        events = store.list_events("ws_demo", question["run_id"])
+        assert len([event for event in events if event["type"] == "input.answered"]) == 1
+        assert len(payloads) == 2
+
+
+def test_recovery_finishes_pending_task_stop_before_late_answer():
+    client, payloads = question_client()
+    with client:
+        path, waiting = start_task_question(client)
+        store = client.app.state.store
+        question, = waiting["clarifications"]
+        store.request_task_cancel("ws_demo", waiting["id"], expected_revision=waiting["revision"])
+        url = f"/v1/runs/{question['run_id']}/inputs/{question['id']}"
+        assert client.post(url, headers=HEADERS, json={"answer": "Too late"}).status_code == 409
+        store.recover_interrupted_runs()
+        store.recover_nonterminal_tasks()
+        stopped = wait_task_status(client, path, "cancelled")
+        assert stopped["clarifications"][0]["status"] == "cancelled"
+        assert store.get_run("ws_demo", question["run_id"])["status"] == "cancelled"
+        assert len(payloads) == 2

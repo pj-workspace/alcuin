@@ -171,6 +171,16 @@ test("pending links use scoped request IDs and retire after answers, decisions, 
   assert.doesNotMatch(exportRunReceiptMarkdown(asking, events), /Which team|Publish report|private/);
 });
 
+test("task questions carry their original task into pending and historical links", () => {
+  const waiting = { ...run, status: "waiting_for_input" as const };
+  const asked = event(1, "input.required", { input_id: "q", task_id: "task-one", question: "Which audience?" });
+  const answered = event(3, "input.answered", { input_id: "q", task_id: "task-one", answer: "Private answer" });
+  const foreign = { ...event(2, "input.required", { input_id: "q", task_id: "other", question: "Elsewhere" }), workspace_id: "foreign" };
+  assert.deepEqual(pendingRequests(waiting, [asked, foreign]), [{ kind: "question", id: "q", title: "Which audience?", taskId: "task-one" }]);
+  assert.deepEqual(buildRunReceipt(run, [asked, foreign, answered]).items.at(-1)?.question, { inputId: "q", skipped: false, taskId: "task-one" });
+  assert.doesNotMatch(exportRunReceiptMarkdown(run, [asked, answered]), /Which audience|Private answer|task-one/);
+});
+
 test("approval previews prefer the custom title and decode tool names for generic runtime titles", () => {
   const waiting = { ...run, status: "waiting_for_approval" as const };
   const request = (title: string, tool: string) => event(1, "approval.required", { approval_id: "same-id", title, tool });

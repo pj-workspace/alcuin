@@ -2,6 +2,7 @@ import type { ExecutionEvent, RunStatus } from "@alcuin/contracts";
 
 export type QuestionRecord = {
   id: string;
+  taskId?: string;
   question: string;
   options: string[];
   state: "pending" | "answered" | "skipped" | "closed";
@@ -19,6 +20,7 @@ export function questionRecords(events: ExecutionEvent[], status: RunStatus | "s
       if (records.has(p.input_id)) continue;
       records.set(p.input_id, {
         id: p.input_id, question: p.question,
+        ...(typeof p.task_id === "string" && p.task_id ? { taskId: p.task_id } : {}),
         options: Array.isArray(p.options) ? p.options.filter((v): v is string => typeof v === "string") : [],
         state: status === "waiting_for_input" ? "pending" : "closed",
       });
