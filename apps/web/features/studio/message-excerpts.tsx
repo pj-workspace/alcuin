@@ -3,14 +3,15 @@
 import type { MessageReferencePart } from "@alcuin/contracts";
 import Link from "next/link";
 import { ChevronRight, X } from "lucide-react";
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { composerDrafts, messagePointerKey, type DraftMessageReference } from "./composer-draft-store";
 import { messageReferenceHref, type MessageReturnLocation } from "./message-search-location";
+import { MessageSourceReader } from "./message-source-reader";
 import styles from "./message-excerpts.module.css";
 
-export function MessageExcerpt({ part, returnTo }: { part: MessageReferencePart; returnTo?: MessageReturnLocation }) {
+export function MessageExcerpt({ part, returnTo, draftAction }: { draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const speaker = part.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
@@ -27,11 +28,11 @@ export function MessageExcerpt({ part, returnTo }: { part: MessageReferencePart;
       <span className={styles.preview}>{part.excerpt}</span>
     </summary>
     <blockquote>{part.excerpt}</blockquote>
-    <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>
+    {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
   </details>;
 }
 
-function DraftExcerpt({ item, draftKey, disabled }: {item: DraftMessageReference; draftKey: string; disabled: boolean}) {
+function DraftExcerpt({ item, draftKey, disabled, onReview }: {onReview: () => void; item: DraftMessageReference; draftKey: string; disabled: boolean}) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   useEffect(() => {
@@ -45,7 +46,7 @@ function DraftExcerpt({ item, draftKey, disabled }: {item: DraftMessageReference
     return () => controller.abort();
   }, [item, draftKey]);
   return <div className={styles.draft}>
-    {item.snapshot ? <MessageExcerpt part={item.snapshot}/> : <span role="status">{item.failed ?
+    {item.snapshot ? <MessageExcerpt part={item.snapshot} draftAction={<button className={styles.review} type="button" data-review-key={messagePointerKey(item.pointer)} disabled={disabled} onClick={onReview}>{zh ? "核对原文" : "Review original"}</button>}/> : <span role="status">{item.failed ?
       (zh ? "无法加载消息片段" : "Excerpt unavailable") : (zh ? "正在加载消息片段…" : "Loading excerpt…")}</span>}
     {item.failed && <button type="button" disabled={disabled} onClick={() => composerDrafts.retryMessage(draftKey, item)}>{zh ? "重试" : "Retry"}</button>}
     <button type="button" className={styles.remove} disabled={disabled} aria-label={zh ? "移除片段" : "Remove excerpt"}
@@ -55,7 +56,25 @@ function DraftExcerpt({ item, draftKey, disabled }: {item: DraftMessageReference
 
 export function DraftExcerpts({ items, draftKey, disabled }: { items: DraftMessageReference[]; draftKey: string; disabled: boolean }) {
   const { locale } = useI18n();
-  return <section className={styles.tray} aria-label={locale === "zh" ? "所选消息片段" : "Selected message excerpts"}>
-    {items.map(item => <DraftExcerpt key={messagePointerKey(item.pointer)} item={item} draftKey={draftKey} disabled={disabled} />)}
+  const tray = useRef<HTMLElement>(null);
+  const [review, setReview] = useState<{ key: string; item: DraftMessageReference } | null>(null);
+  const active = review && review.key === draftKey && items.includes(review.item) && !disabled;
+  useEffect(() => {
+    if (review && !active) setReview(null);
+  }, [review, active]);
+  const closeReader = useCallback((focusKey: string) => {
+    setReview(null);
+    requestAnimationFrame(() => {
+      if (tray.current?.dataset.draftKey !== draftKey) return;
+      const target = Array.from(tray.current?.querySelectorAll<HTMLButtonElement>("[data-review-key]") ?? [])
+        .find(button => button.dataset.reviewKey === focusKey);
+      const details = target?.closest("details");
+      if (details) details.open = true;
+      target?.focus({ preventScroll: true });
+    });
+  }, [draftKey]);
+  return <section ref={tray} data-draft-key={draftKey} className={styles.tray} aria-label={locale === "zh" ? "所选消息片段" : "Selected message excerpts"}>
+    {items.map(item => <DraftExcerpt key={item.rowId} item={item} draftKey={draftKey} disabled={disabled} onReview={() => setReview({ key: draftKey, item })} />)}
+    {active && <MessageSourceReader key={messagePointerKey(review.item.pointer)} item={review.item} draftKey={draftKey} onClose={closeReader}/>}
   </section>;
 }

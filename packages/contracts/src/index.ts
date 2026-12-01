@@ -564,6 +564,15 @@ export interface MessageReferencePart extends MessageReferencePointer {
   excerpt: string;
 }
 
+/** A temporary reading window around a verified excerpt from one saved message. */
+export interface MessageReferenceContext {
+  reference: MessageReferencePart;
+  before: string;
+  after: string;
+  has_earlier: boolean;
+  has_later: boolean;
+}
+
 export interface MessageSearchHit extends MessageReferencePointer {
   created_at: string;
   thread_title: string;

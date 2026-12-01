@@ -2,7 +2,11 @@ import type { MessageReferencePart, MessageReferencePointer, ArtifactReferenceMe
 
 export type SavedPassage = AttachmentPassagePointer & { name: string };
 
+let nextExcerptRowId = 0;
+
 export interface DraftMessageReference {
+  /** A draft row stays mounted while its verified source range changes. */
+  rowId: number;
   pointer: MessageReferencePointer;
   snapshot: MessageReferencePart | null;
   failed: boolean;
@@ -24,7 +28,7 @@ function restoredMessages(value: unknown): DraftMessageReference[] {
         !["user", "assistant"].includes(p.role) || !Number.isSafeInteger(p.start) ||
         !Number.isSafeInteger(p.end) || p.start < 0 || p.end <= p.start || p.end - p.start > 1200) continue;
     if (!items.some(item => messagePointerKey(item.pointer) === messagePointerKey(p))) {
-      items.push({ pointer: messagePointer(p), snapshot: null, failed: false });
+      items.push({ rowId: ++nextExcerptRowId, pointer: messagePointer(p), snapshot: null, failed: false });
     }
   }
   return items;
@@ -192,6 +196,18 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (!current.includes(expected)) return;
       if (snapshot && messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)) snapshot = null;
       update(key, { messages: current.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) });
+    },
+    replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart) {
+      const current = read(key).messages;
+      const pointer = messagePointer(snapshot);
+      if (!current.includes(expected) || pointer.thread_id !== expected.pointer.thread_id ||
+          pointer.run_id !== expected.pointer.run_id || pointer.role !== expected.pointer.role) return false;
+      const [replacement] = restoredMessages([pointer]);
+      if (!replacement || !snapshot.excerpt.trim() || Array.from(snapshot.excerpt).length !== pointer.end - pointer.start) return false;
+      const nextKey = messagePointerKey(pointer);
+      if (current.some(item => item !== expected && messagePointerKey(item.pointer) === nextKey)) return false;
+      update(key, { messages: current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failed: false } : item) });
+      return true;
     },
     retryMessage(key: string, expected: DraftMessageReference) {
       update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failed: false } : item) });

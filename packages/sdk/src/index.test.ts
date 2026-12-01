@@ -1085,3 +1085,22 @@ test("message preview and createRun send only ordered source pointers", async ()
     assert.equal(new Headers(call.init?.headers).get("X-Alcuin-Workspace"), "ws_quote");
   }
 });
+
+test("reviewing a draft quote reads only an operator-scoped window by pointer", async () => {
+  const pointer = { thread_id: "source", run_id: "run", role: "assistant" as const, start: 1, end: 3 };
+  const reference = { ...pointer, type: "message_reference" as const, excerpt: "🌿好", thread_title: "Review", created_at: "2026-12-02T08:00:00Z" };
+  const context = { reference, before: "早", after: " 晚", has_earlier: true, has_later: false };
+  const signal = new AbortController().signal;
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_quote",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/search/messages/context");
+      assert.equal(init?.method, "POST");
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "ws_quote");
+      assert.deepEqual(JSON.parse(String(init.body)), pointer);
+      return Response.json(context);
+    },
+  });
+  assert.deepEqual(await client.getMessageReferenceContext(reference, signal), context);
+});

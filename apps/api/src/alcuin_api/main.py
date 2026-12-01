@@ -95,6 +95,7 @@ from alcuin_core.contracts import (
     RequestedToolCall,
     RunCreate,
     MessageReference,
+    MessageReferenceContext,
     MessageReferenceInput,
     MessageSearchRequest,
     MessageSearchResult,
@@ -1224,7 +1225,9 @@ def create_app(
             for secret in secrets
         )
 
-    def resolve_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> MessageReference:
+    def resolve_message_source(
+        scope: RequestScope, pointer: MessageReferenceInput,
+    ) -> tuple[MessageReference, str, tuple[str | None, ...]]:
         source = repository.resolve_message_reference(scope.workspace_id, **pointer.model_dump())
         if source is None:
             raise missing("Message excerpt")
@@ -1236,9 +1239,40 @@ def create_app(
         title = source["thread_title"]
         if any(secret and secret in title for secret in secrets):
             title = "[REDACTED]"
-        return MessageReference(
+        reference = MessageReference(
             type="message_reference", **pointer.model_dump(), excerpt=excerpt,
             thread_title=title[:300], created_at=source["created_at"],
+        )
+
+        return reference, text, secrets
+
+    def resolve_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> MessageReference:
+        reference, _, _ = resolve_message_source(scope, pointer)
+        return reference
+
+    @app.post("/v1/search/messages/context", response_model=MessageReferenceContext)
+    def message_reference_context(
+        payload: MessageReferenceInput, scope: ScopeDependency, response: Response,
+    ) -> MessageReferenceContext:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        reference, text, secrets = resolve_message_source(scope, payload)
+        start, end = reference.start, reference.end
+        left, right = max(0, start - 800), min(len(text), end + 800)
+        for secret in secrets:
+            if not secret:
+                continue
+            # Include occurrences straddling the outer edge of the display window.
+            last = text.rfind(secret, max(0, left - len(secret) + 1), start)
+            if last >= 0:
+                left = max(left, last + len(secret))
+            first = text.find(secret, end, right + len(secret) - 1)
+            if first >= 0:
+                right = min(right, first)
+        return MessageReferenceContext(
+            reference=reference, before=text[left:start], after=text[end:right],
+            has_earlier=left > 0, has_later=right < len(text),
         )
 
     @app.post("/v1/search/messages/preview", response_model=MessageReference)

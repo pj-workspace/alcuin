@@ -152,6 +152,14 @@ class MessageReference(MessageReferenceInput):
         return self
 
 
+class MessageReferenceContext(StrictModel):
+    reference: MessageReference
+    before: str = Field(max_length=800)
+    after: str = Field(max_length=800)
+    has_earlier: bool
+    has_later: bool
+
+
 class MessageSearchResult(StrictModel):
     start: int
     end: int

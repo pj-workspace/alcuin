@@ -96,12 +96,15 @@ def test_quote_saved_text_is_canonical_private_to_preview_and_shared_exactly_as_
         snapshot = {**pointer, "type": "message_reference", "thread_title": "Source",
                     "created_at": original["created_at"], "excerpt": "🚀选中"}
         assert response.json() == snapshot
+        context = "/v1/search/messages/context"
         for bad in [
             {**pointer, "role": "assistant"}, {**pointer, "end": 90},
             {**pointer, "thread_id": destination["id"]},
         ]:
             assert client.post(preview, json=bad, headers=headers).status_code == 404
+            assert client.post(context, json=bad, headers=headers).status_code == 404
         assert client.post(preview, json=pointer, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+        assert client.post(context, json=pointer, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
         for bad in [{**pointer, "start": True}, {**pointer, "excerpt": "spoofed"}, {**pointer, "end": 1300}]:
             assert client.post(preview, json=bad, headers=headers).status_code == 422
         credential = store.create_run(
@@ -114,6 +117,7 @@ def test_quote_saved_text_is_canonical_private_to_preview_and_shared_exactly_as_
         for start, end in [(6, 23), (6, 10), (12, 23), (34, 36)]:
             protected = {**pointer, "run_id": credential["id"], "start": start, "end": end}
             assert client.post(preview, json=protected, headers=headers).status_code == 404
+            assert client.post(context, json=protected, headers=headers).status_code == 404
         for start, end, expected in [(0, 6, "saved "), (23, 29, " text "), (36, 37, "🚀")]:
             adjacent = {**pointer, "run_id": credential["id"], "start": start, "end": end}
             assert client.post(preview, json=adjacent, headers=headers).json()["excerpt"] == expected
@@ -138,6 +142,7 @@ def test_quote_saved_text_is_canonical_private_to_preview_and_shared_exactly_as_
         ))
         embed = {"Authorization": f"Bearer {token}", "Origin": "http://localhost:3000"}
         assert client.post(preview, json=pointer, headers=embed).status_code == 403
+        assert client.post(context, json=pointer, headers=embed).status_code == 403
         assert client.post(runs, json=payload, headers=embed).status_code == 403
         assert client.post(runs, json=payload, headers=headers).status_code == 202
         shared = client.get(f"/v1/threads/{destination['id']}", headers=embed)
@@ -219,3 +224,31 @@ def test_quote_whole_short_messages_and_keep_long_or_navigation_excerpts_bounded
         assert (long["start"], long["end"], long["excerpt"]) == (0, 66, long_text[:66] + "…")
         assert runs[protected] in results("private handoff", False)
         assert runs[protected] not in results("private handoff", True)
+
+
+def test_context_bounds_unicode_and_stops_at_nearest_credential(monkeypatch):
+    monkeypatch.setenv("ALCUIN_SECRET_OVERLAP_TEST", "ababa")
+    with make_client() as client:
+        store = client.app.state.store
+        thread = store.create_thread("ws_demo", "agt_starter", "ababa", {})
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        selected = "👩‍💻选"
+        for left, right, before, after in [
+            ("🚀" * 801, "乙" * 801, "🚀" * 800, "乙" * 800),
+            ("ababa" + "🚀" * 798, "乙" * 798 + "ababa", "🚀" * 798, "乙" * 798),
+            ("ababa🚀abababa近", "近ababa🚀ababa", "近", "近"),
+            ("ababa", "ababa", "", ""),
+            ("🚀", "尾", "🚀", "尾"),
+        ]:
+            run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], left + selected + right)
+            store.finalize_assistant_message("ws_demo", run["id"], "completed", "Done", 1)
+            pointer = dict(thread_id=thread["id"], run_id=run["id"], role="user",
+                           start=len(left), end=len(left) + len(selected))
+            result = client.post("/v1/search/messages/context", json=pointer, headers=headers)
+            preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
+            assert result.status_code == preview.status_code == 200
+            assert "no-store" in result.headers["cache-control"]
+            assert result.json() == dict(reference=preview.json(), before=before, after=after,
+                                         has_earlier=len(left) > len(before), has_later=len(right) > len(after))
+            assert preview.json()["excerpt"] == selected
+            assert "ababa" not in result.text

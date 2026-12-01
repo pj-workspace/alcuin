@@ -132,6 +132,8 @@ Open **Search or jump to** in the top bar, or press **⌘K** on Mac or **Ctrl+K*
 
 To compare decisions from different conversations, choose **Select excerpts** in search. Select up to four messages across searches, then choose **Add to draft**. Open a selection to check the exact words or remove it before sending. Sending copies the selected words into the current conversation, where its readers can see them.
 
+To check the wording before sending, expand a draft excerpt and choose **Review original**. The current excerpt is highlighted in its message. Choose **Adjust excerpt**, select the words you want, then **Use selection**. To quote one sentence, place the cursor in it and choose **Select sentence**. Closing the reader without saving keeps your previous selection. For the full conversation, choose **Open original in new tab**. Your draft stays open.
+
 In the answer, select a citation to read the excerpt, its speaker and its original time. **Open original message** takes you to those words in context. **Back to citation** returns to the reference you were reading.
 
 ### Talk to your agent
