@@ -163,6 +163,8 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
     if last_message.get("role") != "tool":
         if "ask my audience" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]})
+        elif "先问我报告给谁看" in prompt and "human_ask" in tools:
+            event = provider_tool_call("human_ask", {"question": "这份报告主要写给谁看？", "options": ["技术团队", "管理层"]})
         elif (
             any(term in prompt for term in ("update", "修改", "更新"))
             and "ops_update_ticket" in tools

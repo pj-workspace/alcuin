@@ -26,6 +26,7 @@ const zh: Record<string, string> = {
   recorded: "已记录", pending: "当时等待处理", approved: "已允许", denied: "已拒绝", succeeded: "已成功", unknown: "结果未确认", permission: "授权",
   "Work started": "开始执行", "Work completed": "执行完成", "Work failed": "执行未完成", "Work stopped": "停止执行", "Stop requested": "收到停止请求",
   "Tool requested": "发起工具调用", "Tool outcome recorded": "记录工具结果", "Permission requested": "请求你的确认", "Permission granted": "你允许了操作", "Permission denied": "你拒绝了操作",
+  "View my answer": "查看我的回答", "View skipped question": "查看跳过的问题",
   "Your input requested": "请你补充信息", "Your input received": "收到你的回答", "Your input skipped": "你跳过了这个问题", "Deliverable saved": "保存产出文件", "Source recorded": "记录信息来源",
   "Work receipt": "执行摘要", Title: "标题", Status: "状态", Started: "开始时间", Finished: "结束时间", Duration: "总耗时", Unknown: "未知",
   "Tool outcomes": "工具结果", Tool: "工具", "No tool outcomes recorded.": "没有记录工具结果。", Source: "来源", "Open source": "打开来源", "No sources recorded.": "没有记录来源。",

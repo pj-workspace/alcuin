@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { clsx } from "clsx";
 
 import { AgentBuilderView } from "@/features/agents";
@@ -35,6 +35,7 @@ import { AlcuinMark } from "@/shared/components/alcuin-mark";
 import { EmbedView } from "@/features/embed";
 import { ExtensionsView } from "@/features/extensions";
 import { RunsView } from "@/features/runs";
+import { StudioRouteReader, type QuestionDestination } from "@/features/studio/questions/question-receipt-navigation";
 import { StudioView } from "@/features/studio";
 import { alcuinApi } from "@/shared/lib/api";
 import { statusLabel, useI18n, type MessageKey } from "@/shared/lib/i18n";
@@ -95,7 +96,12 @@ export function Workbench({ surface }: { surface: Surface }) {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [requestedThread, setRequestedThread] = useState<string | null>(null);
+  const [requestedThread, setRequestedThread] = useState<string | null>();
+  const [questionDestination, setQuestionDestination] = useState<QuestionDestination | null>(null);
+  const readStudioRoute = useCallback((thread: string | null, question: QuestionDestination | null) => {
+    setRequestedThread(thread);
+    setQuestionDestination(question);
+  }, []);
   const [createAgentOpen, setCreateAgentOpen] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [createAgentError, setCreateAgentError] = useState<string | null>(null);
@@ -192,14 +198,12 @@ export function Workbench({ surface }: { surface: Surface }) {
   useEffect(() => { void refreshCustomization(); }, [refreshCustomization]);
   useEffect(() => { void refreshProviders(); }, [refreshProviders]);
   useEffect(() => {
-    const sync = () => setRequestedThread(new URLSearchParams(window.location.search).get("thread"));
-    sync();
-    window.addEventListener("popstate", sync);
-    return () => window.removeEventListener("popstate", sync);
-  }, []);
-  useEffect(() => {
-    if (!data || surface !== "studio") return;
+    if (!data || surface !== "studio" || requestedThread === undefined) return;
     const requested = requestedThread;
+    if (questionDestination && questionDestination.threadId === requested && !data.threads.some(item => item.id === requested)) {
+      setActiveThreadId(null);
+      return;
+    }
     if (requested === "new") {
       setActiveThreadId(null);
       return;
@@ -225,7 +229,7 @@ export function Workbench({ surface }: { surface: Surface }) {
       ?? data.threads.find((item) => item.agent_id === agentId);
     setActiveThreadId(thread?.id ?? null);
     if (thread && !requested) router.replace(`/studio?thread=${encodeURIComponent(thread.id)}`, { scroll: false });
-  }, [data, requestedThread, router, selectedAgentId, surface]);
+  }, [data, questionDestination, requestedThread, router, selectedAgentId, surface]);
   useEffect(() => {
     const saved = window.localStorage.getItem("alcuin-theme");
     const nextTheme = saved === "dark" ? "dark" : "light";
@@ -366,6 +370,11 @@ export function Workbench({ surface }: { surface: Surface }) {
   };
   const view = useMemo(() => {
     if (!data) return null;
+    if (surface === "studio" && questionDestination && questionDestination.threadId === requestedThread &&
+      !data.threads.some(thread => thread.id === questionDestination.threadId)) {
+      return <div className="panel-empty"><p role="status">{locale === "zh" ? "无法在当前工作区打开这段对话。" : "This conversation is unavailable in this workspace."}</p>
+        <Link className="button secondary" href="/runs">{t("Runs")}</Link></div>;
+    }
     switch (surface) {
       case "agents": return (
         <AgentBuilderView
@@ -395,6 +404,7 @@ export function Workbench({ surface }: { surface: Surface }) {
           providers={providers}
           providerCatalogError={providerCatalogError}
           customizationError={customizationError}
+          questionDestination={questionDestination?.threadId === activeThreadId ? questionDestination : null}
           activeThreadId={activeThreadId}
           activeThreadTitle={activeThread ? threadTitleText(activeThread, locale) : undefined}
           onThreadActivity={refreshThreadTitle}
@@ -403,10 +413,11 @@ export function Workbench({ surface }: { surface: Surface }) {
         />
       );
     }
-  }, [acceptCreatedThread, activeAgent, activeThread, activeThreadId, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, refresh, refreshCustomization, refreshThreadTitle, rules, selectAgent, skills, surface]);
+  }, [acceptCreatedThread, activeAgent, activeThread, activeThreadId, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, questionDestination, requestedThread, t, refresh, refreshCustomization, refreshThreadTitle, rules, selectAgent, skills, surface]);
 
   return (
     <main className="app-frame">
+      {surface === "studio" && <Suspense fallback={null}><StudioRouteReader onRoute={readStudioRoute} /></Suspense>}
       <header className="topbar">
         <div className="topbar-left">
           <button className="icon-button quiet" onClick={() => setSidebarOpen((open) => !open)} aria-label={t("Toggle sidebar")} aria-expanded={sidebarOpen} aria-controls="workbench-sidebar">

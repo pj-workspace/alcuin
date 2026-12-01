@@ -597,9 +597,20 @@ pre.artifact-plain-content { padding: 14px; overflow: auto; border: 1px solid va
 .agent-question-number { display: grid; place-items: center; flex-shrink: 0; width: 23px; height: 23px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); font-size: 11px; }
 .agent-question-answer-label { display: block; margin-bottom: 7px; color: var(--muted); font-size: 12px; }
 .agent-question textarea { box-sizing: border-box; width: 100%; max-width: 100%; padding: 10px 12px; resize: vertical; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; line-height: 1.6; }
+.agent-question textarea:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
 .agent-question small { display: block; margin: 7px 0; color: var(--muted); font-size: 11px; }
 .agent-question-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .agent-question-actions .button { min-height: 40px; white-space: normal; }
+.agent-question-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0; color: var(--muted); font-size: 12px; }
+.agent-question-restored { margin: 6px 0; color: var(--ultramarine); font-size: 12px; line-height: 1.5; }
+@media (max-width: 480px) {
+  .agent-question { padding: 14px; }
+  .agent-question-prompt { margin-block: 8px; }
+  .agent-question-options { margin-bottom: 9px; }
+  .agent-question-actions { margin-top: 9px; }
+  .agent-question-options label, .agent-question-recovery .button { min-height: 44px; }
+  .agent-question-actions .button { flex: 1 1 9rem; min-height: 44px; }
+}
 .agent-question-receipt { margin: 10px 0 0; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--panel); color: var(--ink); font-size: 14px; line-height: 1.65; white-space: pre-wrap; }
 @media (prefers-reduced-motion: reduce) { .agent-question-options label { transition: none; } }
 .status-running, .status-queued { color: var(--ultramarine); background: var(--ultramarine-soft); }

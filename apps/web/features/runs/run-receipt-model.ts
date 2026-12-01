@@ -37,6 +37,7 @@ export interface ReceiptItem {
   label: string;
   status: ReceiptStatus;
   name?: string;
+  question?: { inputId: string; skipped: boolean };
 }
 export interface ToolReceipt {
   callId: string;
@@ -134,7 +135,15 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
       if (tool) tool.permission = p.decision;
       items.push({ ...base, kind: "approval", label: p.decision === "approved" ? "Permission granted" : "Permission denied", status: p.decision, name: tool?.name });
     } else if (event.type === "input.required" || event.type === "input.answered") {
-      items.push({ ...base, kind: "input", label: event.type === "input.required" ? "Your input requested" : p.skip === true ? "Your input skipped" : "Your input received", status: event.type === "input.required" ? "pending" : "recorded" });
+      const requested = event.type === "input.required";
+      const skipped = p.skip === true;
+      const inputId = id(p.input_id);
+      items.push({
+        ...base, kind: "input",
+        label: requested ? "Your input requested" : skipped ? "Your input skipped" : "Your input received",
+        status: requested ? "pending" : "recorded",
+        ...(!requested && inputId ? { question: { inputId, skipped } } : {}),
+      });
     } else if (event.type === "artifact.updated") {
       const artifact = ownedArtifact(run, event);
       if (!artifact) continue;

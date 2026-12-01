@@ -20,6 +20,7 @@ type PinnedTurnScroll = {
   spacerPx: number;
   canJumpToLatest: boolean;
   jumpToLatest: () => void;
+  holdPosition: () => void;
 };
 
 /**
@@ -88,9 +89,18 @@ export function usePinnedTurnScroll(
     updateSpacer(pinnedTurnSpacerPx(visibleHeight, turnHeight));
 
     if (mode === "pin" || (mode === "follow" && autoFollowRef.current)) {
-      const target = turnHeight + TOP_PAD_PX <= visibleHeight
+      let target = turnHeight + TOP_PAD_PX <= visibleHeight
         ? Math.max(0, anchorTop - TOP_PAD_PX)
         : Math.max(0, endBottom - visibleHeight);
+      // When an Agent pauses, start at the question even if its choices fill the screen.
+      if (container.hasAttribute("data-awaiting-answer")) {
+        const question = anchor.closest(".conversation-turn")?.querySelector<HTMLElement>('.agent-question[data-state="pending"]');
+        if (question) {
+          if (question.contains(document.activeElement)) return;
+          const questionTop = question.getBoundingClientRect().top - containerRect.top + scrollTop;
+          target = Math.min(target, Math.max(0, questionTop - 12));
+        }
+      }
       container.scrollTo({
         top: target,
         behavior: mode === "pin" && !reducedMotionRef.current ? "smooth" : "auto",
@@ -110,6 +120,12 @@ export function usePinnedTurnScroll(
     );
     schedulerRef.current.schedule(mode);
   }, [measure]);
+
+  const holdPosition = useCallback(() => {
+    schedulerRef.current?.cancel();
+    upwardIntentRef.current = true;
+    autoFollowRef.current = false;
+  }, []);
 
   const jumpToLatest = useCallback(() => {
     upwardIntentRef.current = false;
@@ -208,5 +224,5 @@ export function usePinnedTurnScroll(
     if (autoFollowRef.current) scheduleMeasure("follow");
   }, [scheduleMeasure, spacerPx]);
 
-  return { anchorRef, endRef, scrollRef, spacerPx, canJumpToLatest, jumpToLatest };
+  return { anchorRef, endRef, scrollRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition };
 }

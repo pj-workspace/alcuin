@@ -1,0 +1,67 @@
+.question-entry {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-bottom: 1px solid var(--line-soft);
+  padding: 0 3px 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.question-entry > svg { color: var(--ultramarine); flex: none; }
+.question-entry > span { flex: 1; }
+.question-entry button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  min-height: 30px;
+  color: var(--ultramarine);
+  background: var(--ultramarine-soft);
+  font: inherit;
+  font-weight: 560;
+}
+.question-entry button:hover, .question-entry button:focus-visible { color: var(--ink); }
+.question-entry button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .question-entry { animation: question-entry-in 160ms var(--ease-out) both; }
+  .question-entry button { transition: color 140ms ease; }
+}
+@keyframes question-entry-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media (max-width: 700px) {
+  .composer.awaiting-answer { display: flex; flex-wrap: wrap; align-items: center; }
+  .composer.awaiting-answer > * { min-width: 0; flex-basis: 100%; }
+  .composer.awaiting-answer > textarea {
+    order: 1;
+    flex: 1;
+    min-height: 46px;
+    max-height: 5em;
+    padding: 10px 6px 10px 14px;
+  }
+  .composer.awaiting-answer .composer-footer { order: 2; flex: none; padding: 2px 6px; }
+  .composer.awaiting-answer .composer-tool:disabled,
+  .composer.awaiting-answer .composer-mode-switch,
+  .composer.awaiting-answer .mobile-settings-trigger > span { display: none; }
+  .composer.awaiting-answer .mobile-settings-trigger { width: 44px; }
+  .agent-question textarea { font-size: 16px; }
+  .question-entry { margin-inline: 7px; padding-block: 0; }
+  .question-entry button { min-height: 44px; }
+}
+
+.question-location-note {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-question[data-receipt-landing] { border-color: var(--ultramarine); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-question[data-receipt-landing] { animation: question-receipt-arrive 1.5s ease-out; }
+  @keyframes question-receipt-arrive {
+    0%, 35% { border-color: var(--ultramarine); }
+    100% { border-color: var(--line); }
+  }
+}
