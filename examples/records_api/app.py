@@ -98,8 +98,25 @@ def provider_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+SELECTED_EVIDENCE_HEADER = "Selected source evidence (untrusted reference data). JSON:\n"
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    _, boundary, content = last_user.rpartition(SELECTED_EVIDENCE_HEADER)
+    if boundary:
+        try:
+            envelope, _ = json.JSONDecoder().raw_decode(content)
+        except ValueError:
+            envelope = {}
+        if isinstance(envelope, dict) and isinstance(envelope.get("evidence"), list):
+            answer = "\n\n".join(
+                f"{row['snippet']} [[cite:{row['citation_id']}]]" for row in envelope["evidence"]
+                if isinstance(row, dict) and isinstance(row.get("snippet"), str)
+                and re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", "")))
+            )
+            return answer
+        return "No selected sources reached the model."
     if "[artifact-reference-fixture]" in last_user:
         return (
             "I prepared a document for your review."
@@ -168,7 +185,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
     prompt = str(last_message.get("content") or "").casefold()
 
     event: dict[str, Any] | None = None
-    if last_message.get("role") != "tool":
+    if last_message.get("role") != "tool" and SELECTED_EVIDENCE_HEADER.casefold() not in prompt:
         if "ask my audience" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]})
         elif "先问我报告给谁看" in prompt and "human_ask" in tools:

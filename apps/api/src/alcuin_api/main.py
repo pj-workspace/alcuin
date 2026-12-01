@@ -53,9 +53,11 @@ from fastapi.responses import StreamingResponse
 from .config import Settings, get_settings
 from .attachments import AttachmentService, AttachmentUploadError, public_attachment
 from .artifact_references import resolve_artifact_references
-from .citation_references import resolve_citation_passage
+from .citation_references import resolve_citation_origin, resolve_citation_passage, resolve_citation_reference
 from alcuin_core.contracts import (
+    CitationOrigin,
     CitationPassage,
+    CitationReference,
     CitationReferenceInput,
     AgentCreate,
     AgentDefinition,
@@ -1275,6 +1277,26 @@ def create_app(
             raise missing("Thread")
         return configuration
 
+    @app.post("/v1/threads/{thread_id}/citation-preview")
+    async def preview_citation(
+        thread_id: str, payload: CitationReferenceInput, scope: ScopeDependency,
+    ) -> CitationReference:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        return resolve_citation_reference(
+            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+        )
+
+    @app.post("/v1/threads/{thread_id}/citation-origin")
+    def citation_origin(
+        thread_id: str, payload: CitationReferenceInput, scope: ScopeDependency,
+    ) -> CitationOrigin:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        return resolve_citation_origin(
+            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+        )
+
     @app.post("/v1/threads/{thread_id}/citation-passage")
     def citation_passage(
         thread_id: str, payload: CitationReferenceInput, scope: ScopeDependency,
@@ -1290,6 +1312,9 @@ def create_app(
         thread_id: str, payload: RunCreate, scope: ScopeDependency
     ) -> dict:
         scope.require("run:create")
+        if payload.citation_references:
+            require_workspace_operator(scope)
+            scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
         if not thread:
             raise missing("Thread")
@@ -1345,6 +1370,12 @@ def create_app(
                 payload.requested_tool.name if payload.requested_tool else None
             ),
         )
+        if payload.citation_references:
+            secrets = configured_secrets(settings)
+            message_parts.extend(
+                resolve_citation_reference(repository, scope.workspace_id, thread_id, pointer, secrets).model_dump()
+                for pointer in payload.citation_references
+            )
         message_parts.extend(artifact_references)
         attachment_texts = {
             str(attachment["id"]): str(blob["extracted_text"])

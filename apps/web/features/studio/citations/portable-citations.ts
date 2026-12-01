@@ -94,7 +94,7 @@ export async function resolvePortableCitationMarkdown({ content, events, runId, 
 export function portableCitationMarkdown(content: string, sources: CitationSource[], locale: "en" | "zh" = "en"): string {
   const { references, definitions } = referencesInMarkdown(content);
   if (!references.length && !definitions.length) return content;
-  const offlineSources = new Map<string, CitationSource>();
+  const used = new Map<string, CitationSource>();
   const edits: Edit[] = [...definitions];
   for (const reference of references) {
     const source = resolveCitationSource(reference.href, sources);
@@ -108,16 +108,20 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
     } else {
       const marker = locale === "zh" ? `（来源 ${source.number}）` : `(source ${source.number})`;
       replacement = label ? `${label} ${marker}` : marker;
-      offlineSources.set(source.key, source);
     }
+    if (source) used.set(source.key, source);
     edits.push({ start: reference.start, end: reference.end, text: replacement });
   }
   let result = content;
   for (const edit of edits.sort((left, right) => right.start - left.start)) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
-  if (offlineSources.size) {
-    const notes = [...offlineSources.values()].map((source) => {
+  const usedSources = [...used.values()];
+  const includeExcerpts = usedSources.some((source) => source.reused);
+  const excerptNotes = usedSources.filter((source) => !source.url || includeExcerpts);
+  if (excerptNotes.length) {
+    const notes = excerptNotes.sort((a, b) => a.number - b.number).map((source) => {
       const location = [
         source.kind === "knowledge" ? locale === "zh" ? "知识库" : "Knowledge" : source.publisher,
+        source.reused ? source.retrievedAt : "",
         source.pageNumber !== null ? `${locale === "zh" ? "页" : "Page"} ${source.pageNumber}` : "",
         source.chunkIndex !== null ? `${locale === "zh" ? "片段" : "Passage"} ${source.chunkIndex + 1}` : "",
       ].filter(Boolean).map(escapeLabel).join(" · ");

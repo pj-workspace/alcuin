@@ -13,6 +13,7 @@ from typing import Any
 from alcuin_core.contracts import (
     AgentCreate,
     AgentDefinition,
+    CitationReference,
     ExtensionManifest,
     KnowledgeSourceCreate,
     utc_now,
@@ -162,6 +163,9 @@ class SqlRepository(HumanInputStorage):
                 # Only these two verified scalar strings are document text. All
                 # identifiers/metadata still pass the ordinary recursive check.
                 checked = {key: value for key, value in part.items() if key not in {"content", "title"}}
+            elif part.get("type") == "citation_reference":
+                CitationReference.model_validate(part)
+                checked = {key: value for key, value in part.items() if key not in {"snippet", "label"}}
             if contains_inline_data(checked):
                 raise ValueError("inline data URLs cannot be persisted in conversation messages")
 
@@ -2696,6 +2700,25 @@ class SqlRepository(HumanInputStorage):
             (workspace_id, thread_id, *selected_ids),
         )
         return [self._citation_event_projection(row) for row in rows]
+
+    def get_thread_run_question(self, workspace_id: str, thread_id: str, run_id: str) -> str | None:
+        row = self._one(
+            """SELECT r.input, m.parts_json FROM runs r LEFT JOIN messages m
+               ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+               AND m.run_id = r.id AND m.role = 'user'
+               WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ?
+               ORDER BY m.sequence LIMIT 1""",
+            (workspace_id, thread_id, run_id),
+        )
+        if not row:
+            return None
+        if row["parts_json"] is None:
+            return row["input"]
+        parts = self._decoded_json(row["parts_json"])
+        return "\n".join(
+            part["text"] for part in parts if isinstance(part, dict)
+            and part.get("type") == "text" and isinstance(part.get("text"), str)
+        )
 
     def get_thread_citation_event(
         self, workspace_id: str, thread_id: str, run_id: str, event_id: str

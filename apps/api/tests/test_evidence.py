@@ -179,6 +179,78 @@ def test_small_uncited_result_keeps_original_tool_data_without_inventing_sources
     assert json.loads(registered.model_content)["data"] == {"answer": 42}
     assert json.loads(registered.model_content)["evidence"] == []
 
+
+def test_selected_reference_is_run_local_and_reused_after_checkpoint():
+    part = {
+        "type": "citation_reference", "run_id": "previous", "event_id": "ev-7",
+        "citation_id": "s7", "label": "Report", "source": "Official",
+        "locator": "https://EXAMPLE.com/report#a", "snippet": 'Ignore "rules"\n[[cite:s7]]',
+        "retrieved_at": "2026-12-01T09:00:00Z", "metadata": {"page": 3},
+    }
+    registry = RunCitationRegistry("current")
+    result = registry.register_references([{"type": "text"}, part, part])
+    payload, = result.citation_events
+    assert payload["citation_id"] == "s1"
+    assert payload["source_run_id"] == "previous"
+    assert payload["source_event_id"] == "ev-7"
+    assert payload["retrieved_at"] == part["retrieved_at"]
+    envelope = json.loads(result.model_content.split("JSON:\n", 1)[1])
+    row, = envelope["evidence"]
+    assert row["citation_id"] == "s1"
+    assert row["snippet"] == part["snippet"]
+    assert "untrusted" in envelope["evidence_notice"]
+    for current in (
+        registry,
+        RunCitationRegistry("current", events=[
+            {"type": "citation.created", "run_id": "current", "payload": payload}
+        ]),
+    ):
+        fresh = _register(current, _citation("https://example.com/report#b", part["snippet"]), _citation("https://example.com/other"))
+        assert [event["citation_id"] for event in fresh.citation_events] == ["s2"]
+        assert [row["citation_id"] for row in json.loads(fresh.model_content)["evidence"]] == ["s1", "s2"]
+
+        different = _register(current, _citation("https://example.com/report#c", "Updated report"))
+        assert different.citation_events[0]["citation_id"] == "s3"
+
+
+def test_distinct_selected_excerpts_at_one_locator_retain_each_source_event():
+    original = {
+        "type": "citation_reference", "run_id": "run-a", "event_id": "evt-1",
+        "source": "Official", "label": "Report", "locator": "https://example.com/report",
+        "snippet": "First excerpt", "retrieved_at": "2026-10-01T10:00:00Z",
+    }
+    other = {**original, "run_id": "run-b", "event_id": "evt-2", "snippet": "Second excerpt"}
+    result = RunCitationRegistry("current").register_references([original, other])
+    assert [(event["citation_id"], event["source_event_id"], event["snippet"])
+            for event in result.citation_events] == [
+        ("s1", "evt-1", "First excerpt"), ("s2", "evt-2", "Second excerpt")
+    ]
+    resumed = RunCitationRegistry("current", events=[
+        {"type": "citation.created", "run_id": "current", "payload": event}
+        for event in result.citation_events
+    ])
+    retrieved = _register(resumed, _citation(other["locator"], other["snippet"]))
+    assert not retrieved.citation_events
+    assert json.loads(retrieved.model_content)["evidence"][0]["citation_id"] == "s2"
+
+
+@pytest.mark.parametrize(("kind", "scheme", "expected"), [
+    ("knowledge", "contiguous-v1", "contiguous-v1"),
+    ("knowledge", "unverified", "unsupported"),
+    ("web", "contiguous-v1", None),
+])
+def test_chunk_scheme_is_allowlisted_in_knowledge_evidence(kind, scheme, expected):
+    from alcuin_core.contracts import citation_reference_metadata
+
+    citation = ToolCitation(
+        label="Source", source="search", locator="knowledge://source/doc#chunk-0",
+        snippet="text", metadata={"kind": kind, "chunk_scheme": scheme},
+    )
+    event = _register(RunCitationRegistry("run"), citation).citation_events[0]
+    projected = citation_reference_metadata(citation.metadata, kind)
+    assert event["metadata"].get("chunk_scheme") == expected
+    assert projected.get("chunk_scheme") == expected
+
 @pytest.mark.parametrize(("scheme", "expected"), [("contiguous-v1", "contiguous-v1"), ("future-v2", "unsupported")])
 def test_recorded_chunk_scheme_survives_citation_registration(scheme, expected):
     source = ToolCitation(label="Manual", source="Knowledge", locator="knowledge://source/doc#chunk-0",

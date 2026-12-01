@@ -8,6 +8,7 @@ import pytest
 
 from alcuin_context import ContextAssembly, ContextMessage
 from alcuin_api.config import Settings
+from alcuin_api.evidence import RunCitationRegistry
 from alcuin_core.contracts import (
     AgentDefinition,
     EventType,
@@ -83,8 +84,22 @@ def test_runtime_request_preserves_legacy_thinking_with_explicit_effort_preceden
     assert explicit.thinking_enabled is True
 
 
+def _selected_source(run_id: str):
+    selected = RunCitationRegistry(run_id).register_references([{
+        "type": "citation_reference", "run_id": "prior", "event_id": "prior-event",
+        "citation_id": "s71", "label": "Architecture", "source": "knowledge",
+        "locator": "knowledge://docs/alcuin#chunk-0", "snippet": "Selected passage",
+        "retrieved_at": "2026-12-01T12:00:00Z",
+    }])
+    event = {"run_id": run_id, "type": "citation.created", "payload": selected.citation_events[0]}
+    return selected.model_content, event
+
+
 @pytest.mark.asyncio
 async def test_responses_adapter_serializes_normalized_multiturn_context_once() -> None:
+    evidence, selected_event = _selected_source("run_2")
+    current_content = "Current question\n\n" + evidence
+
     async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         assert payload["instructions"] == "Platform protocol\n\nAgent instructions exactly once"
@@ -92,12 +107,14 @@ async def test_responses_adapter_serializes_normalized_multiturn_context_once() 
         assert payload["input"] == [
             {"role": "user", "content": "Earlier question"},
             {"role": "assistant", "content": "Earlier answer"},
-            {"role": "user", "content": "Current question"},
+            {"role": "user", "content": current_content},
         ]
+        assert "s71" not in current_content
+        assert json.loads(current_content.split("JSON:\n", 1)[1])["evidence"][0]["citation_id"] == "s1"
         return httpx.Response(
             200,
             text=(
-                'data: {"type":"response.output_text.delta","delta":"Current answer"}\n\n'
+                'data: {"type":"response.output_text.delta","delta":"Current answer [[cite:s1]]"}\n\n'
                 'data: {"type":"response.completed"}\n\n'
             ),
             headers={"content-type": "text/event-stream"},
@@ -108,7 +125,7 @@ async def test_responses_adapter_serializes_normalized_multiturn_context_once() 
         messages=(
             ContextMessage("msg_1", 1, "user", "Earlier question", "run_1"),
             ContextMessage("msg_2", 2, "assistant", "Earlier answer", "run_1"),
-            ContextMessage("msg_3", 3, "user", "Current question", "run_2"),
+            ContextMessage("msg_3", 3, "user", current_content, "run_2"),
         ),
         trace=(),
         estimated_tokens=32,
@@ -135,12 +152,14 @@ async def test_responses_adapter_serializes_normalized_multiturn_context_once() 
             model={"provider": "deepseek", "model": "deepseek-v4-flash"},
         ),
         context=context,
+        selected_citation_events=(selected_event,),
         current_message_id="msg_3",
     )
 
     emissions = [emission async for emission in runtime.stream(request)]
 
-    assert emissions[0].payload["delta"] == "Current answer"
+    assert emissions[0].payload["delta"] == "Current answer [[cite:s1]]"
+    assert all(emission.type != EventType.CITATION_CREATED for emission in emissions)
 
 
 @pytest.mark.asyncio
@@ -366,15 +385,20 @@ async def test_deepseek_thinking_mode_is_explicit_and_streamed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_executes_tool_and_continues_to_final_answer() -> None:
+@pytest.mark.parametrize("selected, resumed", [(False, False), (True, False), (True, True)])
+async def test_chat_completions_executes_tool_and_continues_to_final_answer(selected: bool, resumed: bool) -> None:
     requests: list[dict] = []
     seen_contexts: list[ToolContext] = []
+
+    content, event = _selected_source("run_tools")
+    prompt = "What is Alcuin?" + ("\n\n" + content if selected else "")
 
     async def provider_handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         requests.append(payload)
         assert str(request.url) == "https://api.deepseek.com/chat/completions"
         if len(requests) == 1:
+            assert any(message["content"] == prompt for message in payload["messages"])
             assert payload["tools"][0]["function"]["name"] == "knowledge_search"
             return httpx.Response(
                 200,
@@ -392,7 +416,7 @@ async def test_chat_completions_executes_tool_and_continues_to_final_answer() ->
         assert tool_message["tool_call_id"] == "call_1"
         evidence = json.loads(tool_message["content"])
         assert evidence["data"]["hits"][0]["title"] == "Alcuin"
-        assert evidence["evidence"][0]["citation_id"] == "s1"
+        assert [row["citation_id"] for row in evidence["evidence"]] == (["s1", "s2"] if selected else ["s1"])
         return httpx.Response(
             200,
             text=(
@@ -408,7 +432,10 @@ async def test_chat_completions_executes_tool_and_continues_to_final_answer() ->
             data={"hits": [{"title": "Alcuin", "text": arguments["query"]}]},
             summary="1 knowledge hit",
             public_data={"hit_count": 1},
-            citations=(
+            citations=((ToolCitation(
+                label="Architecture", source="knowledge", locator="knowledge://docs/alcuin#chunk-0",
+                snippet="Selected passage",
+            ),) if selected else ()) + (
                 ToolCitation(
                     label="Architecture",
                     source="knowledge",
@@ -439,7 +466,12 @@ async def test_chat_completions_executes_tool_and_continues_to_final_answer() ->
     request = RuntimeRequest(
         workspace_id="ws_test",
         run_id="run_tools",
-        prompt="What is Alcuin?",
+        prompt=prompt,
+        selected_citation_events=(event,) if selected and not resumed else (),
+        continuation={
+            "messages": [{"role": "user", "content": prompt}],
+            "citation_events": [event], "next_step": 1,
+        } if resumed else None,
         thread_context={"record": {"id": "DOC-1"}},
         definition=AgentDefinition(
             identity={"name": "Research Agent"},
@@ -466,7 +498,7 @@ async def test_chat_completions_executes_tool_and_continues_to_final_answer() ->
     assert emissions[2].payload["result"] == {"hit_count": 1}
     assert emissions[3].payload["locator"] == "kb://docs/alcuin"
     assert emissions[-2].payload["delta"] == "Alcuin is extensible."
-    assert emissions[3].payload["citation_id"] == "s1"
+    assert emissions[3].payload["citation_id"] == ("s2" if selected else "s1")
     assert seen_contexts[0].workspace_id == "ws_test"
     assert len(requests) == 2
 

@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -206,12 +207,77 @@ class ArtifactReferenceInput(StrictModel):
     expected_version: int = Field(gt=0, strict=True)
 
 
+def citation_locator_kind(locator: str) -> str | None:
+    """Classify a recorded locator without connecting to it or resolving DNS."""
+    if len(locator) > 4096 or "\\" in locator or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in locator
+    ):
+        return None
+    try:
+        url = urlsplit(locator)
+        if not url.hostname or url.username is not None or url.password is not None:
+            return None
+        if url.scheme in {"http", "https"}:
+            _ = url.port  # Reject malformed/out-of-range ports.
+            return "web"
+        if url.scheme == "knowledge" and url.path.strip("/") and not url.query and url.port is None:
+            return "knowledge"
+    except ValueError:
+        pass
+    return None
+
+
 CONTIGUOUS_CHUNK_SCHEME = "contiguous-v1"
+
+
+def citation_reference_metadata(raw: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Project only bounded values suitable for a stored citation excerpt."""
+    metadata: dict[str, Any] = {"kind": kind}
+    if kind == "knowledge" and "chunk_scheme" in raw:
+        metadata["chunk_scheme"] = (
+            CONTIGUOUS_CHUNK_SCHEME if raw["chunk_scheme"] == CONTIGUOUS_CHUNK_SCHEME else "unsupported"
+        )
+    for key in ("source_id", "document_id"):
+        value = raw.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 200 and not value.lstrip().lower().startswith("data:"):
+            metadata[key] = value
+    for key in ("chunk_index", "page_number", "page"):
+        value = raw.get(key)
+        if type(value) is int and 0 <= value <= 2**31 - 1:
+            metadata[key] = value
+    if isinstance(raw.get("degraded"), bool):
+        metadata["degraded"] = raw["degraded"]
+    uri = raw.get("source_uri")
+    if isinstance(uri, str) and citation_locator_kind(uri):
+        metadata["source_uri"] = uri
+    return metadata
 
 
 class CitationReferenceInput(StrictModel):
     run_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$", strict=True)
     event_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$", strict=True)
+
+
+class CitationReference(CitationReferenceInput):
+    type: Literal["citation_reference"]
+    citation_id: str | None = Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+$", strict=True)
+    source: str = Field(min_length=1, max_length=120, strict=True)
+    label: str = Field(min_length=1, max_length=300, strict=True)
+    locator: str = Field(min_length=1, max_length=4096, strict=True)
+    snippet: str = Field(min_length=1, max_length=1200, strict=True)
+    retrieved_at: str = Field(min_length=1, max_length=100, strict=True)
+    metadata: dict[str, Any]
+
+    @model_validator(mode="after")
+    def validate_snapshot(self) -> "CitationReference":
+        kind = citation_locator_kind(self.locator)
+        if not kind or not self.snippet.strip() or self.metadata.get("kind", kind) != kind:
+            raise ValueError("Invalid citation locator, kind or excerpt")
+        if any(value.lstrip().casefold().startswith("data:") for value in (self.source, self.retrieved_at)):
+            raise ValueError("Inline data cannot identify a citation source or retrieval time")
+        if self.metadata != citation_reference_metadata(self.metadata, kind):
+            raise ValueError("Invalid citation metadata")
+        return self
 
 
 class CitationPassage(StrictModel):
@@ -220,7 +286,14 @@ class CitationPassage(StrictModel):
     after: str = Field(max_length=400)
 
 
+class CitationOrigin(StrictModel):
+    reference: CitationReference
+    question: str
+    hops: int = Field(ge=0)
+
+
 class RunCreate(StrictModel):
+    citation_references: list[CitationReferenceInput] = Field(default_factory=list, max_length=4)
     input: str = Field(default="", max_length=40_000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)
     artifact_references: list[ArtifactReferenceInput] = Field(default_factory=list, max_length=1)
@@ -236,6 +309,11 @@ class RunCreate(StrictModel):
 
     @model_validator(mode="after")
     def validate_content(self) -> "RunCreate":
+        if self.citation_references:
+            if not self.input.strip() or self.requested_tool:
+                raise ValueError("citation references require an explicit question in a regular run")
+            if len({(ref.run_id, ref.event_id) for ref in self.citation_references}) != len(self.citation_references):
+                raise ValueError("citation references must be unique")
         if self.artifact_references and not self.input.strip():
             raise ValueError("artifact references require an explicit instruction")
         if self.artifact_references and self.requested_tool:

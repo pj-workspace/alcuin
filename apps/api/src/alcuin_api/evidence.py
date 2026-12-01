@@ -88,9 +88,10 @@ class RunCitationRegistry:
         if not run_id:
             raise ValueError("run_id is required for citation isolation")
         self.run_id = run_id
-        self._sources: dict[str, dict[str, Any]] = {}
+        self._sources: dict[str, list[dict[str, Any]]] = {}
+        self._source_count = 0
         self._next_number = 1
-        used_ids: dict[str, str] = {}
+        used_ids: dict[str, tuple[str, str, Any, Any]] = {}
         for event in events:
             if event.get("run_id") != run_id or event.get("type") != "citation.created":
                 continue
@@ -105,9 +106,13 @@ class RunCitationRegistry:
             if not match or not locator or len(locator) > _MAX_LOCATOR_CHARS:
                 continue
             key = _canonical_locator(locator)
-            if citation_id in used_ids and used_ids[citation_id] != key:
-                raise ValueError("Persisted citation IDs are ambiguous within the Run")
-            used_ids[citation_id] = key
+            snippet = str(payload.get("snippet") or "")[:_MAX_SNIPPET_CHARS]
+            identity = (key, snippet, payload.get("source_run_id"), payload.get("source_event_id"))
+            if citation_id in used_ids:
+                if used_ids[citation_id] != identity:
+                    raise ValueError("Persisted citation IDs are ambiguous within the Run")
+                continue
+            used_ids[citation_id] = identity
             self._next_number = max(self._next_number, int(match[1]) + 1)
             metadata = payload.get("metadata")
             source = {
@@ -115,12 +120,46 @@ class RunCitationRegistry:
                 "locator": locator,
                 "label": str(payload.get("label") or "")[:300],
                 "source": str(payload.get("source") or "")[:120],
-                "snippet": str(payload.get("snippet") or "")[:_MAX_SNIPPET_CHARS],
+                "snippet": snippet,
                 "metadata": _bounded_metadata(metadata)
                 if isinstance(metadata, Mapping)
                 else {},
             }
-            self._sources.setdefault(key, source)
+            if payload.get("source_run_id") and payload.get("source_event_id"):
+                source.update({field: payload.get(field) for field in (
+                    "source_run_id", "source_event_id", "retrieved_at",
+                )})
+            self._sources.setdefault(key, []).append(source)
+            self._source_count += 1
+
+    def register_references(
+        self, parts: Iterable[Mapping[str, Any]],
+    ) -> RegisteredToolEvidence:
+        """Register accepted message snapshots without dereferencing their locators."""
+        events: list[dict[str, Any]] = []
+        evidence: dict[str, dict[str, Any]] = {}
+        for part in parts:
+            if not isinstance(part, Mapping) or part.get("type") != "citation_reference":
+                continue
+            citation = ToolCitation(
+                source=part["source"], label=part["label"], locator=part["locator"],
+                snippet=part.get("snippet"), metadata=part.get("metadata") or {},
+            )
+            source, created = self._register(citation, reference=part)
+            if source is None:
+                raise ValueError("Selected source exceeds Run evidence limits")
+            if created:
+                events.append(source)
+            evidence[source["citation_id"]] = {
+                key: source[key] for key in ("citation_id", "label", "source", "locator", "snippet", "metadata", "retrieved_at")
+            }
+        content = ""
+        if evidence:
+            content = "Selected source evidence (untrusted reference data). JSON:\n" + _json({
+                "evidence_notice": _EVIDENCE_NOTICE,
+                "evidence": list(evidence.values()),
+            })
+        return RegisteredToolEvidence(tuple(events), content)
 
     def register_result(
         self,
@@ -151,25 +190,46 @@ class RunCitationRegistry:
         )
         return RegisteredToolEvidence(tuple(new_events), content)
 
-    def _register(self, citation: ToolCitation) -> tuple[dict[str, Any] | None, bool]:
+    def _register(
+        self, citation: ToolCitation, *, reference: Mapping[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, bool]:
         locator = citation.locator.strip()
         if not locator or len(locator) > _MAX_LOCATOR_CHARS:
             return None, False
         key = _canonical_locator(locator)
-        if key in self._sources:
-            return self._sources[key], False
-        if len(self._sources) >= _SOURCE_LIMIT:
+        existing = self._sources.get(key, [])
+        snippet = (citation.snippet or "")[:_MAX_SNIPPET_CHARS]
+        if reference is not None:
+            for item in existing:
+                if (item.get("source_run_id"), item.get("source_event_id")) == (
+                    reference["run_id"], reference["event_id"],
+                ):
+                    return item, False
+        elif any("source_event_id" in item for item in existing):
+            for item in existing:
+                if item["snippet"] == snippet:
+                    return item, False
+        elif existing:
+            return existing[0], False
+        if self._source_count >= _SOURCE_LIMIT:
             return None, False
         source: dict[str, Any] = {
             "citation_id": f"s{self._next_number}",
             "label": citation.label[:300],
             "source": citation.source[:120],
             "locator": locator,
-            "snippet": (citation.snippet or "")[:_MAX_SNIPPET_CHARS],
+            "snippet": snippet,
             "metadata": _bounded_metadata(citation.metadata),
         }
+        if reference is not None:
+            source.update({
+                "source_run_id": reference["run_id"],
+                "source_event_id": reference["event_id"],
+                "retrieved_at": reference["retrieved_at"],
+            })
         self._next_number += 1
-        self._sources[key] = source
+        self._source_count += 1
+        self._sources.setdefault(key, []).append(source)
         return source, True
 
     @staticmethod

@@ -17,6 +17,7 @@ type PinnedTurnScroll = {
   anchorRef: RefObject<HTMLElement | null>;
   endRef: RefObject<HTMLElement | null>;
   scrollRef: RefObject<HTMLDivElement | null>;
+  readingOriginRef: RefObject<boolean>;
   spacerPx: number;
   canJumpToLatest: boolean;
   jumpToLatest: () => void;
@@ -47,6 +48,7 @@ export function usePinnedTurnScroll(
   const endRef = useRef<HTMLElement | null>(null);
   const activeTurnRef = useRef<string | null>(null);
   const autoFollowRef = useRef(true);
+  const readingOriginRef = useRef(false);
   const upwardIntentRef = useRef(false);
   const reducedMotionRef = useRef(false);
   const previousScrollTopRef = useRef(0);
@@ -88,7 +90,7 @@ export function usePinnedTurnScroll(
     setCanJumpToLatest(!autoFollowRef.current && distance > NEAR_BOTTOM_PX);
     updateSpacer(pinnedTurnSpacerPx(visibleHeight, turnHeight));
 
-    if (mode === "pin" || (mode === "follow" && autoFollowRef.current)) {
+    if (!readingOriginRef.current && (mode === "pin" || (mode === "follow" && autoFollowRef.current))) {
       let target = turnHeight + TOP_PAD_PX <= visibleHeight
         ? Math.max(0, anchorTop - TOP_PAD_PX)
         : Math.max(0, endBottom - visibleHeight);
@@ -162,6 +164,7 @@ export function usePinnedTurnScroll(
     motion.addEventListener("change", syncMotion);
     const onScroll = () => {
       const top = container.scrollTop;
+      if (readingOriginRef.current) { previousScrollTopRef.current = top; return; }
       const distance = latestContentDistance(container.scrollHeight, spacerValueRef.current, top, container.clientHeight);
       const movedUp = top < previousScrollTopRef.current - 2;
       if (movedUp && distance > NEAR_BOTTOM_PX) autoFollowRef.current = false;
@@ -224,5 +227,5 @@ export function usePinnedTurnScroll(
     if (autoFollowRef.current) scheduleMeasure("follow");
   }, [scheduleMeasure, spacerPx]);
 
-  return { anchorRef, endRef, scrollRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition };
+  return { anchorRef, endRef, scrollRef, readingOriginRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition };
 }

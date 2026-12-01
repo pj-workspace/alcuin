@@ -1,0 +1,94 @@
+.citation-origin-launch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ultramarine);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.citation-origin-launch:hover { background: var(--ultramarine-soft); }
+.citation-origin-launch:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
+.citation-origin-content { overflow-y: auto; overscroll-behavior: contain; padding: 18px 20px; }
+.citation-origin-content:has(.citation-passage[data-open="true"]) { overflow-anchor: none; }
+.citation-origin-content p, .citation-origin-details { margin: 0; }
+.citation-origin-details { display: grid; gap: 18px; }
+.citation-origin-details dt { margin-bottom: 4px; color: var(--muted); font-size: 12px; }
+.citation-origin-details dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; }
+.citation-origin-details blockquote { margin: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+.citation-origin-details a { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 8px; color: var(--ultramarine); font-size: 12px; }
+.citation-origin-details .citation-origin-question dd { font-size: 16px; font-weight: 550; }
+.citation-origin-dialog footer button:first-child:not(:only-child) { color: var(--muted); background: transparent; }
+.citation-origin-dialog footer button:first-child:not(:only-child):hover { background: var(--panel-hover); }
+.citation-origin-content button { margin-top: 8px; }
+.citation-passage dt { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.citation-passage[data-open="true"] dt { position: sticky; z-index: 1; top: -18px; padding-block: 5px; border-bottom: 1px solid var(--line-soft); background: var(--surface-strong); }
+.citation-passage-title { display: grid; min-width: 0; gap: 2px; }
+.citation-passage-title strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.citation-passage dt button { flex: none; margin: 0; padding-inline: 6px; color: var(--ultramarine); font: inherit; font-weight: 560; }
+.citation-passage dt button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.citation-passage dd > p, .citation-passage-error p { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.citation-passage .citation-passage-text { border-inline-start-color: var(--ultramarine); line-height: 1.8; }
+.citation-passage-text mark {
+  padding-block: 0.08em;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ultramarine) 20%, var(--surface-strong));
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.citation-passage-error { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.citation-passage-error button { color: var(--ultramarine); }
+@media (prefers-reduced-motion: no-preference) {
+  .citation-passage dt button svg:last-child { transition: transform 160ms var(--ease-out); }
+  .citation-passage-text { animation: citation-passage-in 160ms var(--ease-out) both; }
+}
+@keyframes citation-passage-in { from { opacity: 0; } to { opacity: 1; } }
+.citation-origin-dialog footer { flex-wrap: wrap; }
+@media (min-width: 641px) {
+  .citation-origin-dialog { width: min(560px, calc(100vw - 36px)); }
+}
+@media (max-width: 640px) {
+  .citation-origin-launch { min-height: 44px; }
+  .citation-origin-content { padding: 14px; }
+  .citation-passage[data-open="true"] dt { top: -14px; }
+}
+.artifact-document .citation-inline:focus .citation-reference-number {
+  outline: 2px solid var(--ultramarine);
+  outline-offset: 2px;
+}
+.artifact-document .citation-origin-launch:focus { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .artifact-document .citation-inline:focus .citation-reference-number { animation: canvas-reference-focus 200ms var(--ease-out); }
+}
+@keyframes canvas-reference-focus {
+  from { box-shadow: 0 0 0 7px var(--ultramarine-soft); }
+  to { box-shadow: 0 0 0 2px transparent; }
+}
+.conversation-turn[data-source-current="true"] { content-visibility: visible; outline: none; }
+.citation-origin-caption {
+  margin: 0 0 6px;
+  text-align: end;
+  color: var(--ultramarine);
+  font-size: 12px;
+  font-weight: 560;
+}
+.conversation-turn[data-source-current="true"] .user-message {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ultramarine) 48%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .citation-origin-caption { animation: citation-review-in 180ms var(--ease-out) both; }
+}
+@media (max-width: 640px) {
+  .citation-return { min-height: 44px; }
+}
+
+/* A pinned source stays mounted for focus restoration while its origin is in the top layer. */
+.citation-preview:has(.citation-origin-launch[aria-expanded="true"]) {
+  opacity: 0;
+  pointer-events: none;
+  animation: none;
+}

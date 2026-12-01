@@ -1,6 +1,6 @@
 "use client";
 
-import type { Agent, ArtifactReferenceMessagePart, AttachmentResource, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
+import type { Agent, ArtifactReferenceMessagePart, CitationReferenceMessagePart, AttachmentResource, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
 import type { CreateRunOptions } from "@alcuin/sdk";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
@@ -17,8 +17,10 @@ import {
 } from "@/features/studio/thread-session-reducer";
 
 type SendOptions = {
+  onRunAccepted?: (run: Run) => void;
   onAccepted?: (thread: Thread) => void;
   runOptions?: CreateRunOptions;
+  citationReferences?: CitationReferenceMessagePart[];
   artifactReferences?: ArtifactReferenceMessagePart[];
 };
 
@@ -317,26 +319,30 @@ export function useThreadSession({
     const optimisticId = `optimistic-${crypto.randomUUID()}`;
     let connectedRun: Run | null = null;
     const references = options.artifactReferences ?? [];
-    if (references.length && !value) return;
+    const citations = options.citationReferences ?? [];
+    const hasReferences = references.length > 0 || citations.length > 0;
+    if (hasReferences && !value) return;
     const scope = scopeRef.current;
     let targetThreadId: string | null = null;
     const current = () => isCurrentSubmissionScope(scope, scopeRef.current, mountedRef.current, targetThreadId);
-    dispatch({ type: "turn.submitted", turn: optimisticTurn(optimisticId, value, attachments, references) });
+    dispatch({ type: "turn.submitted", turn: optimisticTurn(optimisticId, value, attachments, references, citations) });
     try {
       const thread = await ensureThread();
       targetThreadId = thread.id;
       if (!current()) return;
       const run = await alcuinApi.createRun(thread.id, value, attachments.map((attachment) => attachment.id), {
         ...options.runOptions,
+        citationReferences: citations.map(({ run_id, event_id }) => ({ run_id, event_id })),
         ...(references.length ? { artifactReferences: references.map((reference) => ({ artifact_id: reference.artifact_id, expected_version: reference.version })) } : {}),
       });
       connectedRun = run;
+      options.onRunAccepted?.(run);
       if (!current()) return;
       dispatch({ type: "run.created", optimisticId, run });
       stateRef.current = { ...stateRef.current, activeRunId: run.id, phase: "streaming" };
       connectedRunRef.current = run.id;
       options.onAccepted?.(thread);
-      if (references.length && run.input_message_id) {
+      if (hasReferences && run.input_message_id) {
         void boundedRunSnapshot(async (signal) => {
           let after = 0;
           while (current() && !signal.aborted) {

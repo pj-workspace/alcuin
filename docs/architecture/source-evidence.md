@@ -50,6 +50,12 @@ A reader can open a numbered reference in an answer or Markdown Artifact and cho
 
 `POST /v1/threads/{thread_id}/citation-passage` takes the saved run ID and event ID. It verifies the operator, workspace, thread, recorded source and indexed document. It returns the highlighted excerpt and up to 400 characters on either side from the normalized import. Versioned chunks are reconstructed at their recorded index. For historical chunks, the reader requires the excerpt to map to consecutive offsets in the original text. Unavailable passages retain the saved excerpt in the interface. Opening a citation does not run a new search or invoke a model.
 
+### Asking with selected evidence
+
+In Studio, **Ask about this excerpt** returns from the knowledge reader to the current message draft. **Add to question** also accepts a saved web result. The composer can hold up to four sources and lets the reader compare or remove them before sending. Changing conversations keeps each draft separate for the current page session.
+
+`POST /v1/threads/{thread_id}/citation-preview` resolves a run ID and event ID to their saved excerpt. Sending a question passes those same identifiers in `citation_references`. The server verifies workspace, thread and permissions, then stores the retrieved excerpts in the user message. The runtime supplies the excerpts to the model as quoted evidence and emits new run-local citation IDs. A later reader can open **Original retrieval** through `POST /v1/threads/{thread_id}/citation-origin` to see the first question, excerpt and retrieval time.
+
 ## Copy and document export
 
 Conversation and Markdown Artifact copy use a shared, source-position-aware Markdown

@@ -133,3 +133,74 @@ test("reads the real document from the citation marker and sources list, retries
   await back.click();
   await expect(listLaunch).toBeFocused();
 });
+
+test("asks about the open excerpt in the current draft and reopens the same document after sending", async ({ page, request }, info) => {
+  test.setTimeout(90_000);
+  const zh = info.project.name === "mobile";
+  const { threadId, citation } = await recordKnowledgeAnswer(request, zh);
+  const draftText = zh ? "按这条交班要求，接班人要把确认时间记在哪里？" : "Where should the incoming owner record the confirmation time?";
+  const runsUrl = api + "/threads/" + threadId + "/runs";
+  const submissions: unknown[] = [];
+  page.on("request", req => {
+    if (req.url() === runsUrl && req.method() === "POST") submissions.push(req.postDataJSON());
+  });
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), zh ? "zh" : "en");
+  await page.goto("/studio?thread=" + threadId);
+  const draft = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
+  await draft.fill(draftText);
+  const turns = page.locator(".conversation-turn");
+  const reader = page.locator("dialog.citation-document-dialog");
+  const preview = page.getByRole("dialog").filter({ has: page.locator(".citation-excerpt") });
+  const read = preview.getByRole("button", { name: zh ? "阅读原文" : "Read in document", exact: true });
+  async function openExcerpt() {
+    await turns.last().locator(".agent-turn .citation-inline").first().click();
+    await read.click();
+    await expect(reader.locator("mark")).toHaveText(citation.payload.snippet);
+  }
+  await openExcerpt();
+  expect(await reader.evaluate(el => el.matches(":modal"))).toBe(true);
+  const ask = reader.getByRole("button", { name: zh ? "就这段追问" : "Ask about this excerpt", exact: true });
+  await expect(ask).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("ask-about-open-excerpt.png"), scale: "css", animations: "disabled" });
+  // Mobile browsers can require focus during the tap itself to show the software keyboard.
+  if (zh) await draft.evaluate(input => {
+    window.addEventListener("click", () => {
+      input.dataset.focusedDuringTap = String(document.activeElement === input);
+    }, { once: true });
+  });
+  await ask.click();
+  if (zh) await expect(draft).toHaveAttribute("data-focused-during-tap", "true");
+  await expect(reader).toBeHidden();
+  await expect(preview).toBeHidden();
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue(draftText);
+  await expect(page).toHaveURL(new RegExp("thread=" + threadId));
+  const review = page.getByRole("button", { name: zh ? "查看提问来源" : "Review question sources", exact: true });
+  await expect(review).toContainText("1");
+  await expect(turns).toHaveCount(1);
+  expect(submissions).toHaveLength(0);
+  await page.screenshot({ path: info.outputPath("excerpt-followup-draft.png"), scale: "css", animations: "disabled" });
+  // A reader can revisit an already-selected excerpt and resume the same draft with the keyboard.
+  await openExcerpt();
+  await expect(ask).toBeEnabled();
+  await ask.focus();
+  await ask.press("Enter");
+  await expect(reader).toBeHidden();
+  await expect(preview).toBeHidden();
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue(draftText);
+  await expect(review).toContainText(zh ? "已选 1 个来源" : "1 selected source");
+  expect(submissions).toHaveLength(0);
+  const created = page.waitForResponse(r => r.url() === runsUrl && r.request().method() === "POST");
+  await page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }).click();
+  expect((await created).status()).toBe(202);
+  expect(submissions).toEqual([expect.objectContaining({
+    input: draftText, citation_references: [{ run_id: citation.run_id, event_id: citation.id }],
+  })]);
+  await expect(turns).toHaveCount(2);
+  await expect(turns.last().locator(".agent-turn .citation-inline").first()).toBeVisible({ timeout: 25_000 });
+  await page.reload();
+  await expect(turns.last().locator(".user-message")).toContainText(draftText);
+  await openExcerpt();
+  await expect(reader).toContainText(citation.payload.label);
+});

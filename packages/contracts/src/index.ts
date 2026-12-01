@@ -64,13 +64,31 @@ export interface CitationReferencePointer {
   event_id: string;
 }
 
+/** The recorded excerpt confirmed by the server when the follow-up was sent. */
+export interface CitationReferenceMessagePart extends CitationReferencePointer {
+  type: "citation_reference";
+  citation_id: string | null;
+  source: string;
+  label: string;
+  locator: string;
+  snippet: string;
+  retrieved_at: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface CitationOrigin {
+  reference: CitationReferenceMessagePart;
+  question: string;
+  hops: number;
+}
+
 export interface CitationPassage {
   before: string;
   excerpt: string;
   after: string;
 }
 
-export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart;
+export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | CitationReferenceMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 
