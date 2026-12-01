@@ -81,6 +81,19 @@ def test_extension_event_results_are_bounded() -> None:
     assert len(result["content"]) == MAX_EXTENSION_EVENT_RESULT_CHARS
 
 
+def test_approval_display_arguments_limit_public_operation_details() -> None:
+    from alcuin_api.security import approval_display_arguments, redact_sensitive
+
+    assert redact_sensitive({"访问令牌": "private"}) == {"访问令牌": "[REDACTED]"}
+    preview = approval_display_arguments({
+        "ticket_id": "INC-104", "status": "monitoring", "nested": {"password": "private"},
+        "target_id": {"inner": "raw nested body"}, "secret_id": "private",
+        "密码": "short-secret", "访问令牌": "private", "验证码": 123456, "名称": "档案库",
+        "status_id": "configured-private-value", "content": "Private customer comment", "label": "Project review", "name": "林雨",
+    }, ("configured-private-value",))
+    assert preview == {"ticket_id": "INC-104", "status": "monitoring", "名称": "档案库", "label": "Project review", "name": "林雨"}
+
+
 def test_runtime_redacts_resolved_secret_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ALCUIN_SECRET_WORKSPACE_RUNTIME_TEST", "runtime-secret-value")
     orchestrator = RuntimeOrchestrator(

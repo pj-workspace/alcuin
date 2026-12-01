@@ -12,7 +12,7 @@ import { TaskEvidenceList } from "./task-evidence-list";
 export function TaskStepDetail({ task, step, children, clarifications, historical, ...documentProps }: TaskDocumentListProps & {
   task: Task;
   step: TaskStep | null;
-  historical?: TaskClarification;
+  historical?: Pick<TaskClarification, "step_id" | "step_title">;
   clarifications?: TaskClarification[];
   children?: React.ReactNode;
 }) {

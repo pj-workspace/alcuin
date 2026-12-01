@@ -38,6 +38,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onRewriteApplied,
   onAnswer,
   canvasQuestions,
+  canvasApprovals,
 }: {
   turn: ConversationTurnModel;
   documents?: ConversationDocument[];
@@ -53,11 +54,12 @@ export const ConversationTurn = memo(function ConversationTurn({
   threadId: string | null;
   onOpenDocument: OpenReviewDocument;
   onRewriteApplied: () => void;
+  canvasApprovals?: readonly string[];
   canvasQuestions?: readonly string[];
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
-  const approvals = approvalRecords(turn.events, turn.status);
+  const approvals = approvalRecords(turn.events, turn.status).filter(record => !canvasApprovals?.includes(record.id));
   const rewrite = turn.artifactReferences?.find(reference => reference.selection);
   const hasUserContent = Boolean(turn.input.trim() || turn.messageReferences?.length || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
 

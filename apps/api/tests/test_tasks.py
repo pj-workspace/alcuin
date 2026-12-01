@@ -455,6 +455,7 @@ def test_approved_linked_run_resumes_and_reconciles_the_waiting_task() -> None:
                 run_id: str,
                 approved: bool,
                 request_payload: dict[str, Any],
+                approval_id: str,
             ) -> None:
                 assert workspace_id == "ws_demo"
                 assert approved is True

@@ -37,3 +37,8 @@ test("document rows wrap to their panel width and keep keyboard and loading cues
   assert.match(css, /@container \(max-width: 24rem\)[\s\S]*?"icon title" "icon action"/);
   assert.match(css, /@media \(prefers-reduced-motion: no-preference\)\s*\{[^@]*?\.task-document-spinner\s*\{[^}]*animation: task-document-spin/);
 });
+
+test("step approval cards retain touch targets inside narrow canvases and respect reduced motion", () => {
+  assert.match(css, /@container task-canvas \(max-width: 490px\)[\s\S]*?\.task-step-detail \.action-confirmation-actions \.button \{ min-height: 44px/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.task-canvas \.action-details-motion,[^}]*animation: none !important/);
+});

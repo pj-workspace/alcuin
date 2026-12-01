@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from alcuin_core.tasks import approval_preview_fields
 from alcuin_core.contracts import (
     AgentCreate,
     AgentDefinition,
@@ -2962,6 +2963,24 @@ class SqlRepository(HumanInputStorage):
                 raise RepositoryConflict("Run no longer accepts execution output")
             return self._append_event_locked(workspace_id, run_id, event_type, payload)
 
+    def _approval_event_owners(self, workspace_id: str, run_ids: set[str]) -> dict[str, dict[str, str]]:
+        if not run_ids:
+            return {}
+        placeholders = ",".join("?" for _ in run_ids)
+        rows = self._all(
+            f"""SELECT l.run_id, l.task_id, l.step_id, l.attempt_id FROM task_run_links l
+               JOIN runs r ON r.workspace_id = l.workspace_id AND r.id = l.run_id
+               JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id AND t.thread_id = r.thread_id
+               JOIN task_step_attempts x ON x.workspace_id = l.workspace_id AND x.task_id = t.id
+                 AND x.step_id = l.step_id AND x.id = l.attempt_id
+               WHERE l.workspace_id = ? AND l.run_id IN ({placeholders})""", (workspace_id, *run_ids),
+        )
+        return {row["run_id"]: {k: row[k] for k in ("task_id", "step_id", "attempt_id")} for row in rows}
+
+    @staticmethod
+    def _with_approval_owner(payload: dict[str, Any], owner: dict[str, str]) -> dict[str, Any]:
+        return {**{k: v for k, v in payload.items() if k not in {"task_id", "step_id", "attempt_id"}}, **owner}
+
     def _append_event_locked(
         self, workspace_id: str, run_id: str, event_type: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2974,6 +2993,9 @@ class SqlRepository(HumanInputStorage):
         )
         if row is None:
             raise RepositoryConflict("Run does not exist in this Workspace")
+        if event_type in {"approval.required", "approval.decided"}:
+            owner = self._approval_event_owners(workspace_id, {run_id}).get(run_id, {})
+            payload = self._with_approval_owner(payload, owner)
         sequence = int(row["value"])
         event_id, created_at = new_id("evt"), utc_now()
         self.connection.execute(
@@ -2999,17 +3021,15 @@ class SqlRepository(HumanInputStorage):
             WHERE workspace_id = ? AND run_id = ? AND sequence > ? ORDER BY sequence""",
             (workspace_id, run_id, after),
         )
-        return [
-            {
-                "id": row["id"],
-                "run_id": row["run_id"],
-                "sequence": row["sequence"],
-                "type": row["type"],
-                "timestamp": row["created_at"],
-                "payload": json.loads(row["payload_json"]),
-            }
-            for row in rows
-        ]
+        events = [self._citation_event_projection(row) for row in rows]
+        self._restore_approval_event_owners(workspace_id, events)
+        return events
+
+    def _restore_approval_event_owners(self, workspace_id: str, events: list[dict[str, Any]]) -> None:
+        approvals = [event for event in events if event["type"] in {"approval.required", "approval.decided"}]
+        owners = self._approval_event_owners(workspace_id, {event["run_id"] for event in approvals})
+        for event in approvals:
+            event["payload"] = self._with_approval_owner(event["payload"], owners.get(event["run_id"], {}))
 
     def list_thread_citation_events(
         self, workspace_id: str, thread_id: str, run_ids: list[str]
@@ -3105,11 +3125,12 @@ class SqlRepository(HumanInputStorage):
         rows = self._all(
             f"""SELECT * FROM (
                 SELECT e.id, e.run_id, e.sequence, e.type, e.created_at,
-                  CASE WHEN e.type = 'tool.completed' THEN jsonb_build_object(
+                  CASE WHEN e.type = 'tool.completed' THEN (jsonb_build_object(
                     'tool', e.payload_json::jsonb->'tool',
                     'call_id', e.payload_json::jsonb->'call_id',
                     'status', e.payload_json::jsonb->'status'
-                  )::text ELSE e.payload_json END AS payload_json,
+                  ) || jsonb_strip_nulls(jsonb_build_object('approval_id', e.payload_json::jsonb->'approval_id')))::text
+                  ELSE e.payload_json END AS payload_json,
                   ROW_NUMBER() OVER (
                     PARTITION BY e.run_id ORDER BY e.sequence
                 ) AS approval_rank
@@ -3126,7 +3147,9 @@ class SqlRepository(HumanInputStorage):
             ) selected WHERE approval_rank <= 128 ORDER BY run_id, sequence""",
             (workspace_id, thread_id, *selected_ids),
         )
-        return [self._citation_event_projection(row) for row in rows]
+        events = [self._citation_event_projection(row) for row in rows]
+        self._restore_approval_event_owners(workspace_id, events)
+        return events
 
     @staticmethod
     def _citation_event_projection(row: dict[str, Any]) -> dict[str, Any]:
@@ -3296,11 +3319,8 @@ class SqlRepository(HumanInputStorage):
             )
             if approval is None or approval["status"] != "pending":
                 return None
-            link = self._one(
-                """SELECT * FROM task_run_links
-                WHERE workspace_id = ? AND run_id = ?""",
-                (workspace_id, approval["run_id"]),
-            )
+            run_id = str(approval["run_id"])
+            link = self._approval_event_owners(workspace_id, {run_id}).get(run_id)
             if link is None:
                 raise RepositoryConflict("Approval is not linked to a Task Run")
             task = self._get_task_locked(
@@ -3324,14 +3344,11 @@ class SqlRepository(HumanInputStorage):
                 if suspension_event is not None
                 else {}
             )
-            if str(suspension_payload.get("reference_id") or "") != approval_id:
+            if (suspension_payload.get("reference_id") != approval_id
+                    or suspension_payload.get("attempt_id") != link["attempt_id"]
+                    or suspension_payload.get("step_id") != link["step_id"]):
                 raise RepositoryConflict("Approval is not the active Task suspension")
 
-            self.connection.execute(
-                """UPDATE approvals SET status = ?, note = ?, decided_at = ?
-                WHERE workspace_id = ? AND id = ? AND status = 'pending'""",
-                (decision, note, decided_at, workspace_id, approval_id),
-            )
             step = self._active_task_step_locked(
                 workspace_id,
                 task,
@@ -3342,21 +3359,26 @@ class SqlRepository(HumanInputStorage):
                 str(task["id"]),
                 str(step["id"]),
             )
+            if not attempt or attempt["id"] != link["attempt_id"] or attempt["status"] != "waiting_for_approval":
+                raise RepositoryConflict("Approval no longer belongs to the active Task attempt")
             if step["status"] != "waiting_for_approval":
                 raise RepositoryConflict("Task step is no longer waiting for approval")
+            self.connection.execute(
+                """UPDATE approvals SET status = ?, note = ?, decided_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'pending'""",
+                (decision, note, decided_at, workspace_id, approval_id),
+            )
             self.connection.execute(
                 """UPDATE task_steps SET status = 'running'
                 WHERE workspace_id = ? AND task_id = ? AND id = ?""",
                 (workspace_id, task["id"], step["id"]),
             )
-            attempt_id: str | None = None
-            if attempt is not None and attempt["status"] == "waiting_for_approval":
-                attempt_id = str(attempt["id"])
-                self.connection.execute(
-                    """UPDATE task_step_attempts SET status = 'running', updated_at = ?
-                    WHERE workspace_id = ? AND task_id = ? AND id = ?""",
-                    (decided_at, workspace_id, task["id"], attempt_id),
-                )
+            attempt_id = str(attempt["id"])
+            self.connection.execute(
+                """UPDATE task_step_attempts SET status = 'running', updated_at = ?
+                WHERE workspace_id = ? AND task_id = ? AND id = ?""",
+                (decided_at, workspace_id, task["id"], attempt_id),
+            )
             self._set_task_dispatch_locked(workspace_id, str(task["id"]), "blocked")
             updated, _event, _checkpoint = self._record_task_transition_locked(
                 workspace_id,
@@ -5288,9 +5310,85 @@ class SqlRepository(HumanInputStorage):
             )
         return self.get_task(workspace_id, task_id) or {}
 
+    def _task_approvals(self, workspace_id: str, task_id: str) -> list[dict[str, Any]]:
+        # Read only public labels and receipt status. Tool parameters, checkpoint
+        # transcripts, and tool results are never part of this projection.
+        rows = self._all(
+            """SELECT a.id, l.run_id, l.step_id, l.attempt_id, s.title AS step_title,
+                   COALESCE(req.body->>'tool', '') AS tool,
+                   COALESCE(req.body->>'title', '') AS title,
+                   COALESCE(req.body->>'description', '') AS description,
+                   req.body->'display_arguments' AS display_arguments,
+                   COALESCE(req.body->>'arguments_partial', 'true') <> 'false' AS arguments_partial,
+                   a.status, a.note, a.decided_at, receipt.status AS receipt_status,
+                   EXISTS (SELECT 1 FROM task_events h
+                     WHERE h.workspace_id = l.workspace_id AND h.task_id = l.task_id
+                       AND h.type = 'task.resumed' AND h.payload_json::jsonb->>'approval_id' = a.id
+                       AND h.payload_json::jsonb->>'decision' = a.status) AS human_decision,
+                   (r.status = 'waiting_for_approval' AND t.status = r.status AND s.status = r.status
+                    AND x.status = r.status AND t.current_step_id = s.id AND t.current_plan_id = s.plan_id
+                    AND x.attempt = (SELECT MAX(y.attempt) FROM task_step_attempts y
+                       WHERE y.workspace_id = x.workspace_id AND y.task_id = x.task_id AND y.step_id = x.step_id)
+                    AND suspension.body->>'reference_id' = a.id AND suspension.body->>'attempt_id' = x.id
+                    AND suspension.body->>'step_id' = s.id) AS actionable
+               FROM tasks t JOIN task_run_links l ON l.workspace_id = t.workspace_id AND l.task_id = t.id
+               JOIN runs r ON r.workspace_id = t.workspace_id AND r.thread_id = t.thread_id AND r.id = l.run_id
+               JOIN task_steps s ON s.workspace_id = t.workspace_id AND s.task_id = t.id AND s.id = l.step_id
+               JOIN task_step_attempts x ON x.workspace_id = t.workspace_id AND x.task_id = t.id
+                 AND x.step_id = s.id AND x.id = l.attempt_id
+               JOIN approvals a ON a.workspace_id = l.workspace_id AND a.run_id = r.id
+               JOIN LATERAL (
+                   SELECT e.payload_json::jsonb AS body FROM events e
+                   WHERE e.workspace_id = a.workspace_id AND e.run_id = a.run_id AND e.type = 'approval.required'
+                     AND e.payload_json::jsonb->>'approval_id' = a.id ORDER BY e.sequence LIMIT 1
+               ) req ON true
+               LEFT JOIN LATERAL (
+                   SELECT h.payload_json::jsonb AS body FROM task_events h
+                   WHERE h.workspace_id = t.workspace_id AND h.task_id = t.id AND h.type = 'task.waiting_for_approval'
+                   ORDER BY h.sequence DESC LIMIT 1
+               ) suspension ON true
+               LEFT JOIN LATERAL (
+                   SELECT CASE WHEN COUNT(*) FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id) = 1
+                       THEN MAX(e.payload_json::jsonb->>'status') FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id)
+                       WHEN COUNT(*) = 1 THEN MAX(e.payload_json::jsonb->>'status') END AS status
+                   FROM events e WHERE a.status = 'approved' AND e.workspace_id = a.workspace_id AND e.run_id = a.run_id
+                     AND e.type = 'tool.completed' AND e.payload_json::jsonb->>'status' IN ('failed', 'succeeded')
+                     AND e.payload_json::jsonb->>'tool' = req.body->>'tool'
+                     AND e.payload_json::jsonb->>'call_id' = req.body->>'call_id'
+                     AND e.sequence > (SELECT MIN(d.sequence) FROM events d WHERE d.workspace_id = a.workspace_id
+                         AND d.run_id = a.run_id AND d.type = 'approval.decided'
+                         AND d.payload_json::jsonb->>'approval_id' = a.id)
+                     AND (e.payload_json::jsonb->>'approval_id' = a.id OR (
+                       e.payload_json::jsonb->>'approval_id' IS NULL AND NOT EXISTS (
+                         SELECT 1 FROM approvals other WHERE other.workspace_id = a.workspace_id
+                           AND other.run_id = a.run_id AND other.id <> a.id
+                           AND other.request_json::jsonb->>'call_id' = req.body->>'call_id')))
+               ) receipt ON true
+               WHERE t.workspace_id = ? AND t.id = ? ORDER BY a.created_at, a.id""",
+            (workspace_id, task_id),
+        )
+        approvals = []
+        for row in rows:
+            item = dict(row)
+            status = item.pop("status")
+            receipt = item.pop("receipt_status")
+            actionable = item.pop("actionable")
+            human_decision = item.pop("human_decision")
+            if human_decision:
+                item.update(state=receipt or status, decision=status)
+            else:
+                item.update(state="pending" if status == "pending" and actionable else "unavailable",
+                            decision=None, note=None, decided_at=None)
+            display = item.pop("display_arguments")
+            arguments = approval_preview_fields(display)
+            item["arguments_partial"] = item["arguments_partial"] or not isinstance(display, dict) or arguments != display
+            approvals.append({**item, "arguments": arguments})
+        return approvals
+
     def get_task(self, workspace_id: str, task_id: str) -> dict[str, Any] | None:
         task = self._hydrate_task_locked(workspace_id, task_id)
         if task:
+            task["approvals"] = self._task_approvals(workspace_id, task_id)
             task["clarifications"] = self.list_task_clarifications(workspace_id, task_id)
         return task
 

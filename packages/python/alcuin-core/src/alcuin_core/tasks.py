@@ -7,6 +7,8 @@ carry provider chain-of-thought or other private model reasoning.
 from __future__ import annotations
 
 from collections.abc import Iterable
+import math
+import re
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
@@ -315,7 +317,53 @@ class TaskClarification(StrictModel):
     answered_at: str | None
 
 
+def approval_preview_fields(arguments: Any) -> dict[str, Any]:
+    """A bounded human-readable preview; never project nested tool data or credentials."""
+    if not isinstance(arguments, dict):
+        return {}
+    preview = {}
+    for key, value in arguments.items():
+        if len(preview) == 12:
+            break
+        if not isinstance(key, str) or not re.fullmatch(r"[\w.-]{1,64}", key):
+            continue
+        canonical = re.sub(r"[\W_]", "", key.casefold())
+        if canonical in {"pin", "otp", "passcode"} or any(part in canonical for part in (
+            "secret", "token", "credential", "password", "authorization", "apikey", "privatekey",
+            "cookie", "signature", "transcript", "content", "payload", "body", "prompt", "script",
+            "密码", "口令", "密钥", "秘钥", "私钥", "令牌", "凭据", "验证码", "授权码", "正文",
+        )):
+            continue
+        if isinstance(value, str):
+            if not re.fullmatch(r"[\w .,'’()\-]{1,96}", value) or re.search(
+                r"(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|AIza|Bearer\s+|eyJ[A-Za-z0-9_-]{10,})", value, re.I
+            ):
+                continue
+        elif type(value) not in (int, float, bool) or (type(value) is float and not math.isfinite(value)):
+            continue
+        preview[key] = value
+    return preview
+
+
+class TaskApproval(StrictModel):
+    id: str
+    run_id: str
+    step_id: str
+    attempt_id: str
+    step_title: str
+    tool: str
+    title: str
+    description: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    arguments_partial: bool = False
+    state: Literal["pending", "approved", "denied", "succeeded", "failed", "unavailable"]
+    decision: Literal["approved", "denied"] | None = None
+    note: str | None = None
+    decided_at: str | None = None
+
+
 class Task(StrictModel):
+    approvals: list[TaskApproval] = Field(default_factory=list)
     clarifications: list[TaskClarification] = Field(default_factory=list)
     id: str = Field(min_length=1, max_length=160)
     workspace_id: str = Field(min_length=1, max_length=160)

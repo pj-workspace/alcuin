@@ -238,7 +238,11 @@
   .task-result,
   .task-result-empty,
   .task-plan-editor,
-  .task-plan-draft-row {
+  .task-plan-draft-row,
+  .task-canvas .action-confirmation,
+  .task-canvas .action-saving,
+  .task-canvas .action-details-motion,
+  .task-canvas .action-details-toggle svg {
     animation: none !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
@@ -289,7 +293,13 @@
   }
   .task-step-detail .agent-question textarea { height: 3.1rem; min-height: 44px; font-size: 16px; }
   .task-step-detail .agent-question .agent-question-actions { margin-top: 8px; }
-  .task-step-detail .agent-question-actions .button { min-height: 44px; }
+  .task-step-detail .agent-question-actions .button,
+  .task-step-detail .action-details-toggle,
+  .task-step-detail .action-confirmation-actions .button { min-height: 44px; }
+  .task-step-detail .action-confirmation-actions { flex-wrap: wrap; }
+  .task-step-detail .action-confirmation textarea { font-size: 16px; }
+  .task-step-detail .action-confirmation-heading { flex-wrap: wrap; }
+  .task-step-detail .action-confirmation-heading time { width: 100%; padding-inline-start: 28px; }
 }
 .task-plan-toolbar { justify-content: flex-end; }
 .task-question-source { min-width: 0; }
@@ -377,3 +387,14 @@
   .task-artifact-open { transition: background var(--task-motion-fast) ease; }
   .task-document-spinner { animation: task-document-spin 1s linear infinite; }
 }
+
+.task-step-detail .action-confirmation-title { color: var(--ink); font-size: 14px; font-weight: 600; }
+
+.task-step-detail .action-confirmation { padding: 12px 14px; margin-block: 10px; }
+.task-step-detail .action-details-toggle { margin: 0; padding-block: 6px; }
+.task-step-detail .action-fields > div { padding-block: 5px; }
+.task-step-detail .action-confirmation-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; }
+.task-step-detail .action-confirmation-actions { margin: 0 0 0 auto; }
+.task-step-detail .action-reason-editor, .task-step-detail .action-confirmation-error { flex-basis: 100%; }
+.task-reason-toggle { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0 4px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; }
+.task-reason-toggle:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }

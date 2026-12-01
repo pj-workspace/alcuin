@@ -154,7 +154,8 @@ class TaskService:
         task_id: str,
         payload: TaskPlanUpdate,
     ) -> dict[str, Any]:
-        self.get(workspace_id, task_id)
+        if self.repository.get_task_status(workspace_id, task_id) is None:
+            raise TaskNotFound("Task not found")
         try:
             task = self.repository.replace_task_plan(
                 workspace_id,
@@ -173,7 +174,8 @@ class TaskService:
         task_id: str,
         payload: TaskCommand,
     ) -> dict[str, Any]:
-        self.get(workspace_id, task_id)
+        if self.repository.get_task_status(workspace_id, task_id) is None:
+            raise TaskNotFound("Task not found")
         command_request = payload.model_dump(mode="json", exclude_none=True)
         try:
             command_result = self.repository.execute_task_command(

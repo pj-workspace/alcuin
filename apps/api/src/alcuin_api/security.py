@@ -13,6 +13,7 @@ from fastapi import Header, HTTPException, Request, status
 
 from .config import Settings, get_settings
 from alcuin_core.contracts import EmbedClaims
+from alcuin_core.tasks import approval_preview_fields
 
 
 SENSITIVE_KEY_MARKERS = (
@@ -23,6 +24,7 @@ SENSITIVE_KEY_MARKERS = (
     "password",
     "secret",
     "token",
+    "密码", "口令", "密钥", "秘钥", "私钥", "令牌", "凭据", "验证码", "授权码",
 )
 
 
@@ -48,6 +50,15 @@ def redact_text(value: str, secrets: Iterable[str | None]) -> str:
         if secret:
             redacted = redacted.replace(secret, "[REDACTED]")
     return redacted
+
+
+def approval_display_arguments(arguments: Any, secrets: Iterable[str | None]) -> dict[str, Any]:
+    """Build a Task-safe preview after redacting configured values and credential fields."""
+    safe = approval_preview_fields(redact_sensitive(arguments))
+    secrets = tuple(secrets)
+    return {key: value for key, value in safe.items()
+            if redact_text(key, secrets) == key
+            and (not isinstance(value, str) or redact_text(value, secrets) == value)}
 
 
 def configured_secrets(settings: Settings) -> tuple[str | None, ...]:

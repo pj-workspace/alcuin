@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExecutionEvent } from "@alcuin/contracts";
-import { approvalRecords, argumentFields } from "./approval-model.ts";
+import { approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields } from "./approval-model.ts";
 
 const event = (sequence: number, type: string, payload: Record<string, unknown>): ExecutionEvent => ({ id: `e${sequence}`, run_id: "run1", sequence, type, payload, timestamp: "2026-09-22T01:00:00Z" });
 const required = event(1, "approval.required", { approval_id: "a1", tool: "records.update", call_id: "call1", arguments: { record_id: "R-1", status: "ready" } });
@@ -48,4 +48,31 @@ test("argument fields preserve content, including nested values and newlines", (
   assert.deepEqual(argumentFields({ record_id: "a\nb", details: { target: "x" }, enabled: false }), [
     { label: "record id", value: "a\nb" }, { label: "details", value: '{"target":"x"}' }, { label: "enabled", value: "false" },
   ]);
+});
+
+test("action previews retain custom titles and turn provider identifiers into readable actions", () => {
+  assert.equal(approvalPreviewTitle("Send the monthly report", "mail/send_report"), "Send the monthly report");
+  assert.equal(approvalPreviewTitle("Approve extension action", "mail/send_monthlyReport"), "Send monthly Report");
+  assert.equal(approvalPreviewTitle("Approve tool execution", ""), undefined);
+});
+
+test("task approval distinguishes hidden parameters, missing previews and known empty calls", () => {
+  for (const locale of ["zh", "en"] as const) {
+    const hints = [approvalParameterHint(true, 1, locale), approvalParameterHint(true, 0, locale), approvalParameterHint(false, 0, locale)];
+    assert.ok(hints.every(Boolean));
+    assert.equal(new Set(hints).size, 3);
+    assert.equal(approvalParameterHint(false, 2, locale), undefined);
+    assert.equal(approvalParameterHint(undefined, 0, locale), undefined);
+  }
+});
+
+
+test("a receipt with a reused call ID identifies the exact permission", () => {
+  const other = event(2, "approval.required", { ...required.payload, approval_id: "a2" });
+  const approved = event(3, "approval.decided", { approval_id: "a2", decision: "approved" });
+  const receipt = event(4, "tool.completed", { tool: "records.update", call_id: "call1", status: "succeeded" });
+  const states = (result: ExecutionEvent) => approvalRecords([required, other, approved, result], "running").map(item => item.state);
+  assert.deepEqual(states(receipt), ["pending", "approved"]);
+  assert.deepEqual(states({ ...receipt, payload: { ...receipt.payload, approval_id: "a2" } }), ["pending", "succeeded"]);
+  assert.deepEqual(states({ ...receipt, payload: { ...receipt.payload, approval_id: "wrong" } }), ["pending", "approved"]);
 });

@@ -36,12 +36,14 @@ export function TaskInlineStatus({
   const currentStep = task.plan.steps.find((step) => step.id === task.current_step_id)
     ?? task.plan.steps.find((step) => step.status === "running" || step.status.startsWith("waiting_"));
   const pendingInput = task.clarifications?.find(item => item.status === "pending");
+  const label = phase === "reconnecting" ? copy.reconnecting : statusLabel(task.status, copy);
+  const pendingAction = task.status === "waiting_for_approval" && task.approvals?.some(item => item.state === "pending");
+  const promptLabel = pendingAction ? (locale === "zh" ? "查看待确认操作" : "Review requested action") : pendingInput ? copy.answerQuestion : label;
   const waiting = isTaskWaiting(task.status);
   const working = isTaskWorking(task.status) && !waiting;
-  const label = phase === "reconnecting" ? copy.reconnecting : statusLabel(task.status, copy);
 
   const opensResult = task.status === "completed" && Boolean(task.result);
-  const action = opensResult ? (locale === "zh" ? "查看任务结果" : "View task result") : pendingInput ? copy.answerQuestion : label;
+  const action = opensResult ? (locale === "zh" ? "查看任务结果" : "View task result") : promptLabel;
   return (
     <section
       className="task-inline-status"
@@ -60,7 +62,7 @@ export function TaskInlineStatus({
         <AgentPresenceOrb state={orbState(task.status)} active={working} size={22} />
         <span className="task-inline-copy">
           <span className="task-inline-kicker" aria-live="polite">
-            {pendingInput ? copy.answerQuestion : label}<i aria-hidden>·</i>{projection.progress.completed}/{projection.progress.total}
+            {promptLabel}<i aria-hidden>·</i>{projection.progress.completed}/{projection.progress.total}
           </span>
           <strong>{opensResult ? action : currentStep?.title ?? (task.status === "completed" ? copy.result : copy.noCurrentStep)}</strong>
         </span>

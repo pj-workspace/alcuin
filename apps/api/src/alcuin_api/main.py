@@ -2028,7 +2028,7 @@ def create_app(
                         raise
             else:
                 await app.state.runtime.resume_after_approval(
-                    scope.workspace_id, run_id, payload.decision == "approved", approval["request"],
+                    scope.workspace_id, run_id, payload.decision == "approved", approval["request"], approval_id,
                 )
         except Exception:
             if resumed_task is not None:
