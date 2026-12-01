@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExecutionEvent, Run } from "@alcuin/contracts";
-import { buildRunReceipt, collectReceiptArtifacts, exportRunReceiptMarkdown, filterRuns, receiptEvents, runDurationMs } from "./run-receipt-model.ts";
+import { buildRunReceipt, collectReceiptArtifacts, exportRunReceiptMarkdown, filterRuns, mergeRecordSnapshot, pendingRequests, shouldPollRecord, receiptEvents, runDurationMs, syncRecordStatus } from "./run-receipt-model.ts";
 
 const run: Run = { id: "r1", workspace_id: "w", thread_id: "t", agent_version_id: "v", status: "completed", input: "private prompt", title: "Research", created_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:03Z" };
 function event(sequence: number, type: string, payload: Record<string, unknown> = {}, run_id = "r1"): ExecutionEvent {
@@ -148,4 +148,76 @@ test("only submitted inputs with exact IDs provide navigation, without exporting
     undefined, { inputId: "first", skipped: false }, { inputId: "second", skipped: true }, undefined,
   ]);
   assert.doesNotMatch(JSON.stringify(receipt) + exportRunReceiptMarkdown(run, events), /PRIVATE_|LEGACY_|foreign/);
+});
+
+test("pending links use scoped request IDs and retire after answers, decisions, outcomes or stops", () => {
+  const events = [
+    event(1, "input.required", { input_id: "old", question: "Already answered?" }),
+    event(2, "input.answered", { input_id: "old", skip: true }),
+    event(3, "input.required", { input_id: "q /&", question: "Which team?" }),
+    { ...event(4, "input.required", { input_id: "foreign", question: "Hidden?" }), workspace_id: "elsewhere" },
+    event(5, "approval.required", { approval_id: "a1", call_id: "c1", tool: "update" }),
+    event(6, "approval.decided", { approval_id: "a1", decision: "denied" }),
+    event(7, "approval.required", { approval_id: "a /&", call_id: "c2", title: "Publish report", arguments: { private: true } }),
+  ];
+  const asking = { ...run, status: "waiting_for_input" as const };
+  const approving = { ...run, status: "waiting_for_approval" as const };
+  assert.deepEqual(pendingRequests(asking, events), [{ kind: "question", id: "q /&", title: "Which team?" }]);
+  assert.deepEqual(pendingRequests(approving, events), [{ kind: "approval", id: "a /&", title: "Publish report" }]);
+  assert.equal(buildRunReceipt(approving, events).items.find((item) => item.label === "Permission denied")?.approvalId, "a1");
+  assert.deepEqual(pendingRequests(approving, [...events, event(8, "tool.completed", { call_id: "c2", status: "succeeded" })]), []);
+  assert.deepEqual(pendingRequests(asking, [...events, event(8, "run.cancel_requested")]), []);
+  assert.deepEqual(pendingRequests(run, events), []);
+  assert.doesNotMatch(exportRunReceiptMarkdown(asking, events), /Which team|Publish report|private/);
+});
+
+test("approval previews prefer the custom title and decode tool names for generic runtime titles", () => {
+  const waiting = { ...run, status: "waiting_for_approval" as const };
+  const request = (title: string, tool: string) => event(1, "approval.required", { approval_id: "same-id", title, tool });
+  for (const title of ["Approve tool execution", "Approve extension action", ""]) {
+    assert.equal(pendingRequests(waiting, [request(title, "ops.update_ticket")])[0].title, "Update ticket");
+  }
+  assert.equal(pendingRequests(waiting, [request("Publish final notes", "ops.update_ticket")])[0].title, "Publish final notes");
+  assert.equal(pendingRequests(waiting, [request("Approve tool execution", "")])[0].title, undefined);
+  assert.equal(buildRunReceipt(waiting, [request("Approve tool execution", "ops.update_ticket")]).items[0].name, "ops.update_ticket");
+});
+
+test("polling only copies changed status fields into matching lightweight rows", () => {
+  const rows = [run, { ...run, id: "other" }];
+  const snapshot = { ...run, title: "Snapshot title", events: [event(1, "message.delta", { delta: "private" })] };
+  assert.equal(syncRecordStatus(rows, snapshot), rows);
+  const changed = { ...snapshot, status: "running" as const, completed_at: null };
+  assert.equal(syncRecordStatus(rows, { ...changed, workspace_id: "foreign" }), rows);
+  const next = syncRecordStatus(rows, changed);
+  assert.deepEqual(next[0], { ...run, status: "running", completed_at: null });
+  assert.equal(next[1], rows[1]);
+  assert.equal(syncRecordStatus(next, changed), next);
+});
+
+test("incremental snapshots advance only on accepted events and retain the full receipt", () => {
+  const started = event(1, "run.started");
+  const ask = event(2, "input.required", { input_id: "q", question: "Continue?" });
+  const waiting = { ...run, status: "waiting_for_input" as const };
+  const first = mergeRecordSnapshot(run, undefined, { ...waiting, events: [ask, started, ask] });
+  assert.deepEqual(first.events.map((item) => item.sequence), [1, 2]);
+  const invalid = [
+    ask, { ...ask, sequence: 50 }, event(100, "run.completed", {}, "other"),
+    { ...event(99, "run.completed"), workspace_id: "foreign" }, event(2.5, "run.completed"),
+  ];
+  assert.equal(mergeRecordSnapshot(run, first, { ...waiting, events: invalid }), first);
+  const ahead = mergeRecordSnapshot(run, first, { ...run, events: [] });
+  assert.equal(ahead.events, first.events);
+  assert.equal(shouldPollRecord(ahead, true), true);
+  assert.equal(shouldPollRecord(ahead, false), false);
+  const answer = event(3, "input.answered", { input_id: "q", answer: "PRIVATE" });
+  const source = event(4, "citation.created", { citation_id: "c", label: "Report" });
+  const terminal = event(5, "run.completed");
+  const done = mergeRecordSnapshot(run, ahead, { ...run, events: [terminal, source, answer, ask, answer] });
+  assert.deepEqual(done.events.map((item) => item.sequence), [1, 2, 3, 4, 5]);
+  assert.equal(shouldPollRecord(done, true), false);
+  assert.equal(buildRunReceipt(done, done.events).items.find((item) => item.question)?.question?.inputId, "q");
+  assert.match(exportRunReceiptMarkdown(done, done.events), /Report/);
+  assert.throws(() => mergeRecordSnapshot(run, first, { ...run, thread_id: "foreign", events: [] }), /Mismatched/);
+  const fresh = mergeRecordSnapshot(run, undefined, { ...waiting, events: [started] });
+  assert.deepEqual(fresh.events, [started]);
 });

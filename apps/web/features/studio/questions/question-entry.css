@@ -55,13 +55,3 @@
   font-size: 13px;
   color: var(--muted);
 }
-@media (prefers-reduced-motion: reduce) {
-  .agent-question[data-receipt-landing] { border-color: var(--ultramarine); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .agent-question[data-receipt-landing] { animation: question-receipt-arrive 1.5s ease-out; }
-  @keyframes question-receipt-arrive {
-    0%, 35% { border-color: var(--ultramarine); }
-    100% { border-color: var(--line); }
-  }
-}

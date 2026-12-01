@@ -24,6 +24,10 @@ test("listRuns reads workspace records and forwards cancellation", async () => {
   assert.equal(new Headers(calls[0].init?.headers).get("X-Alcuin-Workspace"), "ws_records");
   assert.deepEqual(await client.listRuns(), runs);
   assert.equal(calls[1].init?.signal, undefined);
+  assert.deepEqual(await client.listRuns(controller.signal, { needsAttention: true, before: "run/?#" }), runs);
+  assert.equal(calls[2].url, "https://agents.example.test/v1/runs?needs_attention=true&before=run%2F%3F%23");
+  assert.equal(calls[2].init?.signal, controller.signal);
+  assert.equal(new Headers(calls[2].init?.headers).get("X-Alcuin-Workspace"), "ws_records");
 });
 
 test("rewrite preview and receipt read fresh run-scoped data; apply sends an empty POST", async () => {
@@ -77,6 +81,26 @@ test("cancelRun requests server cancellation with workspace scope and returns th
   const controller = new AbortController();
   await client.getRun("run1", controller.signal);
   assert.equal(calls[1].init?.signal, controller.signal);
+});
+
+test("getRun reads events after the supplied sequence and rejects invalid cursors", async () => {
+  const calls: string[] = [];
+  const { signal } = new AbortController();
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      assert.equal(init?.signal, signal);
+      calls.push(String(url));
+      return Response.json({ events: [] });
+    },
+  });
+  assert.deepEqual((await client.getRun("run/1", signal, 7)).events, []);
+  await client.getRun("run/1", signal, 0);
+  await client.getRun("run/1", signal);
+  for (const invalid of [-1, 1.5, NaN]) {
+    await assert.rejects(client.getRun("run/1", signal, invalid), RangeError);
+  }
+  assert.deepEqual(calls, ["?after=7", "?after=0", ""].map(query => `https://agents.example.test/v1/runs/run%2F1${query}`));
 });
 
 test("compact cancellation frames preserve intent and the actual terminal receipt", () => {

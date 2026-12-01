@@ -1678,18 +1678,22 @@ def create_app(
         return run
 
     @app.get("/v1/runs")
-    async def list_runs(scope: ScopeDependency) -> list[dict]:
+    async def list_runs(
+        scope: ScopeDependency, needs_attention: bool = False, before: str | None = None
+    ) -> list[dict]:
         require_workspace_operator(scope)
-        return repository.list_runs(scope.workspace_id)
+        return repository.list_runs(scope.workspace_id, needs_attention=needs_attention, before=before)
 
     @app.get("/v1/runs/{run_id}")
-    async def get_run(run_id: str, scope: ScopeDependency) -> dict:
+    async def get_run(
+        run_id: str, scope: ScopeDependency, after: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict:
         scope.require("run:read")
         run = repository.get_run(scope.workspace_id, run_id)
         if not run:
             raise missing("Run")
         require_run_agent(scope, run)
-        return {**run, "events": repository.list_events(scope.workspace_id, run_id)}
+        return {**run, "events": repository.list_events(scope.workspace_id, run_id, after)}
 
     def require_rewrite_run(run_id: str, scope: RequestScope, permission: str) -> None:
         require_workspace_operator(scope)

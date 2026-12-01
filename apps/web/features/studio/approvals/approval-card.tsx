@@ -27,13 +27,17 @@ export function ApprovalCard({ record, busy, onDecision }: {
   const [error, setError] = useState<string | null>(null);
   const pending = record.state === "pending";
   const headingRef = useRef<HTMLElement | null>(null);
-  const wasPending = useRef(pending);
+  const focusReceipt = useRef(false);
+  const cardRef = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(pending);
   useEffect(() => {
     // Keep keyboard users at the receipt when the clicked button disappears.
     // Loading an older receipt must not steal focus from the conversation.
-    if (wasPending.current && !pending) headingRef.current?.focus({ preventScroll: true });
-    wasPending.current = pending;
+    if (pending || !focusReceipt.current) return;
+    focusReceipt.current = false;
+    if (document.activeElement === document.body || cardRef.current?.contains(document.activeElement)) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
   }, [pending]);
   const fields = argumentFields(record.arguments);
   const description = record.description && ![
@@ -42,11 +46,13 @@ export function ApprovalCard({ record, busy, onDecision }: {
   ].includes(record.description) ? record.description : null;
   const submit = async (decision: ApprovalDecision) => {
     if (busy || submitting) return;
+    focusReceipt.current = true;
     setSubmitting(decision);
     setError(null);
     try {
       await onDecision(decision, note.trim() || undefined);
     } catch (cause) {
+      focusReceipt.current = false;
       setError(cause instanceof Error ? cause.message : t("Unable to record your decision. Try again."));
     } finally {
       setSubmitting(null);
@@ -55,7 +61,7 @@ export function ApprovalCard({ record, busy, onDecision }: {
   const date = record.decidedAt ? new Date(record.decidedAt) : null;
   const dateLabel = date && Number.isFinite(date.getTime()) ? date.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
   return (
-    <section className="action-confirmation" data-state={record.state} aria-labelledby={`${id}-title`} aria-busy={Boolean(submitting)}>
+    <section ref={cardRef} className="action-confirmation" data-approval-id={record.id} data-state={record.state} aria-labelledby={`${id}-title`} aria-busy={Boolean(submitting)}>
       <div className="action-confirmation-heading">
         <ShieldCheck size={18} aria-hidden />
         <div>

@@ -94,13 +94,13 @@ export function usePinnedTurnScroll(
       let target = turnHeight + TOP_PAD_PX <= visibleHeight
         ? Math.max(0, anchorTop - TOP_PAD_PX)
         : Math.max(0, endBottom - visibleHeight);
-      // When an Agent pauses, start at the question even if its choices fill the screen.
+      // When an Agent pauses, start at the request even if its choices fill the screen.
       if (container.hasAttribute("data-awaiting-answer")) {
-        const question = anchor.closest(".conversation-turn")?.querySelector<HTMLElement>('.agent-question[data-state="pending"]');
-        if (question) {
-          if (question.contains(document.activeElement)) return;
-          const questionTop = question.getBoundingClientRect().top - containerRect.top + scrollTop;
-          target = Math.min(target, Math.max(0, questionTop - 12));
+        const request = anchor.closest(".conversation-turn")?.querySelector<HTMLElement>('.agent-question[data-state="pending"], .action-confirmation[data-state="pending"]');
+        if (request) {
+          if (request.contains(document.activeElement)) return;
+          const requestTop = request.getBoundingClientRect().top - containerRect.top + scrollTop;
+          target = Math.min(target, Math.max(0, requestTop - 12));
         }
       }
       container.scrollTo({

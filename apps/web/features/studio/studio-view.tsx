@@ -9,6 +9,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   MessageCircleQuestion,
+  ShieldCheck,
   ArrowDown,
   Brain,
   ChevronDown,
@@ -33,6 +34,7 @@ import { alcuinApi } from "@/shared/lib/api";
 import Link from "next/link";
 import { messageReturnHref } from "./message-search-location";
 import { PositionedMessageContext, StudioLocationLanding, type StudioLocation } from "./studio-location";
+import { approvalRecords } from "./approvals/approval-model";
 import { questionRecords } from "./questions/question-model";
 import "./questions/question-entry.css";
 import { imageGenerationScope } from "./media/image-generation-store";
@@ -284,10 +286,16 @@ export function StudioView({
     ? (locale === "zh" ? "请先移除提问来源，再进入任务。" : "Remove the question sources to continue with a task.")
     : (draft.citations.length > 0 && !questionThreadId) || draft.citations.some(item => !item.snapshot) || draft.messages.some(item => !item.snapshot)
       ? (locale === "zh" ? "请等来源加载完成，或移除无法加载的来源。" : "Wait for the sources to load, or remove an unavailable source.") : null;
-  const pendingQuestion = questionThreadId && !activeTask && !stopping && state.phase === "waiting_for_input"
-    && latestTurn?.runId === state.activeRunId && latestTurn?.status === "waiting_for_input"
-    ? questionRecords(latestTurn.events, latestTurn.status).find(record => record.state === "pending")
-    : undefined;
+  const waitingTurn = questionThreadId && !activeTask && !stopping && latestTurn?.runId === state.activeRunId
+    && latestTurn?.status === state.phase ? latestTurn : undefined;
+  const pendingQuestion = waitingTurn?.status === "waiting_for_input"
+    ? questionRecords(waitingTurn.events, waitingTurn.status).find(record => record.state === "pending") : undefined;
+  const pendingApproval = waitingTurn?.status === "waiting_for_approval"
+    ? approvalRecords(waitingTurn.events, waitingTurn.status).find(record => record.state === "pending") : undefined;
+  const pendingRequest = pendingApproval ?? pendingQuestion;
+  const requestAction = pendingApproval
+    ? (locale === "zh" ? "查看操作" : "Review action")
+    : (locale === "zh" ? "前往回答" : "Go to question");
   const activeEvents = latestTurn?.events ?? [];
   const effectiveRunProfile = runProfileFromEvents(activeEvents);
   const modelProfiles = useMemo(
@@ -354,20 +362,21 @@ export function StudioView({
   );
 
 
-  function goToQuestion() {
+  const showJumpToLatest = canJumpToLatest && !pendingRequest;
+
+  function goToPendingRequest() {
     const container = timelineRef.current;
-    if (!container || !pendingQuestion || !state.activeRunId) return;
-    const card = container.querySelector<HTMLElement>(
-      `[data-run-id="${CSS.escape(state.activeRunId)}"] .agent-question[data-question-id="${CSS.escape(pendingQuestion.id)}"][data-state="pending"]`
-    );
-    const field = card?.querySelector<HTMLTextAreaElement>("textarea:not(:disabled)");
-    const prompt = card?.querySelector<HTMLElement>(".agent-question-prompt");
-    if (!card || !field || !prompt) return;
+    if (!container || !pendingRequest || !state.activeRunId) return;
+    const turn = container.querySelector(`[data-run-id="${CSS.escape(state.activeRunId)}"]`);
+    const id = CSS.escape(pendingRequest.id);
+    const selector = pendingApproval ? `.action-confirmation[data-approval-id="${id}"]` : `.agent-question[data-question-id="${id}"]`;
+    const card = turn?.querySelector<HTMLElement>(selector + '[data-state="pending"]');
+    const heading = card?.querySelector<HTMLElement>(pendingApproval ? ".action-confirmation-heading [role=status]" : ".agent-question-prompt");
+    if (!card || !heading) return;
     const frame = container.getBoundingClientRect();
     const target = card.getBoundingClientRect();
-    const input = field.getBoundingClientRect();
-    // A long question should open at the question itself before the user picks an answer.
-    const focusTarget = input.bottom - target.top + 24 <= frame.height ? field : prompt;
+    const answer = pendingQuestion ? card.querySelector<HTMLTextAreaElement>("textarea:not(:disabled)") : null;
+    const focusTarget = answer && answer.getBoundingClientRect().bottom - target.top + 24 <= frame.height ? answer : heading;
     focusTarget.focus({ preventScroll: true });
     if (target.top >= frame.top && target.bottom <= frame.bottom) return;
     container.scrollTo({
@@ -783,7 +792,13 @@ export function StudioView({
     <CitationThreadContext.Provider value={questionThreadId}><CitationNavigationContext.Provider value={origin.navigation}><CitationFollowupContext.Provider value={citationActions}><PassageFollowupContext.Provider value={passageActions}>
     <div className={clsx("studio-layout", !canvasOpen && "canvas-closed")}>
       <div className="mobile-studio-switch" role="tablist" aria-label={t("Studio panel")}>
-        <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => setMobileSurface("conversation")}>{t("Chat")}{pendingQuestion && mobileSurface === "canvas" && <span className="question-tab-label">{locale === "zh" ? "待回答" : "Needs an answer"}</span>}</button>
+        <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => {
+          if (mobileSurface === "canvas" && pendingRequest) {
+            flushSync(showConversation);
+            goToPendingRequest();
+          } else showConversation();
+        }}>{t("Chat")}{pendingRequest && mobileSurface === "canvas" && <span className="question-tab-label">{pendingApproval
+          ? (locale === "zh" ? "待确认" : "Needs review") : (locale === "zh" ? "待回答" : "Needs an answer")}</span>}</button>
         <button id="mobile-canvas-tab" role="tab" aria-controls="studio-canvas-panel" aria-selected={mobileSurface === "canvas"} className={clsx(mobileSurface === "canvas" && "active")} onClick={() => { setCanvasOpen(true); setMobileSurface("canvas"); }}>{t("Canvas")}</button>
       </div>
       <section id="studio-conversation-panel" role="tabpanel" aria-labelledby="mobile-conversation-tab" className={clsx("conversation-pane", mobileSurface !== "conversation" && "mobile-surface-hidden")}>
@@ -798,7 +813,7 @@ export function StudioView({
           </div>
         </header>
 
-        <div className="conversation-scroll" data-awaiting-answer={pendingQuestion ? true : undefined} ref={timelineRef} tabIndex={0} role="region" aria-label={t("Conversation history")}
+        <div className="conversation-scroll" data-awaiting-answer={pendingRequest ? true : undefined} ref={timelineRef} tabIndex={0} role="region" aria-label={t("Conversation history")}
           onKeyDown={event => {
             const target = event.target;
             if (event.key !== "Escape" || event.defaultPrevented || !origin.targetRun || !(target instanceof HTMLElement)) return;
@@ -853,10 +868,10 @@ export function StudioView({
             <Undo2 size={14} aria-hidden="true"/>{locale === "zh" ? "返回刚才的位置" : "Back to previous position"}
           </button> : <button
             type="button"
-            className={clsx("jump-to-latest", canJumpToLatest && "visible")}
-            aria-hidden={!canJumpToLatest}
-            tabIndex={canJumpToLatest ? 0 : -1}
-            disabled={!canJumpToLatest}
+            className={clsx("jump-to-latest", showJumpToLatest && "visible")}
+            aria-hidden={!showJumpToLatest}
+            tabIndex={showJumpToLatest ? 0 : -1}
+            disabled={!showJumpToLatest}
             onClick={jumpToLatest}
           ><ArrowDown size={14} aria-hidden="true" />{t("Back to latest")}</button>}
           <TaskInlineStatus
@@ -866,7 +881,7 @@ export function StudioView({
             onOpen={openTaskCanvas}
             onCommand={controlTask}
           />
-          <div className={clsx("composer", pendingQuestion && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+          <div className={clsx("composer", pendingRequest && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
             {imageAvailable && imageScope === conversationKey && !composerBlocked && !activeTask && composerMode === "chat" && <ImageGenerationPanel
               key={imageKey} scopeKey={imageKey}
               onClose={() => { flushSync(() => setImageScope(null)); imageTrigger.current?.focus(); }}
@@ -929,12 +944,13 @@ export function StudioView({
             </div>}
             {selectedReference && <ComposerArtifactReference reference={selectedReference} disabled={composerBlocked} onRemove={() => { composerDrafts.setDocument(draftKey, null); setDocumentReferenceError(null); }} />}
             {selectedReference && documentReferenceError && <p className="composer-inline-notice" role="alert">{referenceCopy(documentReferenceError)}</p>}
-            {pendingQuestion && <div className="question-entry">
-              <MessageCircleQuestion size={15} aria-hidden="true"/>
-              <span id="studio-pending-question" role="status">{t("Waiting for your answer")}</span>
-              <button type="button" onClick={goToQuestion}>{locale === "zh" ? "前往回答" : "Go to question"}<ArrowUpRight size={13} aria-hidden="true"/></button>
+            {pendingRequest && <div className="question-entry">
+              {pendingApproval ? <ShieldCheck size={15} aria-hidden /> : <MessageCircleQuestion size={15} aria-hidden />}
+              <span id="studio-pending-request" role="status">{pendingApproval
+                ? (locale === "zh" ? "有操作等你确认" : "An action needs your review") : t("Waiting for your answer")}</span>
+              <button type="button" onClick={goToPendingRequest}>{requestAction}<ArrowUpRight size={13} aria-hidden /></button>
             </div>}
-            <textarea data-message-draft-key={draftKey} ref={promptRef} rows={pendingQuestion ? 1 : 2} aria-describedby={pendingQuestion ? "studio-pending-question" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onChange={(event) => setPrompt(event.target.value)} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingQuestion) goToQuestion(); else void submit(); } }} placeholder={pendingQuestion ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : activeTask ? (locale === "zh" ? "引导当前任务…" : "Guide the current Task…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : t("Message {name}…", { name: agent.name })} />
+            <textarea data-message-draft-key={draftKey} ref={promptRef} rows={pendingRequest ? 1 : 2} aria-describedby={pendingRequest ? "studio-pending-request" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onChange={(event) => setPrompt(event.target.value)} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingRequest) goToPendingRequest(); else void submit(); } }} placeholder={pendingRequest ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : activeTask ? (locale === "zh" ? "引导当前任务…" : "Guide the current Task…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : t("Message {name}…", { name: agent.name })} />
             {attachmentBlockReason && <div className="composer-inline-notice" role="status">{attachmentBlockReason}</div>}
             <div className="composer-footer">
               <div className="composer-tools">
@@ -971,7 +987,7 @@ export function StudioView({
             </div>
             {dragActive && <div className="composer-drop-overlay"><Paperclip size={18} /><span>{t("Drop files to attach")}</span></div>}
           </div>
-          <p className="composer-hint">{pendingQuestion ? (locale === "zh" ? "Enter 前往回答" : "Enter to go to the question") : composerMode === "plan" && !activeTask ? (locale === "zh" ? "生成计划不会执行操作；确认后才开始。" : "Planning takes no action. You decide when to start.") : (locale === "zh" ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for a new line")}</p>
+          <p className="composer-hint">{pendingApproval ? (locale === "zh" ? "Enter 查看待确认操作" : "Enter to review the action") : pendingQuestion ? (locale === "zh" ? "Enter 前往回答" : "Enter to go to the question") : composerMode === "plan" && !activeTask ? (locale === "zh" ? "生成计划不会执行操作；确认后才开始。" : "Planning takes no action. You decide when to start.") : (locale === "zh" ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for a new line")}</p>
         </div>
       </section>
 

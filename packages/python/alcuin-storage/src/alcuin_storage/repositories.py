@@ -975,7 +975,9 @@ class ControlPlaneRepository(
         estimated_tokens: int | None = None,
     ) -> Record: ...
 
-    def list_runs(self, workspace_id: str, limit: int = 30) -> list[Record]: ...
+    def list_runs(
+        self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
+    ) -> list[Record]: ...
 
     def list_events(
         self,
