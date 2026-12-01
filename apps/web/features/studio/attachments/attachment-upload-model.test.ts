@@ -6,6 +6,7 @@ import type { AttachmentResource } from "@alcuin/contracts";
 import {
   attachmentUploadReducer,
   classifyAttachment,
+  createAttachmentDraftStore,
   validateAttachmentFiles,
 } from "./attachment-upload-model.ts";
 import type { ComposerAttachment } from "./types.ts";
@@ -74,4 +75,19 @@ test("tracks real queued, processing, ready, retry, and removal states", () => {
   assert.equal(state[0]?.resource?.id, "att_1");
   state = attachmentUploadReducer(state, { type: "removed", localId: item.localId });
   assert.deepEqual(state, []);
+});
+
+test("uploads follow new conversation promotion and remain scoped after acceptance", () => {
+  const drafts = createAttachmentDraftStore();
+  const source = draft(new File(["excerpt"], "voice.txt", { type: "text/plain" }), "document");
+  drafts.update("new", { type: "queued", attachments: [source] });
+  drafts.promote("new", "thread-a");
+  assert.equal(drafts.ownerOf(source.localId), "thread-a");
+  assert.deepEqual(drafts.get("new"), []);
+  const resource = { id: "att-1", name: source.name, kind: "document", media_type: source.mediaType, size_bytes: source.sizeBytes } as AttachmentResource;
+  drafts.update("thread-a", { type: "ready", localId: source.localId, resource });
+  drafts.clearAccepted("thread-b", [resource.id]);
+  assert.deepEqual(drafts.get("thread-a").map(item => item.resource?.id), [resource.id]);
+  drafts.clearAccepted("thread-a", [resource.id]);
+  assert.equal(drafts.ownerOf(source.localId), undefined);
 });

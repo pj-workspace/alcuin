@@ -4,6 +4,8 @@ import NextImage from "next/image";
 import { Check, Clock3, FileText, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
 
+import { TextDocumentPreview } from "./text-document-preview";
+import { isPreviewableText } from "./text-preview-model";
 import { formatAttachmentSize } from "./attachment-upload-model";
 import type { ComposerAttachment } from "./types";
 import { useI18n } from "@/shared/lib/i18n";
@@ -33,7 +35,9 @@ export function ComposerAttachmentTray({
           <div className="composer-attachment-visual">
             {item.kind === "image" && item.objectUrl ? (
               <NextImage src={item.objectUrl} alt="" width={54} height={46} unoptimized />
-            ) : <FileText size={18} />}
+            ) : item.status === "ready" && item.resource && isPreviewableText(item)
+              ? <TextDocumentPreview id={item.resource.id} name={item.name} />
+              : <FileText size={18} />}
             <span className="composer-attachment-state" aria-hidden="true">
               <span key={item.status}>
                 {item.status === "ready" ? <Check size={10} />

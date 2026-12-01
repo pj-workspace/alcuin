@@ -114,6 +114,14 @@ Open [http://localhost:3000/studio](http://localhost:3000/studio). The API and i
 
 No model credential is required for the domain-neutral Alcuin Starter preview. The preview records the request but never invokes a bound tool or invents a result. DeepSeek is the first configured provider preset: put the key in the ignored local `.env` as `ALCUIN_DEEPSEEK_API_KEY`; the default endpoint is `https://api.deepseek.com`, model is the experimental `deepseek-v4-flash-vision-exp`, and protocol is Chat Completions. Studio enables thinking and renders its native stream in a compact, collapsible trace before the final Markdown output; API clients can disable thinking per run. Studio accepts up to four PNG, JPEG, WebP, or GIF attachments of 5 MiB each and sends only the active run's image data to the configured provider. DeepSeek V4 Flash text remains selectable, while generic OpenAI-compatible endpoints remain available through the `ALCUIN_OPENAI_*` variables.
 
+### Talk to your agent
+
+In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.
+
+After hanging up, select the completed turns to keep. **Add transcript to draft** appends them to your message. **Attach as a source** keeps the speakers, turn numbers, call time and model in a text attachment. Send the message when ready. Closing the panel releases the microphone and leaves completed turns under **Review voice transcript** in the same conversation until you refresh or close the tab.
+
+For local development, set `ALCUIN_OPENAI_API_KEY` and use the official OpenAI endpoint. Alternatively, put the absolute path of a key-only text file in the ignored `.data/openai-key-file`. On macOS the referenced file can also be RTF. Restart `pnpm dev` after changing the configuration. The chat model can use a different provider.
+
 Operations Copilot is intentionally separate from Core. Run the optional example API with `uv run --project apps/api uvicorn examples.operations_copilot.app:app --reload --port 8000`; see [its README](examples/operations_copilot/README.md).
 
 Public web search uses the bundled SearXNG service and does not require another API key. `pnpm dev` starts it at `http://localhost:9888`; keep `ALCUIN_SEARXNG_URL` pointed there for the locally run API. Quick search returns normalized, deduplicated snippets. Deep search additionally reads at most three validated public pages under strict byte, time, and output limits. Partial page reads and stale-cache fallback remain usable but are explicitly marked as degraded evidence.

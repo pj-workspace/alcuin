@@ -263,6 +263,7 @@ def resolve_customization_context(
     prompt: str,
     attachment_names: tuple[str, ...] = (),
     include_workspace_preferences: bool = True,
+    include_skills: bool = True,
     run_snapshot: dict[str, Any] | None = None,
 ) -> ResolvedCustomization:
     """Resolve only authorized resources and return deterministic context sections."""
@@ -371,14 +372,13 @@ def resolve_customization_context(
     active_skill_ids = frozenset(
         str(item) for item in configuration.get("active_skill_version_ids") or []
     )
-    skill_sections, loaded_skills = _skill_sections(
-        repository,
-        workspace_id,
-        bindings,
-        active_skill_ids,
-        frozen_bindings=run_snapshot is not None,
-    )
-    sections.extend(skill_sections)
+    loaded_skills: tuple[str, ...] = ()
+    if include_skills:
+        skill_sections, loaded_skills = _skill_sections(
+            repository, workspace_id, bindings, active_skill_ids,
+            frozen_bindings=run_snapshot is not None,
+        )
+        sections.extend(skill_sections)
     return ResolvedCustomization(
         sections=tuple(sections),
         thread_configuration_revision=int(configuration.get("revision") or 0),

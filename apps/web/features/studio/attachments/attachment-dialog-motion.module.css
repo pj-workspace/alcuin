@@ -1,0 +1,12 @@
+.dialog[open] { animation: enter 180ms var(--ease-out) both; }
+.dialog[open]::backdrop { animation: fade-in 180ms ease-out both; }
+.dialog[open][data-closing] { animation: exit 160ms ease-in both; }
+.dialog[open][data-closing]::backdrop { animation: fade-out 160ms ease-in both; }
+@keyframes enter { from { opacity: 0; transform: translateY(5px); } }
+@keyframes exit { to { opacity: 0; transform: translateY(3px); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .dialog[open], .dialog[open]::backdrop,
+  .dialog[open][data-closing], .dialog[open][data-closing]::backdrop { animation: none; }
+}

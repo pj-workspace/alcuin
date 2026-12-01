@@ -17,7 +17,7 @@ import {
 } from "@/features/studio/thread-session-reducer";
 
 type SendOptions = {
-  onAccepted?: () => void;
+  onAccepted?: (thread: Thread) => void;
   runOptions?: CreateRunOptions;
   artifactReferences?: ArtifactReferenceMessagePart[];
 };
@@ -335,7 +335,7 @@ export function useThreadSession({
       dispatch({ type: "run.created", optimisticId, run });
       stateRef.current = { ...stateRef.current, activeRunId: run.id, phase: "streaming" };
       connectedRunRef.current = run.id;
-      options.onAccepted?.();
+      options.onAccepted?.(thread);
       if (references.length && run.input_message_id) {
         void boundedRunSnapshot(async (signal) => {
           let after = 0;
@@ -391,7 +391,7 @@ export function useThreadSession({
       dispatch({ type: "run.created", optimisticId, run });
       stateRef.current = { ...stateRef.current, activeRunId: run.id, phase: "streaming" };
       connectedRunRef.current = run.id;
-      options.onAccepted?.();
+      options.onAccepted?.(thread);
       void loadContext(run.id);
       await alcuinApi.streamRun(run.id, (event) => queueEvent(run.id, event));
       await finishRun(run);

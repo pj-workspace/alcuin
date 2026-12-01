@@ -70,6 +70,7 @@ export interface ProviderModelProfile {
 }
 
 export interface ProviderStatus {
+  realtime_voice?: boolean;
   id: string;
   configured: boolean;
   base_url: string | null;
@@ -140,6 +141,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   return {
   bootstrap: () => request<BootstrapPayload>("/v1/bootstrap"),
   listRuns: (signal?: AbortSignal) => request<Run[]>("/v1/runs", { signal }),
+  startRealtimeVoice: (threadId: string, sdp: string, signal?: AbortSignal) =>
+    request<{ sdp: string; model: string }>("/v1/media/realtime/sessions", {
+      method: "POST", body: JSON.stringify({ thread_id: threadId, sdp }), signal, cache: "no-store",
+    }),
   listProviders: () => request<ProviderStatus[]>("/v1/providers"),
   getRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${runId}`, { signal }),
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),

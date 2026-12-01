@@ -8,7 +8,7 @@
     "dev:prepare": "./scripts/dev.sh --prepare-only",
     "dev:stop": "docker compose stop",
     "dev:web": "pnpm --filter @alcuin/web dev",
-    "dev:api": "uv run --project apps/api uvicorn alcuin_api.main:app --reload --port 8000",
+    "dev:api": "uv run --project apps/api uvicorn alcuin_api.dev_server:create_dev_app --factory --reload --port 8000",
     "db:migrate": "uv run --project apps/api alembic -c packages/python/alcuin-storage/alembic.ini upgrade head",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
