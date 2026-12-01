@@ -4,15 +4,16 @@ import asyncio
 import hashlib
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, Protocol
 
 import httpx
 from alcuin_storage import KnowledgeRepository
 from qdrant_client import QdrantClient, models
 
-from alcuin_core.contracts import KnowledgeDocumentCreate
+from alcuin_core.contracts import CONTIGUOUS_CHUNK_SCHEME, KnowledgeDocumentCreate
 from alcuin_core.tools import ToolCitation, ToolContext, ToolError, ToolResult
 
 from .config import KnowledgeConfig
@@ -22,6 +23,11 @@ from .config import KnowledgeConfig
 class KnowledgeChunk:
     index: int
     content: str
+    start: int | None = None
+
+    @property
+    def scheme(self) -> str | None:
+        return CONTIGUOUS_CHUNK_SCHEME if self.start is not None else None
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,7 @@ class KnowledgeHit:
     score: float
     source_uri: str | None = None
     metadata: dict[str, Any] | None = None
+    chunk_scheme: str | None = None
 
     @property
     def locator(self) -> str:
@@ -308,6 +315,7 @@ class QdrantKnowledgeIndex:
                     "source_uri": source_uri,
                     "chunk_index": chunk.index,
                     "content": chunk.content,
+                    **({"chunk_scheme": chunk.scheme} if chunk.scheme else {}),
                     "metadata": metadata,
                 },
             )
@@ -400,6 +408,9 @@ class QdrantKnowledgeIndex:
                     chunk_index=int(payload.get("chunk_index") or 0),
                     content=str(payload.get("content") or ""),
                     score=float(point.score),
+                    chunk_scheme=(None if "chunk_scheme" not in payload else
+                                  CONTIGUOUS_CHUNK_SCHEME if payload["chunk_scheme"] == CONTIGUOUS_CHUNK_SCHEME
+                                  else "unsupported"),
                     source_uri=(
                         str(payload["source_uri"]) if payload.get("source_uri") else None
                     ),
@@ -486,7 +497,7 @@ class KnowledgeService:
     def __init__(self, store: KnowledgeRepository, index: KnowledgeIndex) -> None:
         self.store = store
         self.index = index
-        self.index_revision = getattr(index, "index_revision", "test-v1")
+        self.index_revision = f'{getattr(index, "index_revision", "test-v1")}:{CONTIGUOUS_CHUNK_SCHEME}'
 
     async def aclose(self) -> None:
         await self.index.aclose()
@@ -583,6 +594,7 @@ class KnowledgeService:
                     "source_id": hit.source_id,
                     "document_id": hit.document_id,
                     "chunk_index": hit.chunk_index,
+                    **({"chunk_scheme": hit.chunk_scheme} if hit.chunk_scheme is not None else {}),
                     **({"source_uri": hit.source_uri} if hit.source_uri else {}),
                 },
             )
@@ -607,58 +619,112 @@ def normalize_document(content: str) -> str:
     return "\n".join(lines).strip()
 
 
-def chunk_document(
-    content: str,
-    *,
-    max_chars: int = 1_200,
-    overlap_chars: int = 160,
-) -> tuple[KnowledgeChunk, ...]:
-    if not content:
-        raise ValueError("knowledge document content cannot be blank")
-    if max_chars < 200:
-        raise ValueError("max_chars must be at least 200")
-    overlap_chars = max(0, min(overlap_chars, max_chars // 3))
-    paragraphs = [part.strip() for part in _PARAGRAPH_BREAK.split(content) if part.strip()]
-    segments: list[str] = []
-    for paragraph in paragraphs:
+def _legacy_segments(content: str, max_chars: int, overlap_chars: int) -> Iterator[tuple[str, int]]:
+    paragraph_start = 0
+    for paragraph_end in chain(_PARAGRAPH_BREAK.finditer(content), (None,)):
+        end = paragraph_end.start() if paragraph_end else len(content)
+        raw = content[paragraph_start:end]
+        origin = paragraph_start + len(raw) - len(raw.lstrip())
+        paragraph_start = paragraph_end.end() if paragraph_end else len(content)
+        paragraph = raw.strip()
+        if not paragraph:
+            continue
         if len(paragraph) <= max_chars:
-            segments.append(paragraph)
+            yield paragraph, origin
             continue
         cursor = 0
         while cursor < len(paragraph):
             end = min(len(paragraph), cursor + max_chars)
             if end < len(paragraph):
-                boundary = max(
-                    paragraph.rfind("。", cursor, end),
-                    paragraph.rfind(". ", cursor, end),
-                    paragraph.rfind("\n", cursor, end),
-                    paragraph.rfind(" ", cursor, end),
-                )
+                boundary = max(paragraph.rfind(mark, cursor, end) for mark in ("。", ". ", "\n", " "))
                 if boundary > cursor + max_chars // 2:
                     end = boundary + 1
-            segments.append(paragraph[cursor:end].strip())
+            segment = paragraph[cursor:end]
+            yield segment.strip(), origin + cursor + len(segment) - len(segment.lstrip())
+            # Historical indexes include shrinking tail segments after the last full slice.
             cursor = max(end - overlap_chars, cursor + 1)
 
-    chunks: list[str] = []
+
+def _legacy_chunks_with_offsets(
+    content: str, max_chars: int, overlap_chars: int,
+) -> Iterator[tuple[str, list[int | None]]]:
+    if not content:
+        raise ValueError("knowledge document content cannot be blank")
+    if max_chars < 200:
+        raise ValueError("max_chars must be at least 200")
+    overlap_chars = max(0, min(overlap_chars, max_chars // 3))
     current = ""
-    for segment in segments:
-        candidate = f"{current}\n\n{segment}" if current else segment
-        if current and len(candidate) > max_chars:
-            chunks.append(current)
-            overlap = current[-overlap_chars:].lstrip() if overlap_chars else ""
-            current = f"{overlap}\n\n{segment}" if overlap else segment
-            if len(current) > max_chars:
-                chunks.extend(
-                    current[index : index + max_chars]
-                    for index in range(0, len(current), max_chars)
-                )
-                current = ""
-        else:
-            current = candidate
+    offsets: list[int | None] = []
+    for segment, start in _legacy_segments(content, max_chars, overlap_chars):
+        if current and len(current) + 2 + len(segment) > max_chars:
+            yield current, offsets
+            current = current[-overlap_chars:].lstrip() if overlap_chars else ""
+            offsets = offsets[-len(current):] if current else []
+        if current:
+            previous = offsets[-1]
+            # The old chunker inserted blank lines even between overlapping slices.
+            if previous is not None and start == previous + 3 and content[previous + 1:start] == "\n\n":
+                offsets.extend((previous + 1, previous + 2))
+            else:
+                offsets.extend((None, None))
+            current += "\n\n"
+        current += segment
+        offsets.extend(range(start, start + len(segment)))
+        if len(current) > max_chars:
+            for index in range(0, len(current), max_chars):
+                yield current[index:index + max_chars], offsets[index:index + max_chars]
+            current, offsets = "", []
     if current:
-        chunks.append(current)
-    return tuple(
-        KnowledgeChunk(index=index, content=chunk)
-        for index, chunk in enumerate(chunks)
-        if chunk
-    )
+        yield current, offsets
+
+
+def legacy_document_chunks(
+    content: str, *, max_chars: int = 1_200, overlap_chars: int = 160,
+) -> tuple[KnowledgeChunk, ...]:
+    """Reproduce pre-versioned chunk identities solely for historical citations."""
+    return tuple(KnowledgeChunk(index=index, content=text) for index, (text, _) in
+                 enumerate(_legacy_chunks_with_offsets(content, max_chars, overlap_chars)))
+
+
+def legacy_excerpt_start(content: str, index: int, snippet: str) -> int | None:
+    """Locate a recorded excerpt only if its chunk maps it to one contiguous original span."""
+    for number, (chunk, offsets) in enumerate(_legacy_chunks_with_offsets(content, 1_200, 160)):
+        if number != index:
+            continue
+        offset = chunk.find(snippet)
+        if offset < 0 or chunk.find(snippet, offset + 1) >= 0:
+            return None
+        start = offsets[offset]
+        if start is not None and all(
+            offsets[offset + i] == start + i for i in range(len(snippet))
+        ):
+            return start
+        return None
+    return None
+
+
+def chunk_document(
+    content: str, *, max_chars: int = 1_200, overlap_chars: int = 160,
+) -> tuple[KnowledgeChunk, ...]:
+    """Return consecutive, overlapping slices of normalized source text."""
+    if not content or not content.strip():
+        raise ValueError("knowledge document content cannot be blank")
+    if max_chars < 200:
+        raise ValueError("max_chars must be at least 200")
+    overlap = max(0, min(overlap_chars, max_chars // 3))
+    chunks: list[KnowledgeChunk] = []
+    start = 0
+    while start < len(content):
+        end = min(start + max_chars, len(content))
+        if end < len(content):
+            middle = start + max_chars // 2
+            boundary = max(content.rfind(mark, middle, end) for mark in ("。", ". ", "\n", " "))
+            if boundary >= middle:
+                end = boundary + 1
+        segment = content[start:end]
+        if segment.strip():
+            chunks.append(KnowledgeChunk(index=len(chunks), content=segment, start=start))
+        if end == len(content):
+            break
+        start = end - overlap
+    return tuple(chunks)

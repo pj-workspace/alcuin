@@ -87,7 +87,7 @@ async def test_real_qdrant_enforces_workspace_scope_and_source_deletion() -> Non
             title="Alpha tungsten policy",
             source_uri="upload://alpha.pdf",
             metadata={"workspace": "alpha", "revision": 2},
-            chunks=[KnowledgeChunk(index=0, content="Tungsten risk is now moderate.")],
+            chunks=[KnowledgeChunk(index=0, content="Tungsten risk is now moderate.", start=0)],
         )
 
         alpha_points = cleanup.count(
@@ -121,6 +121,7 @@ async def test_real_qdrant_enforces_workspace_scope_and_source_deletion() -> Non
         )
 
         assert [hit.document_id for hit in alpha_hits] == ["document_alpha"]
+        assert alpha_hits[0].chunk_scheme == "contiguous-v1"
         assert alpha_points.count == 1
         assert alpha_hits[0].content == "Tungsten risk is now moderate."
         assert beta_from_alpha_source == []

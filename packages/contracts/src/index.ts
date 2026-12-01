@@ -59,6 +59,17 @@ export interface ArtifactReferenceMessagePart {
   content: string;
 }
 
+export interface CitationReferencePointer {
+  run_id: string;
+  event_id: string;
+}
+
+export interface CitationPassage {
+  before: string;
+  excerpt: string;
+  after: string;
+}
+
 export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";

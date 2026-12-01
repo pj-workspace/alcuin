@@ -44,6 +44,12 @@ Conversation and Markdown Artifact views use the same citation renderer. An Arti
 source Run supplies its evidence; citations from the currently active, unrelated Run must
 not be reused even when both Runs have an `s1` marker.
 
+### Reading a knowledge citation
+
+A reader can open a numbered reference in an answer or Markdown Artifact and choose **Read in document**. The same action is available in the expanded source list. On small screens the source opens in a bottom sheet. Its close control remains visible as the excerpt scrolls. Closing returns focus to the originating reference.
+
+`POST /v1/threads/{thread_id}/citation-passage` takes the saved run ID and event ID. It verifies the operator, workspace, thread, recorded source and indexed document. It returns the highlighted excerpt and up to 400 characters on either side from the normalized import. Versioned chunks are reconstructed at their recorded index. For historical chunks, the reader requires the excerpt to map to consecutive offsets in the original text. Unavailable passages retain the saved excerpt in the interface. Opening a citation does not run a new search or invoke a model.
+
 ## Copy and document export
 
 Conversation and Markdown Artifact copy use a shared, source-position-aware Markdown

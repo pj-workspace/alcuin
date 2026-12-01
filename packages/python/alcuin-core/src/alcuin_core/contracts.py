@@ -206,6 +206,20 @@ class ArtifactReferenceInput(StrictModel):
     expected_version: int = Field(gt=0, strict=True)
 
 
+CONTIGUOUS_CHUNK_SCHEME = "contiguous-v1"
+
+
+class CitationReferenceInput(StrictModel):
+    run_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$", strict=True)
+    event_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$", strict=True)
+
+
+class CitationPassage(StrictModel):
+    before: str = Field(max_length=400)
+    excerpt: str = Field(min_length=1, max_length=1200)
+    after: str = Field(max_length=400)
+
+
 class RunCreate(StrictModel):
     input: str = Field(default="", max_length=40_000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)

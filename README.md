@@ -128,6 +128,10 @@ Public web search uses the bundled SearXNG service and does not require another 
 
 Workspace knowledge uses the bundled Qdrant service at `http://localhost:6333` and Qwen `text-embedding-v3` through DashScope. Put `ALCUIN_DASHSCOPE_API_KEY` in the ignored local `.env`; Workspace-specific DashScope endpoints can be set with `ALCUIN_DASHSCOPE_HTTP_API_URL`. In **Agents → Knowledge**, upload TXT, Markdown, PDF, or DOCX files—or paste text—then bind the resulting source and publish the Agent version. Uploads are signature-checked, limited to 8 MiB, parsed without executing embedded content, and reduced to at most two million characters of canonical text; raw files are not persisted. `knowledge.search` fuses Qwen dense and sparse vectors only across the bound source IDs and active Workspace. Embedding requests are batched, bounded, validated, and never expose provider credentials or raw provider errors.
 
+### Read the source of an answer
+
+In an answer or Markdown Canvas document, open the numbered citation beside a claim. For a knowledge source, choose **Read in document** to see the cited words highlighted with the surrounding text. If Alcuin cannot locate them, you can still read the saved excerpt. On a phone, close the source sheet to return to the same line in the answer.
+
 Run the complete verification suite with:
 
 ```bash

@@ -18,6 +18,7 @@ from .service import (
     QdrantKnowledgeIndex,
     QwenEmbeddingProvider,
     chunk_document,
+    legacy_document_chunks,
     normalize_document,
 )
 
@@ -40,5 +41,6 @@ __all__ = [
     "QwenEmbeddingProvider",
     "UnsupportedDocumentError",
     "chunk_document",
+    "legacy_document_chunks",
     "normalize_document",
 ]

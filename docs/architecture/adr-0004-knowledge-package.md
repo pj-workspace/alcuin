@@ -37,6 +37,14 @@ Qdrant is the implemented vector index. Every query contains mandatory `workspac
 embeds the new chunks before replacing every prior point for that document, preventing stale chunk
 citations after a smaller revision.
 
+Newly indexed chunks are overlapping, contiguous slices of the normalized document text.
+Each point carries its chunking scheme. A knowledge citation records this scheme so the
+passage endpoint can reconstruct a chunk's start from its index and verify its excerpt,
+including when the same words appear elsewhere. Reimporting a document explicitly
+reindexes older chunks under the current scheme. Previously recorded events retain their
+historical chunk numbering. Studio reconstructs the offsets in each old chunk and returns
+context only when the recorded excerpt maps to consecutive characters in the original text.
+
 The default automated suite uses a real isolated Qdrant service with deterministic embeddings. A
 separate live smoke check verified the configured Qwen provider without persisting or printing its
 credential.

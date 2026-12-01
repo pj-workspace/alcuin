@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from alcuin_core.contracts import CONTIGUOUS_CHUNK_SCHEME
 from alcuin_core.tools import ToolCitation, ToolResult
 
 _SOURCE_ID = re.compile(r"s([1-9][0-9]*)\Z")
@@ -46,6 +47,10 @@ def _canonical_locator(locator: str) -> str:
 
 def _bounded_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
+    if metadata.get("kind") == "knowledge" and "chunk_scheme" in metadata:
+        result["chunk_scheme"] = (
+            CONTIGUOUS_CHUNK_SCHEME if metadata["chunk_scheme"] == CONTIGUOUS_CHUNK_SCHEME else "unsupported"
+        )
     for key in ("kind", "source_id", "document_id", "source_uri"):
         value = metadata.get(key)
         if isinstance(value, str) and len(value) <= _MAX_LOCATOR_CHARS:

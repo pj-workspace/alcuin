@@ -53,7 +53,10 @@ from fastapi.responses import StreamingResponse
 from .config import Settings, get_settings
 from .attachments import AttachmentService, AttachmentUploadError, public_attachment
 from .artifact_references import resolve_artifact_references
+from .citation_references import resolve_citation_passage
 from alcuin_core.contracts import (
+    CitationPassage,
+    CitationReferenceInput,
     AgentCreate,
     AgentDefinition,
     AgentVersionCreate,
@@ -1271,6 +1274,16 @@ def create_app(
         if configuration is None:
             raise missing("Thread")
         return configuration
+
+    @app.post("/v1/threads/{thread_id}/citation-passage")
+    def citation_passage(
+        thread_id: str, payload: CitationReferenceInput, scope: ScopeDependency,
+    ) -> CitationPassage:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        return resolve_citation_passage(
+            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+        )
 
     @app.post("/v1/threads/{thread_id}/runs", status_code=202)
     async def create_run(

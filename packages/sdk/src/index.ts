@@ -5,6 +5,8 @@ import type {
   ArtifactReferenceInput,
   AttachmentResource,
   BootstrapPayload,
+  CitationPassage,
+  CitationReferencePointer,
   ContextAssembly,
   CreateRulePayload,
   CreateSkillPayload,
@@ -90,6 +92,10 @@ export interface CreateRunOptions {
   thinking?: boolean;
 }
 
+function citationPointer({ run_id, event_id }: CitationReferencePointer): CitationReferencePointer {
+  return { run_id, event_id };
+}
+
 function resourceId(value: string): string {
   return encodeURIComponent(value);
 }
@@ -148,6 +154,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   listProviders: () => request<ProviderStatus[]>("/v1/providers"),
   getRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${runId}`, { signal }),
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),
+  citationPassage: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
+    request<CitationPassage>(`/v1/threads/${resourceId(threadId)}/citation-passage`, {
+      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
+    }),
   getRunCitations: (runId: string) => request<ExecutionEvent[]>(`/v1/runs/${resourceId(runId)}/citations`),
   getTask: (taskId: string) => request<Task>(`/v1/tasks/${resourceId(taskId)}`),
   listTasks: (options: { threadId?: string; statuses?: Task["status"][]; limit?: number } = {}) => {

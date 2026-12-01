@@ -40,6 +40,7 @@ import { StudioWelcome } from "@/features/studio/studio-welcome";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
 import { TaskProposalPanel } from "@/features/studio/tasks/task-proposal-panel";
 import { ATTACHMENT_ACCEPT, ComposerAttachmentTray, useComposerAttachments, type AttachmentValidationIssue } from "@/features/studio/attachments";
+import { CitationThreadContext } from "./citations/citation-document";
 import { ArtifactCanvas, isArtifactResource } from "@/features/studio/artifacts";
 import { taskArtifactRefreshKey } from "@/features/studio/artifacts/artifact-workspace-model";
 import { ExtensionUIBlocks } from "@/features/studio/extension-ui-blocks";
@@ -592,6 +593,7 @@ export function StudioView({
   };
 
   return (
+    <CitationThreadContext.Provider value={questionThreadId}>
     <div className={clsx("studio-layout", !canvasOpen && "canvas-closed")}>
       <div className="mobile-studio-switch" role="tablist" aria-label={t("Studio panel")}>
         <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => setMobileSurface("conversation")}>{t("Chat")}{pendingQuestion && mobileSurface === "canvas" && <span className="question-tab-label">{locale === "zh" ? "待回答" : "Needs an answer"}</span>}</button>
@@ -767,6 +769,7 @@ export function StudioView({
       </aside>
       {toast && <Toast message={toast} />}
     </div>
+    </CitationThreadContext.Provider>
   );
 }
 

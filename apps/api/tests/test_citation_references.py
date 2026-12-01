@@ -1,0 +1,179 @@
+import pytest
+
+
+def test_citation_passage_requires_verbatim_unique_location_and_redacts_before_clipping():
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from alcuin_api.citation_references import resolve_citation_passage
+    from alcuin_core.contracts import CitationReferenceInput
+
+    store = Mock()
+    pointer = CitationReferenceInput(run_id="run", event_id="event")
+    event = {"timestamp": "now", "payload": {
+        "locator": "knowledge://source/doc#chunk-0", "snippet": "Quoted text",
+        "metadata": {"source_id": "source", "document_id": "doc", "chunk_index": 0},
+    }}
+    store.get_thread_citation_event.return_value = event
+    store.get_thread_run_question.return_value = "Question"
+
+    def resolve(content):
+        store.get_ready_knowledge_content.return_value = content
+        return resolve_citation_passage(store, "ws", "thread", pointer, ("credential",))
+
+    result = resolve("x" * 430 + "credential\r\nQuoted text\r\ncredential" + "y" * 420)
+    assert result.excerpt == "Quoted text"
+    assert len(result.before) == len(result.after) == 400
+    assert result.before.endswith("[REDACTED]\n") and result.after.startswith("\n[REDACTED]")
+    for content in ("Quoted text, then Quoted text", "changed", None):
+        with pytest.raises(HTTPException) as failure:
+            resolve(content)
+        assert failure.value.status_code == 422
+    event["payload"]["snippet"] = "Quoted text cred"
+    with pytest.raises(HTTPException):
+        resolve("Quoted text credential")
+    event["payload"]["metadata"]["chunk_index"] = 1
+    with pytest.raises(HTTPException):
+        resolve("Quoted text cred")
+
+
+@pytest.mark.parametrize("decoy", ["none", "excerpt", "whole_chunk"])
+def test_knowledge_passage_rejects_a_chunk_synthesized_from_overlapping_text(decoy):
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from alcuin_api.citation_references import resolve_citation_passage
+    from alcuin_core.contracts import CitationReferenceInput
+    from alcuin_knowledge import legacy_document_chunks
+
+    content = "".join(chr(0x4e00 + i) for i in range(1400))
+    chunk = legacy_document_chunks(content)[1]
+    snippet = chunk.content[:500]
+    assert chunk.content not in content
+    if decoy != "none":
+        content += "\n\n" + (snippet if decoy == "excerpt" else chunk.content) + "。后文"
+        assert content.count(snippet) == 1
+        assert legacy_document_chunks(content)[chunk.index].content == chunk.content
+    store = Mock()
+    store.get_ready_knowledge_content.return_value = content
+    store.get_thread_citation_event.return_value = {"timestamp": "now", "payload": {
+        "locator": f"knowledge://source/doc#chunk-{chunk.index}", "snippet": snippet,
+        "metadata": {"source_id": "source", "document_id": "doc", "chunk_index": chunk.index},
+    }}
+    store.get_thread_run_question.return_value = "Q"
+    with pytest.raises(HTTPException) as failure:
+        resolve_citation_passage(store, "ws", "thread", CitationReferenceInput(run_id="run", event_id="event"), ())
+    assert failure.value.detail["code"] == "citation_passage_unavailable"
+
+    # A historical excerpt wholly inside the original segment still maps to the
+    # first paragraph, even when an identical copy is present in the decoy.
+    event = store.get_thread_citation_event.return_value["payload"]
+    event["snippet"] = chunk.content[322:402]
+    passage = resolve_citation_passage(store, "ws", "thread", CitationReferenceInput(run_id="run", event_id="event"), ())
+    start = content.index(event["snippet"])
+    assert passage.before == content[start - 400:start]
+    assert passage.after == content[start + 80:start + 480]
+
+
+
+def test_versioned_passage_locates_a_repeated_excerpt_in_its_own_chunk():
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from alcuin_api.citation_references import resolve_citation_passage
+    from alcuin_core.contracts import CONTIGUOUS_CHUNK_SCHEME, CitationReferenceInput
+    from alcuin_knowledge import chunk_document
+
+    content = "重" * 1040 + "重" * 500 + "后" * 800
+    chunks = chunk_document(content)
+    snippet = chunks[1].content[:500]
+    assert snippet == chunks[0].content[:500]
+    event = {"timestamp": "now", "payload": {
+        "locator": "knowledge://source/doc#chunk-1", "snippet": snippet,
+        "metadata": {"source_id": "source", "document_id": "doc", "chunk_index": 1,
+                     "chunk_scheme": CONTIGUOUS_CHUNK_SCHEME},
+    }}
+    store = Mock()
+    store.get_ready_knowledge_content.return_value = content
+    store.get_thread_run_question.return_value = "Question"
+    store.get_thread_citation_event.return_value = event
+    pointer = CitationReferenceInput(run_id="run", event_id="event")
+    passage = resolve_citation_passage(store, "ws", "thread", pointer, ())
+    assert passage.before == "重" * 400
+    assert passage.excerpt == snippet
+    assert passage.after == "后" * 400
+    event["payload"]["snippet"] = "后" * 500
+    with pytest.raises(HTTPException):
+        resolve_citation_passage(store, "ws", "thread", pointer, ())
+
+
+def test_citation_passage_route_checks_event_scope_and_document_state():
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from alcuin_api.config import Settings
+    from alcuin_api.main import create_app
+    from alcuin_api.security import issue_embed_token
+    from alcuin_core.contracts import EmbedClaims, KnowledgeSourceCreate
+    from support import create_test_store
+
+    workspace = "ws_demo"
+    store = create_test_store()
+    agent = store.list_agents(workspace)[0]
+    thread = store.create_thread(workspace, agent["id"], "Source", {})
+    other = store.create_thread(workspace, agent["id"], "Other", {})
+    run = store.create_run(workspace, thread["id"], agent["current_version_id"], "Find source")
+    source = store.create_knowledge_source(workspace, KnowledgeSourceCreate(name="Sources"))
+    document, _ = store.begin_knowledge_document(
+        workspace, source["id"], title="Manual", source_uri=None, content="Recorded.\n\nContext",
+        content_hash="test-hash", index_revision="test", metadata={},
+    )
+    metadata = {"source_id": source["id"], "document_id": document["id"], "chunk_index": 0}
+    evidence = {"locator": f"knowledge://{source['id']}/{document['id']}#chunk-0", "snippet": "Recorded.",
+                "metadata": metadata}
+
+    def pointer(payload, event_type="citation.created"):
+        event = store.append_event(workspace, run["id"], event_type, payload)
+        return {"run_id": run["id"], "event_id": event["id"]}
+
+    original = pointer(evidence)
+    copied = {"source_run_id": original["run_id"], "source_event_id": original["event_id"]}
+    valid_copy = pointer({**evidence, **copied})
+    invalid = [
+        pointer({**evidence, **copied, "snippet": "Context"}),
+        pointer({**evidence, "metadata": {**metadata, "source_id": "other"}}),
+        pointer({**evidence, "metadata": {**metadata, "chunk_scheme": "future-v2"}}),
+        pointer(evidence, "message.delta"),
+        {**original, "event_id": "missing"},
+        {**original, "run_id": "other"},
+    ]
+    settings = Settings(deepseek_api_key=None, openai_api_key=None, searxng_url=None, qdrant_url=None)
+    with TestClient(create_app(settings, store=store)) as client:
+        def post(body, selected_thread=thread, selected_workspace=workspace):
+            return client.post(f"/v1/threads/{selected_thread['id']}/citation-passage", json=body,
+                               headers={"X-Alcuin-Workspace": selected_workspace})
+
+        assert post(original).status_code == 422
+        store.finish_knowledge_document(workspace, document["id"], chunk_count=1)
+        for body in (original, valid_copy):
+            result = post(body)
+            assert result.status_code == 200
+            assert result.json() == {"before": "", "excerpt": "Recorded.", "after": "\n\nContext"}
+        for body in invalid:
+            assert post(body).json()["detail"]["code"] == "citation_passage_unavailable"
+        assert post(original, other).status_code == 422
+        now = int(time.time())
+        origin = "https://host.example.com"
+        claims = EmbedClaims(workspace_id=workspace, agent_id=agent["id"], agent_version_id=agent["current_version_id"],
+                             origin=origin, allowed_actions=["run:read"], issued_at=now, expires_at=now + 600)
+        token = issue_embed_token(claims)
+        denied = client.post(f"/v1/threads/{thread['id']}/citation-passage", json=original,
+                             headers={"Authorization": f"Bearer {token}", "Origin": origin})
+        assert denied.status_code == 403
+        assert store.get_thread_citation_event("ws_other", thread["id"], **original) is None
+        assert store.get_ready_knowledge_content("ws_other", source["id"], document["id"]) is None
+        assert post({**original, "snippet": "Replacement"}).status_code == 422
