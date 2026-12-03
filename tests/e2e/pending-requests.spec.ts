@@ -2,10 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 const api = "http://localhost:8100/v1";
-const headers = { "X-Alcuin-Workspace": "ws_demo" };
-
-async function createThread(request: APIRequestContext, title: string) {
-  const result = await request.post(api + "/threads", { headers, data: { agent_id: "agt_operations", title } });
+async function createThread(request: APIRequestContext, headers: Record<string, string>, title: string) {
+  const result = await request.post(api + "/threads", { headers, data: { title } });
   expect(result.ok()).toBe(true);
   return (await result.json()).id as string;
 }
@@ -24,7 +22,9 @@ for (const kind of ["question", "approval"] as const) {
     const label = (en: string, zh: string) => isMobile ? zh : en;
     const question = kind === "question";
     const token = randomUUID().slice(0, 8);
-    const threadB = await createThread(request, "Draft " + token);
+    const headers = { "x-alcuin-workspace": `ws_pending_requests_${info.project.name}` };
+    await page.route(api + "/**", route => route.continue({ headers: { ...route.request().headers(), ...headers } }));
+    const threadB = await createThread(request, headers, "Draft " + token);
     await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), label("en", "zh"));
     await page.goto("/studio?thread=new");
     const composer = page.getByRole("textbox", { name: label("Message input", "消息输入"), exact: true });

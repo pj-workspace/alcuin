@@ -62,7 +62,7 @@ test("mobile model controls stay within the viewport and close on outside touch 
     await expect(panel).toBeInViewport({ ratio: 1 });
     await panel.getByRole("button", { name: /^选择模型 · / }).tap();
     await expect(panel.getByRole("listbox", { name: "选择模型" })).toBeVisible();
-    await page.getByRole("textbox", { name: "消息输入", exact: true }).tap();
+    await page.locator(".studio-layout").getByText("Alcuin", { exact: true }).tap();
     await expect(panel).toBeHidden();
     await expect(settings).toHaveAttribute("aria-expanded", "false");
   }

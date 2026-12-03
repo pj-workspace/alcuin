@@ -9,11 +9,14 @@ from urllib.parse import urlsplit
 import httpx
 import psycopg
 from starlette.types import ASGIApp, Receive, Scope, Send
+from alcuin_core.contracts import AgentCreate
 from alcuin_knowledge import KnowledgeChunk, KnowledgeHit, KnowledgeService
 from alcuin_api.config import ProviderConfig, Settings
 from alcuin_api.main import create_app
 from alcuin_storage import PostgresStore
-from alcuin_operations_copilot import operations_demo_adapter, seed_operations_demo
+from alcuin_operations_copilot import (
+    operations_demo_adapter, operations_demo_definition, operations_demo_manifest, seed_operations_demo,
+)
 
 
 class MemoryKnowledgeIndex:
@@ -180,6 +183,21 @@ with store.connection:
         )
     store.connection.execute("UPDATE agents SET is_chat_default = FALSE WHERE workspace_id = ? AND is_chat_default", ("ws_demo",))
     store.connection.execute("UPDATE agents SET is_chat_default = TRUE WHERE workspace_id = ? AND id = ?", ("ws_demo", "agt_operations"))
+
+# The sidebar lists only the five oldest pending requests in its workspace.
+for platform in ("chromium", "mobile"):
+    workspace = f"ws_pending_requests_{platform}"
+    with store.connection:
+        store.connection.execute(
+            "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (workspace, "Pending requests"),
+        )
+    extension = store.install_extension(workspace, operations_demo_manifest(), {})
+    store.update_extension(workspace, extension["id"], status="enabled", health="healthy")
+    agent = store.create_agent(workspace, AgentCreate(slug="operations-copilot", definition=operations_demo_definition()))
+    store.publish_agent(workspace, agent["id"])
+    with store.connection:
+        store.connection.execute("UPDATE agents SET is_chat_default = TRUE WHERE workspace_id = ? AND id = ?", (workspace, agent["id"]))
 knowledge_service = KnowledgeService(store, MemoryKnowledgeIndex())
 provider_transport = BrowserProviderTransport()
 app = create_app(
