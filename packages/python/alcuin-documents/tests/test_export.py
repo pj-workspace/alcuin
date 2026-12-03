@@ -39,7 +39,7 @@ def test_markdown_export_keeps_format_and_portable_sources_without_touching_code
     assert "`[[cite:s1]]`" in output
     assert "~~~text\n[[cite:s1]]\n~~~\n\n    [[cite:s1]]" in output
     assert "- [1] 来源一 — <https://example.com/a>" in output
-    assert "- [2] 知识 — knowledge://document/chunk" in output
+    assert "- [2] 知识" in output and "knowledge://" not in output
 
 
 def test_markdown_export_escapes_labels_and_refuses_unsafe_links():
@@ -315,6 +315,24 @@ def test_matching_artifact_title_is_not_duplicated_in_document_body() -> None:
     assert _text(xml).count("Alcuin 工作简报") == 1
 
 
+def test_selected_excerpts_at_shared_address_have_distinct_numbered_export_entries():
+    locator = "https://example.test/report"
+    citations = [
+        {"citation_id": f"s{index}", "label": "Report", "locator": locator,
+         "snippet": snippet, "source_run_id": f"old-{index}",
+         "source_event_id": f"event-{index}", "retrieved_at": f"2026-12-0{index}T12:00:00Z"}
+        for index, snippet in enumerate(["First excerpt", "Second excerpt", "First excerpt"], 1)
+    ]
+    content = "Third [[cite:s3]], first [[cite:s1]], second [[cite:s2]]."
+    output = export_artifact_markdown(content, citations=citations)
+    _, _, xml = _export(content, citations=citations)
+    text = _text(xml)
+    assert "Third [3], first [1], second [2]." in text
+    for index, citation in enumerate(citations, 1):
+        assert f"- [{index}] Report — <{locator}> · {citation['retrieved_at']}\n\n  > {citation['snippet']}" in output
+        assert f"[{index}] Report — {locator} · {citation['retrieved_at']}{citation['snippet']}" in text
+
+
 @pytest.mark.parametrize(("pages", "expected"), [
     ({"page_number": 3, "page_end": 3}, " · p. 3"),
     ({"page_number": 3, "page_end": 4}, " · pp. 3–4"),
@@ -407,3 +425,79 @@ def test_conversation_sources_export_names_roles_dates_literal_quotes_and_privat
     assert [[(token.type, token.content) for token in children] for children in quotes] == [
         [("text", source["snippet"])] for source in sources
     ]
+
+
+def test_replies_use_selected_locale_and_word_links_jump_to_only_referenced_notes():
+    citations = [
+        {"citation_id": "s1", "label": "Unused example", "locator": "https://unused.test"},
+        {"citation_id": "s2", "label": "Guide", "locator": "https://docs.test/guide?q=1"},
+        {"citation_id": "s3", "label": "手册", "locator": "knowledge://private/document",
+         "snippet": "Evidence from the page", "metadata": {"kind": "knowledge", "page_number": 5}},
+    ]
+    body = (
+        "Answer [[cite:s2]]. [Read more](https://docs.test:443/guide?q=1#method). "
+        "Evidence [handbook](knowledge://private/document), again [3](#alcuin-citation-s3). "
+        "Unknown [[cite:missing]]. Code `[[cite:s1]]`; escaped \\[[cite:s1]].\n\n"
+        "~~~\n[[cite:s1]]\n~~~"
+    )
+    md = export_artifact_markdown(body, citations=citations, locale="zh", incomplete_notice="回复不完整")
+    data, archive, xml = _export(body, citations=citations, locale="zh", incomplete_notice="回复不完整")
+    for text in (md, _text(xml)):
+        assert "引用来源" in text and "Unused example" not in text
+        assert "[2] Guide" in text and "[3] 手册 · 第 5 页" in text
+        assert "Evidence from the page" in text and "knowledge://" not in text
+        assert "来源未提供: missing" in text
+        assert text.count("[[cite:s1]]") == 3
+    assert md.startswith("> 回复不完整\n\nAnswer")
+    assert Document(BytesIO(data)).paragraphs[1].text == "回复不完整"
+    targets = [node.get(qn("w:anchor")) for node in xml.findall(f".//{qn('w:hyperlink')}") if node.get(qn("w:anchor"))]
+    assert targets == ["AlcuinSource_2", "AlcuinSource_2", "AlcuinSource_3", "AlcuinSource_3"]
+    assert set(targets) == {node.get(qn("w:name")) for node in xml.findall(f".//{qn('w:bookmarkStart')}")}
+    assert b"unused.test" not in archive.read("word/_rels/document.xml.rels")
+    for text in (
+        export_artifact_markdown("中文 [[cite:s3]] [[cite:missing]]", citations=citations, locale="en"),
+        _text(_export("中文 [[cite:s3]] [[cite:missing]]", citations=citations, locale="en")[2]),
+    ):
+        assert "Sources" in text and "[Source unavailable: missing]" in text
+
+
+def test_public_links_distinguish_query_or_ambiguous_records_and_keep_literal_markers():
+    base = "https://library.example/item"
+    records = [
+        {"citation_id": "s1", "locator": base + "?q=A", "label": "Excerpt one"},
+        {"citation_id": "s2", "locator": base + "?q=A", "label": "Excerpt two"},
+        {"citation_id": "s3", "locator": base + "?q=B", "label": "Other document"},
+    ]
+    body = (
+        f'[ambiguous]({base}?q=A), [different]({base}?q=C), [only one]({base}?q=B#index). '
+        'Code `[[cite:s1]]`. <span title="[[cite:s2]]">text</span>'
+    )
+    for text in (export_artifact_markdown(body, citations=records, locale="en"),
+                 _text(_export(body, citations=records, locale="en")[2])):
+        assert "Excerpt one" not in text and "Excerpt two" not in text
+        assert "[3] Other document" in text
+        assert "[[cite:s1]]" in text and "[[cite:s2]]" in text
+
+
+@pytest.mark.parametrize("metadata,locator", [
+    ({"kind": "human_answer"}, "https://private.example"),
+    ({}, "answer://private-thread/private-run/private-input"),
+])
+def test_confirmed_answer_notes_preserve_number_without_private_fields(metadata, locator):
+    citations = [
+        {"citation_id": "s1", "label": "Unused"},
+        {"citation_id": "s2", "label": "private question", "locator": locator,
+         "snippet": "private reply", "retrieved_at": "private time", "metadata": metadata,
+         "source_run_id": "earlier", "source_event_id": "event"},
+    ]
+    content = "Decision [[cite:s2]]"
+    if locator.startswith("answer:"):
+        content += f" [private label]({locator})"
+    markdown = export_artifact_markdown(content, citations=citations, locale="en")
+    docx = export_artifact_docx(title="Decision", content=content, media_type="text/markdown",
+                                citations=citations, locale="en")
+    with ZipFile(BytesIO(docx)) as archive:
+        xml = archive.read("word/document.xml").decode() + archive.read("word/_rels/document.xml.rels").decode()
+    for result in (markdown, xml):
+        assert "[2] Confirmed answer" in result
+        assert "private" not in result and "answer://" not in result
