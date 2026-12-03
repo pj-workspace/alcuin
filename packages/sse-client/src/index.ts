@@ -7,6 +7,7 @@ export interface StreamJsonSseOptions {
   url: string;
   headers?: HeadersInit;
   lastEventId?: number;
+  onOpen?: () => void;
   onEvent: (value: unknown) => void | Promise<void>;
   isTerminal?: (value: unknown) => boolean;
   fetcher?: typeof fetch;
@@ -92,11 +93,16 @@ async function reconnectDelay(delayMs: number, attempt: number, signal?: AbortSi
   const duration = Math.min(delayMs * 2 ** attempt, 2_000);
   if (duration <= 0) return;
   await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(resolve, duration);
-    signal?.addEventListener("abort", () => {
+    signal?.throwIfAborted();
+    const abort = () => {
       clearTimeout(timeout);
-      reject(signal.reason);
-    }, { once: true });
+      reject(signal?.reason);
+    };
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, duration);
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -121,6 +127,7 @@ export async function streamJsonSse(options: StreamJsonSseOptions): Promise<Stre
       continue;
     }
     if (!response.ok || !response.body) {
+      void response.body?.cancel().catch(() => {});
       if (!retryableStatus(response.status) || reconnects >= maxReconnects) {
         throw new Error(`SSE request failed with status ${response.status}`);
       }
@@ -129,37 +136,44 @@ export async function streamJsonSse(options: StreamJsonSseOptions): Promise<Stre
     }
 
     const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let disconnected = false;
-    while (true) {
-      let result: ReadableStreamReadResult<Uint8Array>;
-      try {
-        result = await reader.read();
-      } catch (error) {
-        if (options.signal?.aborted || reconnects >= maxReconnects) throw error;
-        disconnected = true;
-        break;
+    const cancelRead = () => { void reader.cancel().catch(() => {}); };
+    options.signal?.addEventListener("abort", cancelRead, { once: true });
+    try {
+      options.signal?.throwIfAborted();
+      options.onOpen?.();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        let result: ReadableStreamReadResult<Uint8Array>;
+        try {
+          result = await reader.read();
+        } catch (error) {
+          if (options.signal?.aborted || reconnects >= maxReconnects) throw error;
+          break;
+        }
+        options.signal?.throwIfAborted();
+        if (result.done) break;
+        buffer += decoder.decode(result.value, { stream: true });
+        const parsed = parseSseBuffer(buffer);
+        buffer = parsed.remainder;
+        for (const frame of parsed.frames) {
+          options.signal?.throwIfAborted();
+          if (frame.kind === "done") return { lastEventId: cursor, reconnects };
+          if (frame.kind === "invalid") throw new SseProtocolError("SSE data frame is not valid JSON");
+          const sequence = eventSequence(frame.id);
+          if (sequence !== undefined && sequence <= cursor) continue;
+          await options.onEvent(frame.value);
+          if (sequence !== undefined) cursor = sequence;
+          if (options.isTerminal?.(frame.value)) return { lastEventId: cursor, reconnects };
+        }
       }
-      if (result.done) {
-        disconnected = true;
-        break;
-      }
-      buffer += decoder.decode(result.value, { stream: true });
-      const parsed = parseSseBuffer(buffer);
-      buffer = parsed.remainder;
-      for (const frame of parsed.frames) {
-        if (frame.kind === "done") return { lastEventId: cursor, reconnects };
-        if (frame.kind === "invalid") throw new SseProtocolError("SSE data frame is not valid JSON");
-        const sequence = eventSequence(frame.id);
-        if (sequence !== undefined && sequence <= cursor) continue;
-        await options.onEvent(frame.value);
-        if (sequence !== undefined) cursor = sequence;
-        if (options.isTerminal?.(frame.value)) return { lastEventId: cursor, reconnects };
-      }
+    } finally {
+      options.signal?.removeEventListener("abort", cancelRead);
+      cancelRead();
+      reader.releaseLock();
     }
 
-    if (!disconnected || reconnects >= maxReconnects) {
+    if (reconnects >= maxReconnects) {
       throw new Error("SSE stream ended before a terminal event");
     }
     await reconnectDelay(reconnectDelayMs, reconnects++, options.signal);

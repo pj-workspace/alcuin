@@ -65,3 +65,23 @@ test("accepts a protocol-specific terminal JSON event without a DONE sentinel", 
   });
   assert.deepEqual(result, { lastEventId: 4, reconnects: 0 });
 });
+
+test("aborting an idle subscription cancels its body without another fetch", async () => {
+  const controller = new AbortController();
+  let cancelled = false;
+  let opens = 0;
+  let requests = 0;
+  await assert.rejects(streamJsonSse({
+    url: "https://alcuin.test/events",
+    fetcher: async () => {
+      requests++;
+      return new Response(new ReadableStream({ cancel() { cancelled = true; } }));
+    },
+    signal: controller.signal,
+    onOpen() { opens++; queueMicrotask(() => controller.abort()); },
+    onEvent() { assert.fail("an idle stream has no events"); },
+  }), { name: "AbortError" });
+  assert.equal(cancelled, true);
+  assert.equal(opens, 1);
+  assert.equal(requests, 1);
+});
