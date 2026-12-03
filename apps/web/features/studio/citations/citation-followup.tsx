@@ -24,7 +24,7 @@ export function AddCitationReference({ source, onStaged, onAsk }: {
   const context = useContext(CitationFollowupContext);
   const { locale } = useI18n();
   const [error, setError] = useState("");
-  if (!context || source.kind === "other" || !source.snippet || !source.runId || !source.eventId) return null;
+  if (!context || source.kind === "human_answer" || source.kind === "other" || !source.snippet || !source.runId || !source.eventId) return null;
   const pointer = { run_id: source.runId, event_id: source.eventId };
   const added = context.has(pointer);
   const zh = locale === "zh";

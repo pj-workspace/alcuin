@@ -65,7 +65,7 @@ test("compares two recorded sources in a follow-up and reopens their original ev
     } });
   }, zh ? "zh" : "en");
   await page.goto("/studio?thread=" + thread.id);
-  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByRole("textbox", { name: /^(Message input|消息输入)$/ })).toBeVisible();
   const draft = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
   const send = page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true });
   async function submit(text: string) {
@@ -97,7 +97,7 @@ test("compares two recorded sources in a follow-up and reopens their original ev
   async function expandSource(turn: Locator) {
     const history = turn.getByRole("button", { name: zh ? "查看引用来源" : "View cited sources", exact: true });
     if (await history.isVisible()) await history.click();
-    const list = turn.locator("button.citation-sources-toggle").filter({ hasText: zh ? "来源与证据" : "Sources & evidence" }).first();
+    const list = turn.getByRole("region", { name: zh ? "来源与证据" : "Sources & evidence", exact: true }).locator(".citation-sources-toggle").first();
     await expect(list).toBeVisible();
     if (await list.getAttribute("aria-expanded") !== "true") await list.click();
     const row = turn.locator(".citation-source-row").first();
@@ -162,7 +162,7 @@ test("compares two recorded sources in a follow-up and reopens their original ev
   await expect(page.getByText("Temporary interruption", { exact: true }).first()).toBeVisible();
   await expect(draft).toHaveValue(question);
   await expect(tray).toContainText("2");
-  const finalInput = question + " 请逐项说明。";
+  const finalInput = question + " 请生成核对清单。";
   const { run, events } = await submit(finalInput);
   const pointers = originals.map(e => ({ run_id: e.run_id, event_id: e.id }));
   expect(submitted).toHaveLength(4);
@@ -213,9 +213,21 @@ test("compares two recorded sources in a follow-up and reopens their original ev
   const originDialog = page.getByRole("dialog", { name: zh ? "首次检索" : "Original retrieval", exact: true });
   const back = page.getByRole("button", { name: zh ? "返回刚才的位置" : "Back to previous position", exact: true });
   const target = page.locator('.conversation-turn[data-source-current="true"]');
-  for (const [entry, i] of [["snapshot", 0], ["inline", 1]] as const) {
+  const canvas = page.locator("#studio-canvas-panel");
+  const canvasTab = page.locator("#mobile-canvas-tab");
+  for (const [entry, i] of [["snapshot", 0], ["inline", 1], ["canvas", 0]] as const) {
     const source = originals[i];
-    const marker = answer.locator(".citation-inline").nth(i);
+    if (entry === "canvas") {
+      await expect(canvas.getByRole("tab", { name: "检索核对清单", includeHidden: true })).toHaveCount(1);
+      if (zh) {
+        await canvasTab.click();
+      } else if (await canvas.getAttribute("aria-hidden") === "true") {
+        await page.getByRole("button", { name: "Open canvas", exact: true }).click();
+      }
+      await canvas.locator("#canvas-tab-artifact").click();
+      await canvas.getByRole("tab", { name: "检索核对清单", exact: true }).click();
+    }
+    const marker = (entry === "canvas" ? canvas.locator(".artifact-document") : answer).locator(".citation-inline").nth(i);
     const snapshot = saved.nth(i);
     const trigger = entry === "snapshot" ? snapshot.locator("summary") : marker;
     const surface = entry === "snapshot"
@@ -255,6 +267,7 @@ test("compares two recorded sources in a follow-up and reopens their original ev
     await expect(originDialog).toBeHidden();
     await expect(target).toHaveCount(1);
     await expect(target.locator(".user-message")).toContainText(prompts[i][0]);
+    if (entry === "canvas" && zh) await expect(page.locator("#mobile-conversation-tab")).toHaveAttribute("aria-selected", "true");
     await expect(target).toBeFocused();
     await expect(target.locator(".user-message")).toBeInViewport();
     await expect(back).toHaveCount(1);
@@ -269,6 +282,10 @@ test("compares two recorded sources in a follow-up and reopens their original ev
     } else await back.click();
     await expect(back).toHaveCount(0);
     await expect(target).toHaveCount(0);
+    if (entry === "canvas") {
+      await expect(canvas.getByRole("tab", { name: "检索核对清单", exact: true })).toHaveAttribute("aria-selected", "true");
+      if (zh) await expect(canvasTab).toHaveAttribute("aria-selected", "true");
+    }
     await expect(returnAnchor).toBeFocused();
     await expect(returnAnchor).toBeInViewport();
     await expect.poll(() => returnAnchor.evaluate((el, y) => Math.abs(el.getBoundingClientRect().top - y), departureY)).toBeLessThan(8);
@@ -292,8 +309,129 @@ test("compares two recorded sources in a follow-up and reopens their original ev
     if (entry !== "snapshot") {
       await surface.getByRole("button", { name: zh ? "关闭证据" : "Close evidence" }).click();
     }
+    if (entry === "canvas" && zh) await page.locator("#mobile-conversation-tab").click();
     await expect(draft).toHaveValue(unsent);
   }
   expect(submitted).toHaveLength(4);
   expect(await page.evaluate(() => sessionStorage.getItem("unexpected-clipboard"))).toBeNull();
+});
+
+test("reads the recorded knowledge excerpt in its document and keeps the excerpt if context is unavailable", async ({ page, request }, info) => {
+  test.setTimeout(90_000);
+  const zh = info.project.name === "mobile";
+  const clause = "首批流量放行前，回滚负责人须亲自确认上一稳定版本可用。值班同事完成告警试发后，由审批人在发布单上签字并注明时间。";
+  const content = [
+    "交接班时，先把这次发布当成一件要交给下一班同事继续做的事。发布单的第一段用几句话说明谁会看到变化、他们原先怎样完成工作、这一次会有什么不同。有截图就附上截图；涉及文字调整时，把修改前后的两句话并排列出。这样即使没有参加前一轮讨论，接班的人也能判断现场反馈说的是哪一个变化。",
+    "排期由发布负责人和当天值班的同事一起商定。先看客户已经约好的演示、正在进行的数据迁移，以及客服交班的时间，再决定什么时候开始。若两个团队想在同一时段改动同一项服务，应提前商量先后次序，在日历上留下双方都认可的空档，便于出现问题时分别核查。",
+    "准备候选版本时，把本次修改涉及的页面、接口和后台任务列在一起。逐项写明负责开发和负责验收的人。若有一项改动需要先升级移动端，版本记录里要写出最低版本号，说明旧设备打开时会看到什么。测试同事用仍在支持范围内的旧设备走一遍，把实际看到的提示记在对应的条目下。",
+    "验收材料由实际操作的人填写。以登录为例，应记下使用哪一种账号、从哪个入口进入、登录后跳到了哪一页。碰到异常先保留当时的网络状态和操作顺序，再重新尝试。能稳定出现的问题留给开发同事复查；仅出现一次的现象也记下来，便于发布后和用户反馈对照。",
+    "涉及存量数据时，先从测试环境挑几份创建时间不同的记录，检查旧记录打开、修改和再次保存的结果。字段增加了默认值，要看旧记录首次打开时显示什么，也要看保存之后导出的文件。把同一份记录的前后两个版本放在发布单旁边，值班人员就能分清哪些变化符合预期。",
+    "准备监控看板时，选几项能说明用户任务是否成功的指标。订单列表打开得快，并不能说明下单成功。负责结算的同事应同时观察提交成功率、支付返回时间和订单写入结果，并记下前一天同一时段的正常范围。观察窗口内若业务量太小，补做一笔测试交易，连同交易时间交给值班人员核查。",
+    "看看告警具体会发给谁。轮值表里有人请假，就把接收人换成实际代班的人，并请对方在工作群里应答一次。若白天由开发同事接听、夜间改由统一值班台接听，两边都要有联系方式。把静音时段和恢复提醒的时间写清楚，以免试发结束后遗漏正式提醒。",
+    "安排演练的同事提前取出上一次稳定发布的版本，核对登记的编号与实际文件是否一致。在测试环境完整走一遍恢复流程，记录每一步的起止时间。若需要等待缓存生效，就把等待时间也计入恢复时长。遇到必须由另一位同事操作的步骤，先约好联系人，再把姓名和联系方式写进交接记录。",
+    "客服需要一份能直接回答用户问题的说明。写清哪些账号先看到新页面，用户如何确认数据已经保存，暂时看不到入口的人可以怎样继续原来的工作。把说明交给一位没有参与开发的同事试读，请他照着文字操作一遍，再把容易理解错的地方改成用户熟悉的说法。",
+    "发布负责人在评审前收齐各项验收记录，逐一检查遗留问题。确认可以延后处理的事项，要写明影响范围、临时处理方法和预计修复时间。如果临时处理方法涉及人工协助，应确认当天确实有人接手，并把接手人的回复一并附在记录中。未达成一致的事项留在评审会上逐项讨论。",
+    "评审会从上一班的交接记录开始。由一位同事概述本次范围，其余人员按各自负责的环节补充。凡是临时加入的内容，重新说明影响范围和验证方式。会后将结论整理成当班人员能够照着执行的顺序，把需要口头确认的事项也写下来，以便事后核实当时的判断依据。",
+    "放行核对（Release Readiness Policy）",
+    clause,
+    "拿到确认记录后，值班同事先向首批用户开放，再用普通账号检查入口和主要操作。记录放行时间时，也记下当前使用的版本号和实际开放比例。若有用户反馈异常，先问清看到问题的时间和页面，再回看同一时段的请求记录。",
+    "首批观察结束，由发布负责人汇总用户反馈、错误记录和客服收到的问题。指标有波动时，先与发布前记录的正常范围对照，必要时暂停扩大范围。已经决定暂停的，把原因写入发布单，并在交接群里说明下一次检查时间。",
+    "恢复旧版本后，安排一位未参与操作的同事重新走完主要流程。确认页面、数据和通知都已恢复，再把结果告诉受影响的人。仍需后续处理的数据单独登记，写清由谁跟进，避免工单关闭后遗漏。",
+    "发布后的第一个工作日，负责人回看完整记录，整理当时花费时间最长的检查，以及文档里写得不够明确的地方。把可复用的改进写回手册，在下一次评审前请值班人员试读，并保留这一次的原始记录。",
+  ].join("\n\n");
+  const { thread, sourceId, documentId } = await createThread(request, content);
+  const base = `${api}/threads/${thread.id}`;
+  const run = async (data: Record<string, unknown>) => {
+    const created = await request.post(base + "/runs", { headers, data });
+    expect(created.status(), await created.text()).toBe(202);
+    return runEvents(request, (await created.json() as Run).id);
+  };
+  const events = await run({ input: "请检索知识库，核对发布前需要完成哪些检查。" });
+  expect(events).toEqual(expect.arrayContaining([expect.objectContaining({
+    type: "tool.completed", payload: expect.objectContaining({ tool: "knowledge.search", status: "succeeded" }),
+  })]));
+  const citation = events.find(event => event.type === "citation.created" && event.payload.snippet?.includes(clause));
+  expect(citation, "the search returned the release approval clause").toBeDefined();
+  const { metadata, locator, snippet } = citation!.payload;
+  expect(metadata).toMatchObject({ source_id: sourceId, document_id: documentId, kind: "knowledge", chunk_scheme: "contiguous-v1" });
+  expect(metadata.chunk_index).toBeGreaterThan(0);
+  expect(locator).toBe(`knowledge://${sourceId}/${documentId}#chunk-${metadata.chunk_index}`);
+  expect(content.split(clause)).toHaveLength(2);
+  const pointer = { run_id: citation!.run_id, event_id: citation!.id };
+  await run({ input: "请依据选中的记录复核发布事项。", citation_references: [pointer] });
+  await page.addInitScript(language => localStorage.setItem("alcuin-locale", language), zh ? "zh" : "en");
+  await page.goto("/studio?thread=" + thread.id);
+  const snapshot = page.locator(".conversation-turn").last().locator(".citation-snapshot");
+  await snapshot.locator("summary").click();
+  const launch = snapshot.getByRole("button", { name: zh ? "查看首次检索" : "View original retrieval" });
+  const dialog = page.getByRole("dialog", { name: zh ? "首次检索" : "Original retrieval", exact: true });
+  const read = dialog.getByRole("button", { name: zh ? "阅读上下文" : "Read in context", exact: true });
+  await launch.click();
+  const passageUrl = base + "/citation-passage";
+  await page.route(passageUrl, route => route.fulfill({ status: 503, json: { detail: "Temporary interruption" } }), { times: 1 });
+  await read.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog.locator("blockquote").first()).toHaveText(snippet);
+  const response = page.waitForResponse(r => r.url() === passageUrl && r.request().method() === "POST");
+  await dialog.getByRole("button", { name: zh ? /重试/ : /Retry/i }).click();
+  const result = await response;
+  expect(result.status()).toBe(200);
+  const { before, excerpt, after } = await result.json() as { before: string; excerpt: string; after: string };
+  expect(before.trim()).not.toBe("");
+  expect(after.trim()).not.toBe("");
+  expect(excerpt).toBe(snippet);
+  expect(content).toContain(before + excerpt + after);
+  const mark = dialog.locator("mark");
+  await expect(mark).toHaveText(excerpt);
+  expect(await mark.evaluate(el => el.parentElement?.textContent)).toContain(before + excerpt + after);
+  await mark.evaluate(async el => {
+    const animations: Animation[] = [];
+    for (let ancestor: Element | null = el; ancestor; ancestor = ancestor.parentElement) {
+      animations.push(...ancestor.getAnimations());
+    }
+    await Promise.all(animations.map(animation => animation.finished));
+  });
+  await expect.poll(() => mark.evaluate(el => {
+    const line = el.getClientRects()[0];
+    const reader = el.closest(".citation-origin-content")!.getBoundingClientRect();
+    const heading = el.closest(".citation-passage")!.querySelector("dt")!.getBoundingClientRect();
+    const readingTop = Math.max(reader.top, heading.bottom, 0);
+    if (!line || line.top < readingTop || line.bottom > (readingTop + Math.min(reader.bottom, innerHeight)) / 2) return false;
+    return el.contains(document.elementFromPoint(line.left + line.width / 2, line.top + line.height / 2));
+  })).toBe(true);
+  await page.screenshot({ path: info.outputPath("knowledge-excerpt-in-context.png"), scale: "css" });
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await launch.click();
+  await page.route(passageUrl, route => route.fulfill({ status: 422, json: { detail: {
+    code: "citation_passage_unavailable", message: "The recorded excerpt could not be located in its original document.",
+  } } }), { times: 1 });
+  const unavailable = page.waitForResponse(r => r.url() === passageUrl && r.status() === 422);
+  await read.click();
+  await unavailable;
+  await expect(dialog.getByRole("status")).toContainText(zh ? "无法在原文中定位" : "could not be located in the document");
+  await expect(dialog.locator("mark")).toHaveCount(0);
+  await expect(dialog.locator("blockquote").first()).toHaveText(snippet);
+  await expect(dialog.getByRole("button", { name: zh ? /重试/ : /Retry/i })).toHaveCount(0);
+
+  // A reader can return to the original question while a slow passage is loading.
+  const toggle = dialog.getByRole("button", { name: zh ? "收起上下文" : "Hide context", exact: true });
+  await toggle.click();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(passageUrl, async route => { await gate; await route.continue(); }, { times: 1 });
+  const requested = page.waitForRequest(req => req.url() === passageUrl && req.method() === "POST");
+  await read.click();
+  await requested;
+  const reader = dialog.locator(".citation-origin-content");
+  try {
+    await toggle.press("Home");
+    await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBe(0);
+  } finally {
+    release();
+  }
+  await expect(mark).toHaveText(excerpt);
+  await expect(dialog.locator(".citation-origin-question")).toBeInViewport();
+  await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBe(0);
 });

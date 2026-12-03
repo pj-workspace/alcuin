@@ -9,7 +9,8 @@ export interface CitationSource {
   locator: string;
   url: string | null;
   snippet: string | null;
-  kind: "web" | "knowledge" | "attachment" | "conversation_message" | "other";
+  kind: "web" | "knowledge" | "attachment" | "conversation_message" | "human_answer" | "other";
+  answerReference?: { threadId: string; runId: string; inputId: string; question: string; answeredAt: string };
   messageReference?: MessageReferencePointer;
   messageCreatedAt?: string;
   documentId: string | null;
@@ -24,7 +25,7 @@ export interface CitationSource {
 }
 
 export function isInternalCitationUrl(value: string): boolean {
-  return value.startsWith("knowledge://") || value.startsWith("attachment://") || value.startsWith("conversation://");
+  return value.startsWith("answer://") || value.startsWith("knowledge://") || value.startsWith("attachment://") || value.startsWith("conversation://");
 }
 
 export function safeSourceUrl(value: unknown): string | null {
@@ -81,6 +82,29 @@ function conversationPointer(meta: Record<string, unknown>, locator: string): Me
   return { thread_id, run_id, role, start, end };
 }
 
+export function isHumanAnswerCitation(meta: Record<string, unknown>, locator: string) {
+  return meta.kind === "human_answer" || locator.startsWith("answer://");
+}
+
+export function scopeAnswerEvidence(source: CitationSource, threadId: string | null): CitationSource {
+  if (source.kind !== "human_answer" || (threadId && source.answerReference?.threadId === threadId)) return source;
+  return { ...source, answerReference: undefined, title: "", snippet: null };
+}
+
+function answerPointer(meta: Record<string, unknown>, locator: string): CitationSource["answerReference"] {
+  const { thread_id, run_id, input_id, question, answered_at } = meta;
+  if (meta.kind !== "human_answer" || typeof thread_id !== "string" || typeof run_id !== "string" ||
+      typeof input_id !== "string" || typeof question !== "string" || !question.trim() ||
+      typeof answered_at !== "string" || !Number.isFinite(Date.parse(answered_at))) return;
+  const ids = [thread_id, run_id, input_id];
+  const segments = /^answer:\/\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)$/.exec(locator);
+  if (!segments || ids.some(id => !id || /[/?#]/.test(id))) return;
+  try {
+    if (!ids.every((id, index) => decodeURIComponent(segments[index + 1]!) === id)) return;
+  } catch { return; }
+  return { threadId: thread_id, runId: run_id, inputId: input_id, question, answeredAt: answered_at };
+}
+
 /** IDs belong to this run's persisted source events, never to model-created numbering. */
 export function collectCitationSources(events: ExecutionEvent[]): CitationSource[] {
   const sources: CitationSource[] = [];
@@ -96,14 +120,16 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
     const locator = nonempty(payload.locator) ?? "";
     const key = locator ? canonicalLocator(locator) : `event:${event.id}`;
     const id = nonempty(payload.citation_id);
-    const messageReference = conversationPointer(meta, locator);
-    const snippet = messageReference && typeof payload.snippet === "string" ? payload.snippet : nonempty(payload.snippet);
+    const answer = isHumanAnswerCitation(meta, locator);
+    const answerReference = answer ? answerPointer(meta, locator) : undefined;
+    const messageReference = answer ? undefined : conversationPointer(meta, locator);
+    const snippet = (answer || messageReference) && typeof payload.snippet === "string" ? payload.snippet : nonempty(payload.snippet);
     const originalRun = nonempty(payload.source_run_id);
     const originalEvent = nonempty(payload.source_event_id);
     const reused = Boolean(originalRun && originalEvent);
     // Ordinary results may repeat, but a selected snapshot belongs to one original retrieval.
     const attachment = meta.kind === "attachment";
-    const identity = JSON.stringify([key, originalRun, originalEvent, ...(attachment ? ["attachment", meta.attachment_id] : [])]);
+    const identity = JSON.stringify([key, originalRun, originalEvent, ...(answer ? ["answer", answerReference ?? null] : attachment ? ["attachment", meta.attachment_id] : [])]);
     const candidates = seenSources.get(identity) ?? [];
     const previous = candidates.find((source) => !snippet || !source.snippet || source.snippet === snippet);
     const originalTime = reused ? nonempty(payload.retrieved_at) : null;
@@ -119,18 +145,23 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
       continue;
     }
     const knowledge = meta.kind === "knowledge" || locator.startsWith("knowledge://");
-    const url = attachment || messageReference ? null : safeSourceUrl(knowledge ? meta.source_uri : locator);
+    const url = answer || attachment || messageReference ? null : safeSourceUrl(knowledge ? meta.source_uri : locator);
+    // A web provider can put its search engine in "source". The locator identifies the site.
+    const website = url ? new URL(url).hostname : "";
+    const sourceName = nonempty(payload.source) ?? "";
+    const publisher = knowledge ? sourceName || website : website || sourceName;
     const source: CitationSource = {
       key: usedKeys.has(key) ? `event:${event.id}` : key,
       number: sources.length + 1,
       ids: id ? [id] : [],
-      title: attachment ? nonempty(meta.filename) ?? nonempty(payload.label) ?? "" : nonempty(payload.label) ?? nonempty(payload.source) ?? locator,
-      publisher: attachment || messageReference ? "" : nonempty(payload.source) ?? (url ? new URL(url).hostname : ""),
+      title: answer ? answerReference?.question ?? "" : attachment ? nonempty(meta.filename) ?? nonempty(payload.label) ?? "" : nonempty(payload.label) ?? (publisher || locator),
+      publisher: answer || attachment || messageReference ? "" : publisher,
       locator,
       url,
       snippet,
       ...(messageReference ? { messageReference, messageCreatedAt: nonempty(meta.message_created_at) ?? undefined } : {}),
-      kind: messageReference ? "conversation_message" : attachment ? "attachment" : knowledge ? "knowledge" : url ? "web" : "other",
+      ...(answerReference ? { answerReference } : {}),
+      kind: answer ? "human_answer" : messageReference ? "conversation_message" : attachment ? "attachment" : knowledge ? "knowledge" : url ? "web" : "other",
       sourceId: nonempty(meta.source_id),
       documentId: nonempty(meta.document_id),
       chunkIndex: integer(meta.chunk_index),
@@ -189,6 +220,7 @@ export interface CitationMarkdownNode {
   value?: string;
   url?: string;
   children?: CitationMarkdownNode[];
+  data?: { hName: string; hProperties: Record<string, string> };
 }
 
 /** Transform text nodes only: Markdown links, fenced code and inline code stay untouched. */
@@ -214,21 +246,29 @@ export function remarkCitationMarkers() {
           return point;
         }
         let canPreservePosition: boolean | undefined;
-        function appendText(from: number, to: number) {
+        function textNode(from: number, to: number): CitationMarkdownNode {
           canPreservePosition ??= base !== undefined && typeof file?.value === "string" &&
             file.value.slice(base, position?.end.offset) === original;
           const start = canPreservePosition && advance(from);
           const end = canPreservePosition && advance(to);
-          tokens.push({ type: "text", value: original.slice(from, to), ...(start && end ? { position: { start, end } } : {}) });
+          return { type: "text", value: original.slice(from, to), ...(start && end ? { position: { start, end } } : {}) };
         }
         for (const match of child.value.matchAll(pattern)) {
           const index = match.index!;
-          if (index > cursor) appendText(cursor, index);
-          tokens.push({ type: "link", url: `#alcuin-citation-${match[1]}`, children: [{ type: "text", value: match[1] }] });
+          if (index > cursor) tokens.push(textNode(cursor, index));
+          const link = { type: "link", url: `#alcuin-citation-${match[1]}`, children: [{ type: "text", value: match[1] }] };
           cursor = index + match[0].length;
+          const suffix = /^[。！？]+[”’」』）】]*/u.exec(original.slice(cursor))?.[0];
+          if (suffix) {
+            tokens.push({ type: "citationSuffix", data: { hName: "span", hProperties: { "data-citation-suffix": "" } },
+              children: [link, textNode(cursor, cursor + suffix.length)] });
+            cursor += suffix.length;
+          } else {
+            tokens.push(link);
+          }
         }
         if (!tokens.length) return [child];
-        if (cursor < child.value.length) appendText(cursor, original.length);
+        if (cursor < child.value.length) tokens.push(textNode(cursor, original.length));
         return tokens;
       });
     }
