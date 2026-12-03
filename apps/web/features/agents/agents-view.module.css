@@ -1,0 +1,18 @@
+.surface { height: 100%; overflow-y: auto; background: var(--surface-strong); }
+.content { max-width: 760px; margin-inline: auto; padding: clamp(32px, 7vh, 84px) clamp(18px, 4vw, 46px); }
+.content h1 { margin: 0; font: 500 clamp(30px, 4vw, 42px)/1.18 var(--font-serif); letter-spacing: -.025em; }
+.header { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 26px; }
+.list { margin: 0; padding: 0; list-style: none; }
+.row { display: flex; align-items: center; border-bottom: 1px solid var(--line-soft); }
+.chat { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 15px 8px; color: var(--ink); }
+.chat, .edit { border-radius: 8px; text-decoration: none; }
+.icon { display: grid; place-items: center; width: 37px; height: 37px; flex-shrink: 0; background: var(--panel); color: var(--muted); border-radius: 11px; }
+.identity { min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.identity strong { font-size: 15px; font-weight: 600; line-height: 1.4; }
+.identity > span { color: var(--muted); font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.arrow { flex: none; margin-inline-start: auto; color: var(--muted); }
+.edit { display: grid; flex: 0 0 44px; height: 44px; place-items: center; color: var(--muted); }
+.chat:focus-visible, .edit:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+@media (hover: hover) {
+  .chat:hover, .edit:hover { background: var(--panel); color: var(--ink); }
+}
