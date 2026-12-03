@@ -12,3 +12,7 @@ uv run --project apps/api uvicorn examples.operations_copilot.app:app --reload -
 
 The normal `alcuin_api.main:app` starts with only the domain-neutral **Alcuin Starter** and does
 not register the Operations adapter.
+
+To try the example in Studio, open **Workspace tools → Agents**, select
+**Operations Copilot**, and choose **Start a conversation**. The **New chat**
+shortcut opens the workspace’s general assistant.

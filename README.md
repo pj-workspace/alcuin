@@ -2,7 +2,17 @@
 
 > Intelligence, composed.
 
-Alcuin is an extensible Agent Foundation for building and operating domain-neutral AI agents. Its current product center is Studio: persistent conversations, Skills and Rules, governed tools and knowledge, durable Tasks, independent Artifacts, source inspection, and auditable execution events. Internal definition snapshots and concurrency tokens protect execution; product-facing version management and quick embedding are paused.
+Open Studio and start a conversation. Click the model name in the message box to adjust reasoning or select a model. General chat offers models from your configured providers. Each model supplies its own reasoning levels. You can bring a file, ask for a plan, or work on a document alongside the chat. Under a completed answer, expand its sources to see which ones the text cites and which others were retrieved. When Alcuin needs an answer or approval, **Waiting for you** in the sidebar takes you back to the exact request. Your decision stays with the conversation.
+
+Scroll up, select a passage, or open a citation while an answer is streaming to read at your own pace. Choose **Back to latest** to follow the answer again. When you switch chats or refresh in the same tab, Studio remembers your reading position. Opening a search result, citation, or pending question takes you directly to that item.
+
+To try a different direction, open **More → Branch from here** under a completed chat reply. The new chat can use the earlier conversation through that reply. Expand **Earlier messages** to see the text it received or jump to the original message and its sources. Choose **Back to branch** to return to your draft. You can continue either chat independently.
+
+To keep a dedicated assistant, choose **Workspace tools → Assistants → New assistant**. Give it a name, add any working preferences, then choose **Save and start chatting**. The directory also offers customization for knowledge and permissions. A fresh workspace prepares its own private assistant automatically. Running a conversation uses the saved configuration and requires no publishing step.
+
+To look something up, choose **+ → Search the web** in a chat with web search available. Enter the public keywords there and keep any notes or files in the message. Only the keywords are sent to the search service. Open a citation in the answer to inspect its source.
+
+Use **Revise question** under an earlier question to try a different wording. The reply appears in a new turn with a link back to the original. **Reuse sources** lets you choose which saved excerpts to send with it.
 
 The project is named after Alcuin of York, a scholar and organizer of knowledge whose work helped shape the Carolingian Renaissance.
 
@@ -112,17 +122,29 @@ Open [http://localhost:3000/studio](http://localhost:3000/studio). The API and i
 
 `pnpm dev` starts PostgreSQL, Qdrant, and SearXNG, applies Alembic migrations, and then runs the API and web apps. It reuses an existing Compose PostgreSQL port or selects a free local port automatically. Press `Ctrl+C` to stop the complete development stack; set `ALCUIN_DEV_KEEP_SERVICES=1` only when the infrastructure should remain running.
 
-No model credential is required for the domain-neutral Alcuin Starter preview. The preview records the request but never invokes a bound tool or invents a result. DeepSeek is the first configured provider preset: put the key in the ignored local `.env` as `ALCUIN_DEEPSEEK_API_KEY`; the default endpoint is `https://api.deepseek.com`, model is the experimental `deepseek-v4-flash-vision-exp`, and protocol is Chat Completions. Studio enables thinking and renders its native stream in a compact, collapsible trace before the final Markdown output; API clients can disable thinking per run. Studio accepts up to four PNG, JPEG, WebP, or GIF attachments of 5 MiB each and sends only the active run's image data to the configured provider. DeepSeek V4 Flash text remains selectable, while generic OpenAI-compatible endpoints remain available through the `ALCUIN_OPENAI_*` variables.
+No model credential is required for the domain-neutral Alcuin Starter preview. The preview records the request but never invokes a bound tool or invents a result. DeepSeek is the first configured provider preset: put the key in the ignored local `.env` as `ALCUIN_DEEPSEEK_API_KEY`; the default endpoint is `https://api.deepseek.com`, model is the experimental `deepseek-v4-flash-vision-exp`, and protocol is Chat Completions. Studio enables thinking and renders its native stream in a compact, collapsible trace before the final Markdown output; API clients can disable thinking per run. Studio accepts up to four PNG, JPEG, or WebP attachments of 5 MiB each and can include earlier images from the same conversation when the selected model accepts images. DeepSeek V4 Flash text remains selectable, while generic OpenAI-compatible endpoints remain available through the `ALCUIN_OPENAI_*` variables.
+
+For OpenAI-compatible deployments, set `ALCUIN_OPENAI_IMAGE_MODELS` to a JSON array of image-capable model IDs from the existing catalog. For example, `["gpt-4.1-mini"]` enables image input only for that model, and `[]` disables it for every model in this provider. Omitting the setting preserves image input for all models in this catalog.
+
+For local development with OpenAI, set `ALCUIN_OPENAI_API_KEY` or place the absolute path of a key-only text file in the Git-ignored `.data/openai-key-file`. On macOS the referenced file can also be RTF. `pnpm dev` and `pnpm dev:api` resolve this optional vault reference inside the API worker at startup for `https://api.openai.com/v1`. Restart the API after rotating the key. An explicitly configured key takes precedence. The default OpenAI model is `gpt-4.1-mini`.
+
+In **Agents → Model**, select **OpenAI** to see the available models. The official endpoint also offers `gpt-5.4-mini` for image input and optional low, medium, high, or extra-high reasoning effort. With this model, the default effort is none.
+
+In Studio, open a saved document in Canvas and choose **Summarize** or **Check evidence**. The action attaches the saved snapshot and adds an editable request to your current message. The sent reference opens the exact document used in that turn, including after later edits. To transcribe a screenshot, upload it in Chat with a vision-capable model and choose **Extract text**. You can adjust the instructions before sending.
+
+In a saved Markdown document, choose **Rewrite passage**. Select a paragraph or a few words, then describe the edit in Chat. **Review change** shows the original beside the suggestion, with individual changes marked when the wording overlaps. Choose **Apply change** to update that occurrence. **View in Canvas** takes you to the edited passage. You can return to the comparison from there, even after reopening the conversation. If the document changed before you applied the suggestion, select the passage again from the latest text.
+
+In a completed answer, **Show in document** opens the sent snapshot at the highlighted passage. Studio offers this action for prose blockquotes with a unique verbatim match in that turn’s document. Closing the preview returns you to the quote.
+
+An unfinished message appears as **Draft** in the conversation list. Text and the Chat or Plan selection survive a refresh in the same tab. You can switch conversations and return to attachments and recordings on the same page. Before refreshing, download any recording you want to keep. After refresh, Studio recovers available uploads and matching saved Canvas documents in their original order. If a document changed, review the new version before using it. A failed lookup can be retried; missing or expired sources can be replaced or removed.
+
+With the official OpenAI provider configured, Studio's attachment menu also accepts a microphone recording or an audio file for transcription into an editable draft. **More → Read aloud** on a completed answer plays a synthesized voice, with longer answers available in sections. These actions use the workspace's OpenAI connection even when the conversation uses another model.
 
 ### Pick up a request from your agent
 
 Open **Runs → Needs attention** to find conversations waiting for you. Select a record, then choose **Answer question** or **Review approval** to open that exact request in Studio. You can type an answer, skip a question, or inspect an action before choosing whether to allow it. On a phone, the Chat tab shows when a request is waiting while you read in Canvas.
 
 After the agent continues, open the work record again to see your saved answer or approval decision in context.
-
-### Revise a passage in Canvas
-
-In a saved Markdown document, choose **Rewrite passage**. Select a paragraph or a few words, then describe the edit in Chat. **Review change** shows the original beside the suggestion, with individual changes marked when the wording overlaps. Choose **Apply change** to update that occurrence. **View in Canvas** takes you to the edited passage. You can return to the comparison from there, even after reopening the conversation. If the document changed before you applied the suggestion, select the passage again from the latest text.
 
 ### Generate an image in Studio
 
@@ -134,7 +156,13 @@ To change a picture you already sent, open it in its conversation and choose **E
 
 ### Find an earlier message
 
+To rename a conversation on desktop, select its pencil in the sidebar or focus its row and press **F2**. On mobile, choose **Rename** above the list, then tap a conversation. Save with the check button or **Enter**, or cancel with **Escape**. You can rename another conversation while keeping your current draft open. Search will find it by the new name.
+
 Open **Search or jump to** in the top bar, or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. Enter a few words from a conversation. Each matching message shows the speaker, the thread title and the surrounding words. Choose a result to read it in the original conversation. You can keep typing in your draft after closing search.
+
+Choose **More → Save reply** under a saved answer to download it as Word or Markdown. The file includes the sources cited in that answer. In Word, a citation number jumps to its source entry. If you save a stopped or failed reply, the file identifies it as incomplete.
+
+To follow up on a specific passage, select text in a completed reply and choose **Quote selection**. You can also open **More → Quote reply** beneath the answer to select a sentence with the keyboard or adjust a longer passage. The quote stays in your draft until you send your question. Its source link takes you back to the original words.
 
 To compare decisions from different conversations, choose **Select excerpts** in search. Select up to four messages across searches, then choose **Add to draft**. Open a selection to check the exact words or remove it before sending. Sending copies the selected words into the current conversation, where its readers can see them.
 
@@ -144,29 +172,39 @@ In the answer, select a citation to read the excerpt, its speaker and its origin
 
 ### Talk to your agent
 
-In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.
+With the official OpenAI connection configured, open **Studio → Chat** and select the waveform beside **Send**, then **Start call**. Live voice uses the current agent’s instructions and recent chat text. To take a turn, speak or choose **Interrupt reply**. The button also works with your microphone muted and keeps the call connected. If the connection briefly drops, Studio allows up to ten seconds for recovery. You can still hang up during that time.
 
 The ring around the orb responds to your microphone level while Studio listens. When you speak over a reply, Studio marks your turn **Interrupted a reply** in the transcript. Selecting that turn keeps its label in your draft or source attachment.
 
 During a call, choose **Highlight turn** beside either speaker, even while the words are still appearing. After hang-up, Studio checks the completed highlights for you. If the only highlighted reply was interrupted, the review opens with nothing checked. A call without highlights starts with every completed turn checked. You can change individual checkboxes or choose **Select highlights** to return to your marked turns.
 
-If a name or time was misheard, choose **Edit transcript** on that turn. You can compare your edit with the original transcription, save it, or restore the original. Closing the panel releases the microphone. To pick up where you left off, open **Review voice transcript** in the same conversation and tab before refreshing.
+**Add transcript to draft** puts the selected words into your editable message. **Attach as a source** uploads only the checked turns in a separate text excerpt so you can write a request such as “Turn these decisions into action items.” The excerpt includes the start time, voice model, speakers and turn numbers. You can reopen it from the sent message.
 
-**Add transcript to draft** appends your selection to your message. **Attach as a source** uploads only the checked turns in a text attachment with the speakers, turn numbers, call time and model. Both use the selected wording and mark changed turns with **Edited by you**. You can send the message when ready.
+Choose **Edit transcript** on a turn to correct a misheard name or time. You can compare your edit with the original transcription, save it, or restore the original. Both the draft and source attachment use the selected wording and mark changed turns with **Edited by you**.
 
-For local development, set `ALCUIN_OPENAI_API_KEY` and use the official OpenAI endpoint. Alternatively, put the absolute path of a key-only text file in the ignored `.data/openai-key-file`. On macOS the referenced file can also be RTF. Restart `pnpm dev` after changing the configuration. The chat model can use a different provider.
+Closing the call panel stops the microphone immediately. Choose **Review voice transcript** in the composer to return to the completed turns. Starting a new call after a disconnect keeps the previous call and its selection separate. These temporary transcripts stay in the current tab and conversation. Add the parts you want to your draft or attach them before refreshing or closing the tab.
+
+Live voice defaults to `gpt-realtime-2.1-mini`, with `gpt-transcribe` for input transcription. You can change them with `ALCUIN_REALTIME_MODEL` and `ALCUIN_REALTIME_TRANSCRIPTION_MODEL` independently of the conversation model.
+
+### Work with sources
+
+To write a report from a PDF you have sent in Chat, open the file in your message. Select the passage you want to use, choose **Ask about this excerpt**, and ask for a Canvas report with sources. When the report is ready, choose its title in the reply to open that document in Canvas. Open its numbered reference and choose **Read in document** to return to that occurrence, even when another page has the same wording. References to selected text carry the filename, recorded PDF page or page range, and saved excerpt into Markdown and Word downloads.
+
+In an answer or Markdown Canvas document, open the numbered citation beside a claim. For a knowledge source, choose **Read in document** to see the cited words highlighted with the surrounding text. If Alcuin cannot locate them, you can still read the saved excerpt. On a phone, close the source sheet to return to the same line in the answer.
+
+To check a claim against your files, attach a PDF, Word (.docx), TXT, or Markdown document and choose **Quote sources**. This adds an editable request for supporting quotations. After sending, choose **Find in attachment** beneath a blockquote in the answer. Select a file from that message to search its full extracted text. You can read the surrounding words, move between repeated passages and download the original. Newly uploaded PDFs show the original page number when available. TXT and Markdown also have a quick preview in the composer and chat history.
+
+Choose **Ask about this passage** to bring the displayed occurrence into your next question. Your existing draft stays editable. When you send, the message records the selected words, their surrounding text, and the available PDF page numbers. Open the source beside your question to review it later. A same-tab refresh restores an unsent selection from its location in the original attachment.
+
+When the Agent pauses for a clarification, choose **Go to question** near the composer. You can edit a suggestion or type your own answer. The regular composer keeps its own draft. Ordinary unsent answers can be restored after refreshing the same tab. Studio keeps recognized sensitive answers in memory and shows when a draft cannot survive a refresh. **Answer and continue** resumes the same run and leaves a timestamped receipt in the conversation.
+
+To compare evidence from earlier answers in the same conversation, open a web or knowledge citation and choose **Add to question**. You can select up to four excerpts. Use **Review question sources** to read them together before sending. The sent question keeps a copy of each excerpt. If the next answer cites one, its citation opens the excerpt with the original retrieval time. Open a numbered citation in a reply or Canvas document, then choose **View retrieval record**. For a source reused from a previous answer, choose **View original retrieval**. The record shows the question that prompted the search, its time and the saved excerpt. Choose **Read in context** on a recorded knowledge passage to highlight the cited words inside the imported text. **Show in conversation** takes you to the original question. **Back to previous position** returns to the same citation in the document, even after you inspect another document.
 
 Operations Copilot is intentionally separate from Core. Run the optional example API with `uv run --project apps/api uvicorn examples.operations_copilot.app:app --reload --port 8000`; see [its README](examples/operations_copilot/README.md).
 
 Public web search uses the bundled SearXNG service and does not require another API key. `pnpm dev` starts it at `http://localhost:9888`; keep `ALCUIN_SEARXNG_URL` pointed there for the locally run API. Quick search returns normalized, deduplicated snippets. Deep search additionally reads at most three validated public pages under strict byte, time, and output limits. Partial page reads and stale-cache fallback remain usable but are explicitly marked as degraded evidence.
 
 Workspace knowledge uses the bundled Qdrant service at `http://localhost:6333` and Qwen `text-embedding-v3` through DashScope. Put `ALCUIN_DASHSCOPE_API_KEY` in the ignored local `.env`; Workspace-specific DashScope endpoints can be set with `ALCUIN_DASHSCOPE_HTTP_API_URL`. In **Agents → Knowledge**, upload TXT, Markdown, PDF, or DOCX files—or paste text—then bind the resulting source and publish the Agent version. Uploads are signature-checked, limited to 8 MiB, parsed without executing embedded content, and reduced to at most two million characters of canonical text; raw files are not persisted. `knowledge.search` fuses Qwen dense and sparse vectors only across the bound source IDs and active Workspace. Embedding requests are batched, bounded, validated, and never expose provider credentials or raw provider errors.
-
-### Read the source of an answer
-
-To write a report from a PDF you have sent in Chat, open the file in your message. Select the passage you want to use, choose **Ask about this excerpt**, and ask for a Canvas report with sources. When the report is ready, choose its title in the reply to open that document in Canvas. Open its numbered reference and choose **Read in document** to return to that occurrence, even when another page has the same wording. References to selected text carry the filename, recorded PDF page or page range, and saved excerpt into Markdown and Word downloads.
-
-In an answer or Markdown Canvas document, open the numbered citation beside a claim. For a knowledge source, choose **Read in document** to see the cited words highlighted with the surrounding text. If Alcuin cannot locate them, you can still read the saved excerpt. On a phone, close the source sheet to return to the same line in the answer.
 
 Run the complete verification suite with:
 
