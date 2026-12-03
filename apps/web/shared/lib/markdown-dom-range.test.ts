@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import { remarkCitationMarkers } from "../../features/studio/citations/citation-model.ts";
 import { prepareArtifactMarkdown } from "./markdown.ts";
 import { artifactSourceBlocks } from "./markdown-source-blocks.ts";
-import { markdownDomRange, markdownQuoteRanges, markdownVisibleOverlap } from "./markdown-dom-range.ts";
+import { markdownDomRange, markdownQuoteRanges, markdownSourceRange, markdownVisibleOverlap } from "./markdown-dom-range.ts";
 
 function render(content: string) {
   const { markdown, sourceOffset } = prepareArtifactMarkdown(content);
@@ -85,4 +85,52 @@ test("conversation excerpts highlight selected visible words across formatted pa
     ["Next ", 0], ["Next ", 5],
     [" until noon", 0], [" until noon", 7],
   ]);
+});
+
+test("DOM selection resolves repeated occurrences and spans original Markdown formatting", () => {
+  const content = "😀same same **bold** end";
+  const { blocks: [block] } = render(content);
+  const [plain, bold, tail] = Array.from(block!.childNodes);
+  const chosen = (startContainer: Node, startOffset: number, endContainer: Node, endOffset: number, nodes: Node[]) =>
+    ({ startContainer, startOffset, endContainer, endOffset, intersectsNode: (node: Node) => nodes.includes(node) }) as Range;
+  const repeat = markdownSourceRange(block!, content, chosen(plain!, 7, plain!, 11, [plain!]));
+  assert.deepEqual(repeat, { start: 7, end: 11 });
+  const across = markdownSourceRange(block!, content, chosen(plain!, 7, tail!, 4, [plain!, bold!, bold!.childNodes[0]!, tail!]));
+  assert.equal(content.slice(across!.start, across!.end), "same **bold** end");
+
+  const button = { nodeType: 1, localName: "button" } as unknown as Node;
+  const generated = { ...block, childNodes: [plain, button, tail] } as unknown as Element;
+  assert.equal(markdownSourceRange(generated, content, chosen(plain!, 7, tail!, 4, [plain!, button, tail!])), null);
+});
+
+test("quoting visible prose cannot silently include a Markdown link destination", () => {
+  const content = "read [the guide](https://example.org/internal) today";
+  const { blocks: [block] } = render(content);
+  const [plain, link, tail] = Array.from(block!.childNodes);
+  const label = link!.childNodes[0]!;
+  const range = (start: Node, finish: Node, endOffset: number, nodes: Node[]) =>
+    ({ startContainer: start, startOffset: 0, endContainer: finish, endOffset,
+      intersectsNode: (node: Node) => nodes.includes(node) }) as Range;
+  const inside = markdownSourceRange(block!, content, range(label, label, 9, [link!, label]));
+  assert.equal(content.slice(inside!.start, inside!.end), "the guide");
+  assert.equal(markdownSourceRange(block!, content, range(plain!, tail!, 6, [plain!, link!, label, tail!])), null);
+});
+
+test("citation punctuation round-trips without exposing the preceding marker", () => {
+  const content = "先说。再说[[cite:s1]][[cite:s6]]。然后继续";
+  const { blocks: [block], range, endpoints } = render(content);
+  const [lead, firstLink, suffix, tail] = Array.from(block!.childNodes);
+  assert.equal((suffix as Element).localName, "span");
+  const [lastLink, punctuation] = Array.from(suffix!.childNodes);
+  const offset = content.lastIndexOf("。");
+  assert.equal(markdownDomRange(block!, content, offset, offset + 1), range);
+  assert.deepEqual(endpoints, [["。", 0], ["。", 1]]);
+  const selected = (start: Node, end: Node, endOffset: number, nodes: Node[]) => ({
+    startContainer: start, startOffset: 0, endContainer: end, endOffset,
+    intersectsNode: (node: Node) => nodes.includes(node),
+  }) as Range;
+  assert.deepEqual(markdownSourceRange(block!, content,
+    selected(punctuation!, tail!, 2, [suffix!, punctuation!, tail!])), { start: offset, end: offset + 3 });
+  assert.equal(markdownSourceRange(block!, content,
+    selected(lead!, punctuation!, 1, [lead!, firstLink!, firstLink!.childNodes[0]!, suffix!, lastLink!, punctuation!])), null);
 });
