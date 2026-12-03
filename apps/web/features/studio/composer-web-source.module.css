@@ -1,0 +1,47 @@
+.chip, .editor {
+  margin: 12px 14px 0;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: calc(100% - 28px);
+  padding: 2px;
+  background: var(--panel);
+}
+.chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chip svg { flex-shrink: 0; }
+.chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+}
+.chip button:enabled { cursor: pointer; }
+.chip button:enabled:hover { background: var(--panel-hover); }
+.edit { min-width: 0; gap: 7px; padding: 0 8px; }
+.edit svg:last-child, .remove svg { color: var(--muted); }
+.remove { width: 30px; flex: none; }
+.editor { display: grid; gap: 8px; padding: 12px; background: var(--panel); }
+.editor label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.editor input { width: 100%; min-width: 0; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-strong); color: inherit; font: inherit; font-weight: 400; }
+.editor small { color: var(--muted); }
+.actions { display: flex; justify-content: flex-end; gap: 6px; }
+@media (pointer: coarse), (max-width: 700px) {
+  .chip button, .actions button { min-width: 44px; min-height: 44px; }
+  .editor input { min-height: 44px; font-size: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .editor, .chip { animation: appear 140ms ease-out; }
+  @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+}

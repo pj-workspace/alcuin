@@ -1,0 +1,91 @@
+"use client";
+
+import { Quote } from "lucide-react";
+import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal, flushSync } from "react-dom";
+
+import { useI18n } from "@/shared/lib/i18n";
+import { markdownSourceRange } from "@/shared/lib/markdown-dom-range";
+import { ReplyQuoteContext } from "./reply-quote-context";
+import { ReplyQuotePicker } from "./reply-quote-picker";
+import styles from "./reply-quote-action.module.css";
+
+type QuoteRange = { start: number; end: number };
+
+export function selectedSourceRange(trigger: HTMLButtonElement, text: string): QuoteRange | undefined {
+  const root = trigger.closest(".citation-response")?.querySelector(":scope > .markdown-answer");
+  const selection = trigger.ownerDocument.getSelection();
+  if (!root || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
+  const chosen = selection.getRangeAt(0);
+  if (!root.contains(chosen.startContainer) && !root.contains(chosen.endContainer) && !chosen.intersectsNode(root)) return;
+  return replySelectionRange(root, text, chosen);
+}
+
+export function replySelectionRange(root: Element, text: string, chosen: Range): QuoteRange {
+  const reselect = { start: 0, end: 0 };
+  const node = chosen.commonAncestorContainer;
+  const block = (node instanceof Element ? node : node.parentElement)?.closest("[data-source-start][data-source-end]");
+  if (!block || !root.contains(block)) return reselect;
+  const exact = markdownSourceRange(block, text, chosen);
+  if (!exact) return reselect;
+  const raw = text.slice(exact.start, exact.end);
+  const length = [...raw].length;
+  if (!raw.trim() || length > 1200 || /[\uD800-\uDBFF]$/u.test(raw) || /^[\uDC00-\uDFFF]/u.test(raw)) return reselect;
+  const start = [...text.slice(0, exact.start)].length;
+  return { start, end: start + length };
+}
+
+type ActionProps = { threadId: string; runId: string; text: string; savedRangeRef: RefObject<QuoteRange | undefined>; onOpen(): void; onCancel(): void };
+
+export function ReplyQuoteAction(props: ActionProps) {
+  const context = useContext(ReplyQuoteContext);
+  if (!context || context.threadId !== props.threadId) return null;
+  return <AvailableQuoteAction {...props} context={context} />;
+}
+
+function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, onOpen, onCancel }: ActionProps & {
+  context: NonNullable<React.ContextType<typeof ReplyQuoteContext>>;
+}) {
+  const { locale } = useI18n();
+  const label = locale === "zh" ? "引用回复" : "Quote reply";
+  const pointerRange = useRef<QuoteRange | undefined>(undefined);
+  const request = useRef<AbortController | null>(null);
+  const [picker, setPicker] = useState<{ initialRange?: QuoteRange } | null>(null);
+
+  useLayoutEffect(() => () => { request.current?.abort(); }, [threadId, runId, text]);
+
+  function finish(added: boolean) {
+    flushSync(() => setPicker(null));
+    if (added) context.focusComposer();
+    else onCancel();
+  }
+
+  async function confirm({ start, end }: QuoteRange) {
+    const points = [...text];
+    const expected = points.slice(start, end).join("");
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > points.length
+      || end <= start || end - start > 1200 || !expected.trim()) {
+      throw new Error(locale === "zh" ? "请重新选择要引用的原文。" : "Select the original text to quote again.");
+    }
+
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    await context.add({ thread_id: threadId, run_id: runId, role: "assistant", start, end }, expected, controller.signal);
+    controller.signal.throwIfAborted();
+  }
+
+  return <>
+    <button data-reply-quote-trigger className={styles.quote} type="button" aria-label={label} title={label} aria-haspopup="dialog"
+      onPointerDown={event => { pointerRange.current = selectedSourceRange(event.currentTarget, text); }}
+      onClick={event => {
+        const initialRange = event.detail ? pointerRange.current : selectedSourceRange(event.currentTarget, text);
+        pointerRange.current = undefined;
+        setPicker({ initialRange: initialRange ?? savedRangeRef.current });
+        onOpen();
+      }}>
+      <Quote size={16} aria-hidden /><span>{label}</span>
+    </button>
+    {picker && createPortal(<ReplyQuotePicker text={text} initialRange={picker.initialRange} onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
+  </>;
+}

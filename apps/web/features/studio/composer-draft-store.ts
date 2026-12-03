@@ -1,4 +1,6 @@
 import type { MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import type { ReasoningEffort } from "@alcuin/sdk";
+import { toggleVoiceHighlight, type ParkedVoiceTranscript, type VoiceCallReview } from "./media/voice-excerpt.ts";
 
 export type SavedPassage = AttachmentPassagePointer & { name: string };
 
@@ -75,54 +77,157 @@ function savedPassage(value: unknown): SavedPassage | null {
   return { attachment_id, name, start, end };
 }
 
-export type SavedRewrite = { kind: "artifact"; name: string; artifact_id: string; version: number; selection: ArtifactSelection };
+export type WebSourceDraft = { query: string; editing: string | null };
 
-function restoredRewrite(sources: unknown): SavedRewrite | null {
-  if (!Array.isArray(sources)) return null;
-  const source = sources.find(item => item?.kind === "artifact");
-  if (!source || typeof source.name !== "string" || typeof source.artifact_id !== "string" ||
-      !Number.isSafeInteger(source.version) || source.version < 1 || !source.selection ||
-      !Number.isSafeInteger(source.selection.start) || !Number.isSafeInteger(source.selection.end)) return null;
-  const { start, end } = source.selection;
-  return { kind: "artifact", name: source.name, artifact_id: source.artifact_id, version: source.version, selection: { start, end } };
+function restoreWebSource(value: unknown): WebSourceDraft | null {
+  if (!value || typeof value !== "object" || !("query" in value) || typeof value.query !== "string" ||
+    !("editing" in value) || (value.editing !== null && typeof value.editing !== "string")) return null;
+  return value.query || value.editing !== null ? { query: value.query, editing: value.editing } : null;
+}
+
+export type QuestionRevision = { runId: string; originalText: string };
+
+function questionSource(value: unknown): QuestionRevision | null {
+  if (!value || typeof value !== "object" || !("runId" in value) || typeof value.runId !== "string" ||
+    !value.runId.trim() || !("originalText" in value) || typeof value.originalText !== "string") return null;
+  // The chip needs a preview only. The editable copy lives in draft.text.
+  return { runId: value.runId, originalText: Array.from(value.originalText.slice(0, 480)).slice(0, 240).join("") };
+}
+
+type ModelSelection = { provider: string; model: string };
+
+function restoredModelSelection(value: unknown): ModelSelection | null {
+  if (!value || typeof value !== "object") return null;
+  if (!("provider" in value) || typeof value.provider !== "string" || !value.provider.trim()) return null;
+  if (!("model" in value) || typeof value.model !== "string" || !value.model.trim()) return null;
+  return { provider: value.provider, model: value.model };
+}
+
+function restoredEffort(value: unknown): ReasoningEffort | null {
+  return value === "none" || value === "low" || value === "medium" || value === "high"
+    || value === "xhigh" || value === "max" ? value : null;
 }
 
 export interface ComposerDraft {
-  reference: ArtifactReferenceMessagePart | null;
-  rewriteSource: SavedRewrite | null;
+  modelSelection: ModelSelection | null;
+  reasoningEffort: ReasoningEffort | null;
+  questionRevision: QuestionRevision | null;
+  webSource: WebSourceDraft | null;
+  citations: DraftCitation[];
   passagePointer: SavedPassage | null;
   passage: AttachmentPassageMessagePart | null;
-  citations: DraftCitation[];
   messages: DraftMessageReference[];
   text: string;
   revision: number;
+  mode: "chat" | "plan";
+  voice: File | null;
+  voiceTranscribed: boolean;
+  voiceReviews: ParkedVoiceTranscript[];
+  reference: ArtifactReferenceMessagePart | null;
+  missingPointers: SourcePointer[];
+  missingSources: string[];
+  attachmentNames: string[];
   memoryOnly: boolean;
 }
 
-export function composerDraftKey(workspaceId: string, agentId: string, threadId: string | null): string {
-  return "alcuin:citation-draft:v1:" + JSON.stringify([workspaceId, agentId, threadId]);
+const composerPrefix = "alcuin:composer:v1:";
+const legacyPrefix = "alcuin:citation-draft:v1:";
+
+function legacyDraftKey(key: string) {
+  return key.startsWith(composerPrefix) ? legacyPrefix + key.slice(composerPrefix.length) : null;
 }
 
-export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { reference: null, rewriteSource: null, passagePointer: null, passage: null, citations: [], messages: [], text: "", revision: 0, memoryOnly: false };
+export function composerDraftKey(workspaceId: string, agentId: string, threadId: string | null): string {
+  return composerPrefix + JSON.stringify([workspaceId, agentId, threadId]);
+}
+
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
+  modelSelection: null, reasoningEffort: null,
+  questionRevision: null, webSource: null, passagePointer: null, passage: null, text: "", revision: 0, mode: "chat", voice: null, voiceTranscribed: false, reference: null,
+  citations: [], messages: [], voiceReviews: [], missingPointers: [], missingSources: [], attachmentNames: [], memoryOnly: false,
+};
+
+export type AttachmentIdentity = { name: string; attachment_id?: string; sha256?: string };
+export type SourcePointer =
+  | ({ kind: "file" } & AttachmentIdentity)
+  | { kind: "unknown"; name: string }
+  | { kind: "artifact"; name: string; artifact_id: string; version: number; selection?: ArtifactSelection | null };
+
+type ActiveFile = { file: AttachmentIdentity; order?: number; matched: boolean };
+type Entry = ComposerDraft & { parkedQuestionDraft?: string; activeFiles?: ActiveFile[]; missingOrder?: number[]; referenceOrder?: number };
+
+function filePointer(file: AttachmentIdentity): Extract<SourcePointer, { kind: "file" }> {
+  return { kind: "file", name: file.name,
+    ...(file.attachment_id ? { attachment_id: file.attachment_id } : {}),
+    ...(file.sha256 ? { sha256: file.sha256 } : {}) };
+}
+
+function sameFile(a: AttachmentIdentity, b: AttachmentIdentity) {
+  return a.name === b.name && a.attachment_id === b.attachment_id && a.sha256 === b.sha256;
+}
+
+function readPointer(value: unknown): SourcePointer | null {
+  // Original drafts recorded names without source identity; only dismissal can resolve them.
+  if (typeof value === "string") return { kind: "unknown", name: value };
+  if (!value || typeof value !== "object" || !("name" in value) || typeof value.name !== "string" || !("kind" in value)) return null;
+  if (value.kind === "unknown") return { kind: value.kind, name: value.name };
+  if (value.kind === "file") {
+    const attachmentId = "attachment_id" in value ? value.attachment_id : undefined;
+    const hash = "sha256" in value ? value.sha256 : undefined;
+    if ((attachmentId !== undefined && typeof attachmentId !== "string") ||
+      (hash !== undefined && typeof hash !== "string")) return null;
+    return filePointer({ name: value.name, attachment_id: attachmentId, sha256: hash });
+  }
+  if (value.kind === "artifact" && "artifact_id" in value && typeof value.artifact_id === "string"
+    && "version" in value && typeof value.version === "number" && Number.isSafeInteger(value.version)) {
+    const source = { kind: value.kind, name: value.name, artifact_id: value.artifact_id, version: value.version } as const;
+    if (!("selection" in value)) return source;
+    const selection = value.selection;
+    if (selection && typeof selection === "object" && "start" in selection && "end" in selection &&
+      typeof selection.start === "number" && Number.isSafeInteger(selection.start) &&
+      typeof selection.end === "number" && Number.isSafeInteger(selection.end)) {
+      return { ...source, selection: { start: selection.start, end: selection.end } };
+    }
+    // Keep the unresolved passage visible even when its persisted offsets are malformed.
+    return { ...source, selection: null };
+  }
+  return null;
+}
+
+function missing(pointers: SourcePointer[]) {
+  return { missingSources: pointers.map((source) => source.name), missingPointers: pointers };
+}
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export function createComposerDraftStore(getStorage: () => DraftStorage | null = () =>
   typeof window === "undefined" ? null : window.sessionStorage) {
-  const entries = new Map<string, ComposerDraft>();
+  const entries = new Map<string, Entry>();
   const listeners = new Set<() => void>();
   let revision = 0;
 
-  function read(key: string): ComposerDraft {
+  function read(key: string): Entry {
     const cached = entries.get(key);
     if (cached) return cached;
-    let draft: ComposerDraft = EMPTY_COMPOSER_DRAFT;
+    let draft: Entry = EMPTY_COMPOSER_DRAFT;
     try {
-      const raw = getStorage()?.getItem(key);
+      const storage = getStorage();
+      const current = storage?.getItem(key);
+      const legacy = current == null ? legacyDraftKey(key) : null;
+      const raw = current ?? (legacy ? storage?.getItem(legacy) : null);
       if (raw) {
-        const data = JSON.parse(raw);
-        if (typeof data?.text === "string") {
-          draft = { ...EMPTY_COMPOSER_DRAFT, rewriteSource: restoredRewrite(data.sources), citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text };
+        const parsed = JSON.parse(raw);
+        const data = legacy ? { mode: "chat", sources: [], ...parsed } : parsed;
+        if (typeof data?.text === "string" && (data.mode === "chat" || data.mode === "plan")
+          && Array.isArray(data.sources)) {
+          const pointers: (SourcePointer | null)[] = data.sources.map(readPointer);
+          if (pointers.some((source) => source === null)) throw new Error("Invalid saved source");
+          draft = { ...EMPTY_COMPOSER_DRAFT, modelSelection: restoredModelSelection(data.modelSelection), reasoningEffort: restoredEffort(data.reasoningEffort), webSource: data.mode === "chat" ? restoreWebSource(data.webSource) : null, citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text, mode: data.mode, missingOrder: pointers.map((_, index) => index), ...missing(pointers.filter((source) => source !== null)) };
+          const source = questionSource(data.questionRevision);
+          if (source && data.mode === "chat" && typeof data.parkedQuestionDraft === "string") {
+            draft = { ...draft, questionRevision: source, parkedQuestionDraft: data.parkedQuestionDraft };
+          }
+          if (legacy) return save(key, draft);
         }
       }
     } catch { /* Draft edits still work if the browser refuses storage. */ }
@@ -130,21 +235,85 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     return draft;
   }
 
-  function save(key: string, draft: ComposerDraft) {
+  function save(key: string, draft: Entry) {
+    const slots = draft.missingPointers.map((pointer, i) => ({ pointer, order: draft.missingOrder?.[i] }));
+    for (const active of draft.activeFiles ?? []) slots.push({ pointer: filePointer(active.file), order: active.order });
+    if (draft.reference) slots.push({ pointer: { kind: "artifact", name: draft.reference.title,
+      artifact_id: draft.reference.artifact_id, version: draft.reference.version,
+      ...(draft.reference.selection ? { selection: { start: draft.reference.selection.start, end: draft.reference.selection.end } } : {}),
+    }, order: draft.referenceOrder });
+    slots.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+    const sources = slots.map((slot) => slot.pointer);
     let memoryOnly = false;
     try {
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
-      if (!draft.text && !draft.rewriteSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length) storage.removeItem(key);
-      else storage.setItem(key, JSON.stringify({ text: draft.text, messages: draft.messages.map(item => item.pointer), sources: draft.rewriteSource ? [draft.rewriteSource] : undefined, passage: draft.passagePointer ?? undefined, citations: draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) }));
+      const legacy = legacyDraftKey(key);
+      if (!draft.modelSelection && !draft.reasoningEffort && !draft.text && !draft.questionRevision && !draft.webSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length && !sources.length && draft.mode === "chat") {
+        // Delete the fallback first so clearing the current key cannot uncover an older draft.
+        if (legacy) storage.removeItem(legacy);
+        storage.removeItem(key);
+      } else {
+        storage.setItem(key, JSON.stringify({ text: draft.text, modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
+          citations: draft.citations.length ? draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) : undefined }));
+        if (legacy) storage.removeItem(legacy);
+      }
     } catch { memoryOnly = true; }
-    entries.set(key, draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly });
+    const saved = draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly };
+    entries.set(key, saved);
+    return saved;
   }
 
   function publish() { listeners.forEach((listener) => listener()); }
-  function update(key: string, patch: Partial<ComposerDraft>) {
-    save(key, { ...read(key), ...patch });
+  function update(key: string, patch: Partial<Entry>, kind: "edit" | "memory" | "resolution" = "edit") {
+    const current = read(key);
+    const next = { ...current, ...patch };
+    // Any source edits during a revision invalidate the submitted snapshot as well.
+    if (kind !== "resolution" && current.questionRevision && patch.revision === undefined) next.revision = ++revision;
+    if (kind === "memory") entries.set(key, next);
+    else save(key, next);
     publish();
+  }
+
+  function setAttachments(key: string, files: AttachmentIdentity[]) {
+    const current = read(key);
+    const previous = [...(current.activeFiles ?? [])];
+    if (files.length === previous.length && files.every((file, i) => sameFile(file, previous[i].file))) return;
+    const pointers = [...current.missingPointers];
+    const orders = [...(current.missingOrder ?? [])];
+    // Reserve unchanged entries first, even when another same-named upload has just completed.
+    const retained = files.map((file) => {
+      const index = previous.findIndex((old) => sameFile(old.file, file));
+      return index >= 0 ? previous.splice(index, 1)[0] : undefined;
+    });
+    const activeFiles: ActiveFile[] = files.map((input, i) => {
+      const file = filePointer(input);
+      let old = retained[i];
+      if (!old) {
+        const index = previous.findIndex(({ file: prior }) => prior.name === file.name &&
+          (!prior.attachment_id || prior.attachment_id === file.attachment_id) && (!prior.sha256 || prior.sha256 === file.sha256));
+        if (index >= 0) old = previous.splice(index, 1)[0];
+      }
+      return old?.matched ? { ...old, file } : { file, matched: false };
+    });
+    // Match the whole queue by ID before using a digest shared by several uploads.
+    const matchers: ((source: AttachmentIdentity, file: AttachmentIdentity) => boolean)[] = [
+      (source, file) => !!file.attachment_id && source.attachment_id === file.attachment_id,
+      (source, file) => !!file.sha256 && source.sha256 === file.sha256,
+      (source, file) => !source.attachment_id && !source.sha256 && source.name === file.name,
+    ];
+    for (const matches of matchers) {
+      for (const active of activeFiles) {
+        if (active.matched) continue;
+        const index = pointers.findIndex((source) => source.kind === "file" && matches(source, active.file));
+        if (index < 0) continue;
+        const [source] = pointers.splice(index, 1);
+        const [order] = orders.splice(index, 1);
+        active.matched = true;
+        if (source.kind === "file" && (source.attachment_id || source.sha256)) active.order = order;
+      }
+    }
+    update(key, { activeFiles, attachmentNames: files.map((file) => file.name), missingOrder: orders, ...missing(pointers) });
   }
 
   return {
@@ -153,29 +322,32 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    promote(from: string, to: string) {
-      if (from === to) return;
-      save(to, read(from));
-      save(from, { ...EMPTY_COMPOSER_DRAFT, revision: ++revision });
-      publish();
+    beginQuestionRevision(key: string, source: QuestionRevision) {
+      const current = read(key);
+      if (current.questionRevision || current.mode !== "chat" || current.webSource || current.passagePointer ||
+        current.citations.length || current.messages.length || current.voice || current.voiceReviews.length ||
+        current.reference || current.missingPointers.length || current.attachmentNames.length) return false;
+      const preview = questionSource(source);
+      if (!preview || !source.originalText.trim()) return false;
+      update(key, { questionRevision: preview, parkedQuestionDraft: current.text, text: source.originalText, revision: ++revision });
+      return true;
+    },
+    cancelQuestionRevision(key: string) {
+      const current = read(key);
+      if (!current.questionRevision) return false;
+      update(key, { citations: [], messages: [], text: current.parkedQuestionDraft ?? "", questionRevision: null, parkedQuestionDraft: undefined, revision: ++revision });
+      return true;
     },
     writeText(key: string, value: string | ((current: string) => string)) {
       const current = read(key);
       const text = typeof value === "function" ? value(current.text) : value;
       if (current.text !== text) update(key, { text, revision: ++revision });
     },
-    setDocument(key: string, reference: ArtifactReferenceMessagePart | null) {
-      const selection = reference?.selection;
-      const rewriteSource: SavedRewrite | null = reference && selection ? {
-        kind: "artifact", name: reference.title, artifact_id: reference.artifact_id, version: reference.version,
-        selection: { start: selection.start, end: selection.end },
-      } : null;
-      update(key, { reference, rewriteSource });
-    },
     stagePassage(key: string, passage: AttachmentPassageMessagePart, replacing?: AttachmentPassagePointer) {
       const current = read(key);
       if (!canStagePassage(current.passagePointer, passage, replacing)) return false;
-      update(key, { passage, passagePointer: savedPassage(passage) });
+      const unchanged = current.passagePointer && samePassage(current.passagePointer, passage);
+      update(key, { passage, passagePointer: savedPassage(passage) }, unchanged ? "resolution" : "edit");
       return true;
     },
     removePassage(key: string, expected: SavedPassage) {
@@ -191,11 +363,27 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (added.length) update(key, { messages: [...current, ...added] });
       return true;
     },
+    stageVerifiedMessage(key: string, snapshot: MessageReferencePart) {
+      const [row] = restoredMessages([snapshot]);
+      if (!row || snapshot.type !== "message_reference" || !snapshot.excerpt.trim() ||
+          Array.from(snapshot.excerpt).length !== snapshot.end - snapshot.start ||
+          !Number.isFinite(Date.parse(snapshot.created_at))) return "invalid";
+      const current = read(key).messages;
+      const source = messagePointerKey(row.pointer);
+      const index = current.findIndex(item => messagePointerKey(item.pointer) === source);
+      if (index === -1 && current.length >= 4) return "full";
+      if (index >= 0 && current[index]!.snapshot?.excerpt === snapshot.excerpt) return "ready";
+      const messages = current.slice();
+      if (index < 0) messages.push({ ...row, snapshot });
+      else messages[index] = { ...messages[index]!, snapshot, failed: false };
+      update(key, { messages }, index < 0 ? "edit" : "resolution");
+      return "ready";
+    },
     resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null) {
       const current = read(key).messages;
       if (!current.includes(expected)) return;
       if (snapshot && messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)) snapshot = null;
-      update(key, { messages: current.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) });
+      update(key, { messages: current.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) }, "resolution");
     },
     replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart) {
       const current = read(key).messages;
@@ -210,7 +398,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       return true;
     },
     retryMessage(key: string, expected: DraftMessageReference) {
-      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failed: false } : item) });
+      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failed: false } : item) }, "resolution");
     },
     removeMessages(key: string, expected: DraftMessageReference[]) {
       update(key, { messages: read(key).messages.filter(item => !expected.includes(item)) });
@@ -226,16 +414,165 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       const { citations } = read(key);
       if (!citations.includes(expected)) return;
       if (snapshot && !sameCitation(expected.pointer, snapshot)) snapshot = null;
-      update(key, { citations: citations.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) });
+      update(key, { citations: citations.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) }, "resolution");
     },
     retryCitation(key: string, pointer: CitationReferencePointer) {
       const { citations } = read(key);
-      update(key, { citations: citations.map(item => sameCitation(item.pointer, pointer) && item.failed ? { ...item, failed: false } : item) });
+      update(key, { citations: citations.map(item => sameCitation(item.pointer, pointer) && item.failed ? { ...item, failed: false } : item) }, "resolution");
     },
     removeCitations(key: string, expected: DraftCitation[]) {
       const current = read(key).citations;
       const citations = current.filter(item => !expected.includes(item));
       if (citations.length !== current.length) update(key, { citations });
+    },
+    setWebSource(key: string, source: WebSourceDraft | null) {
+      if (read(key).mode === "chat") update(key, { webSource: source });
+    },
+    acceptWebSource(key: string, expected: WebSourceDraft) {
+      if (read(key).webSource === expected) update(key, { webSource: null });
+    },
+    setModelControls(key: string, modelSelection: ModelSelection | null, reasoningEffort: ReasoningEffort | null) {
+      const current = read(key);
+      if (current.modelSelection?.provider === modelSelection?.provider && current.modelSelection?.model === modelSelection?.model
+        && current.reasoningEffort === reasoningEffort) return;
+      update(key, { modelSelection, reasoningEffort });
+    },
+    setMode(key: string, mode: ComposerDraft["mode"]) {
+      if (mode === "plan" && read(key).webSource) return;
+      if (read(key).mode !== mode) update(key, { mode });
+    },
+    setVoice(key: string, voice: File | null) {
+      if (read(key).voice !== voice) {
+        update(key, { voice, voiceTranscribed: false }, "memory");
+      }
+    },
+    parkVoice(key: string, excerpt: VoiceCallReview, excludedPositions: number[]) {
+      if (!excerpt.turns.length) return;
+      const current = read(key);
+      const review = { ...excerpt, excludedPositions, id: crypto.randomUUID() };
+      update(key, { voiceReviews: [...current.voiceReviews, review] }, "memory");
+    },
+    correctVoiceTurn(key: string, id: string, position: number, correction: string | undefined) {
+      const current = read(key);
+      const reviews = current.voiceReviews;
+      const review = reviews.find(item => item.id === id);
+      const turn = review?.turns.find(item => item.position === position);
+      if (!review || !turn || turn.correction === correction) return;
+      const turns = review.turns.map(item => item === turn ? { ...item, correction } : item);
+      const voiceReviews = reviews.map(item => item === review ? { ...item, turns } : item);
+      update(key, { voiceReviews }, "memory");
+    },
+    toggleVoiceHighlight(key: string, id: string, position: number) {
+      const current = read(key);
+      const review = current.voiceReviews.find(item => item.id === id);
+      if (!review) return;
+      const updated = toggleVoiceHighlight(review, position);
+      if (updated === review) return;
+      const voiceReviews = current.voiceReviews.map(item => item === review ? updated : item);
+      update(key, { voiceReviews }, "memory");
+    },
+    setVoiceSelection(key: string, id: string, excludedPositions: number[]) {
+      const current = read(key);
+      const index = current.voiceReviews.findIndex(review => review.id === id);
+      if (index < 0) return;
+      const voiceReviews = current.voiceReviews.slice();
+      voiceReviews[index] = { ...voiceReviews[index]!, excludedPositions };
+      update(key, { voiceReviews }, "memory");
+    },
+    consumeVoiceReview(key: string, id: string, append?: (current: string) => string) {
+      const current = read(key);
+      const voiceReviews = current.voiceReviews.filter(review => review.id !== id);
+      if (voiceReviews.length === current.voiceReviews.length) return false;
+      if (append) update(key, { voiceReviews, text: append(current.text), revision: ++revision });
+      else update(key, { voiceReviews }, "memory");
+      return true;
+    },
+    applyTranscript(key: string, voice: File, text: string) {
+      const current = read(key);
+      if (current.voice !== voice) return;
+      update(key, { text, revision: ++revision, voiceTranscribed: true });
+    },
+    setReference(key: string, reference: ArtifactReferenceMessagePart | null) {
+      const current = read(key);
+      if (current.reference === reference) return;
+      const pointers = [...current.missingPointers];
+      const orders = [...(current.missingOrder ?? [])];
+      let referenceOrder = current.reference?.artifact_id === reference?.artifact_id && current.reference?.version === reference?.version ? current.referenceOrder : undefined;
+      if (reference) {
+        const index = pointers.findIndex((source) => source.kind === "artifact" &&
+          source.artifact_id === reference.artifact_id && source.version === reference.version &&
+          source.selection !== null && source.selection?.start === reference.selection?.start &&
+          source.selection?.end === reference.selection?.end);
+        if (index >= 0) {
+          pointers.splice(index, 1);
+          [referenceOrder] = orders.splice(index, 1);
+        }
+      }
+      update(key, { reference, referenceOrder, missingOrder: orders, ...missing(pointers) },
+        pointers.length < current.missingPointers.length ? "resolution" : "edit");
+    },
+    setSelectedRewrite(key: string, reference: ArtifactReferenceMessagePart) {
+      if (!reference.selection) return;
+      const current = read(key);
+      const pointers: SourcePointer[] = [];
+      const orders: number[] = [];
+      let referenceOrder = current.reference?.artifact_id === reference.artifact_id ? current.referenceOrder : undefined;
+      current.missingPointers.forEach((source, i) => {
+        const order = current.missingOrder?.[i];
+        if (source.kind === "artifact" && source.artifact_id === reference.artifact_id && source.selection !== undefined) {
+          referenceOrder ??= order;
+        } else {
+          pointers.push(source);
+          if (order !== undefined) orders.push(order);
+        }
+      });
+      update(key, { reference, referenceOrder, missingOrder: orders, ...missing(pointers) });
+    },
+    replaceMissingReference(key: string, pointer: SourcePointer, reference: ArtifactReferenceMessagePart): boolean {
+      const current = read(key);
+      if (current.reference || pointer.kind !== "artifact" || pointer.selection !== undefined || reference.selection || pointer.artifact_id !== reference.artifact_id ||
+        !Number.isSafeInteger(reference.version) || reference.version <= pointer.version) return false;
+      const index = current.missingPointers.findIndex((source) => source.kind === "artifact" &&
+        source.selection === undefined && source.artifact_id === pointer.artifact_id && source.version === pointer.version && source.name === pointer.name);
+      if (index < 0) return false;
+      const pointers = [...current.missingPointers];
+      const orders = [...(current.missingOrder ?? [])];
+      pointers.splice(index, 1);
+      const [referenceOrder] = orders.splice(index, 1);
+      update(key, { reference, referenceOrder, missingOrder: orders, ...missing(pointers) });
+      return true;
+    },
+    attachmentInsertionIndex(key: string, pointer: SourcePointer): number {
+      const current = read(key);
+      const files = current.activeFiles ?? [];
+      if (pointer.kind !== "file") return files.length;
+      const slot = current.missingPointers.findIndex((source) => source.kind === "file" && sameFile(source, pointer));
+      const order = current.missingOrder?.[slot];
+      if (order === undefined) return files.length;
+      const index = files.findIndex((active) => active.order === undefined || active.order > order);
+      return index < 0 ? files.length : index;
+    },
+    setAttachments,
+    setAttachmentNames(key: string, names: string[]) {
+      setAttachments(key, names.map((name) => ({ name })));
+    },
+    dismissMissing(key: string) {
+      if (read(key).missingSources.length) update(key, { ...missing([]), missingOrder: [], referenceOrder: undefined });
+    },
+    promote(from: string, to: string) {
+      if (from === to) return;
+      const moved = save(to, read(from));
+      const empty = { ...EMPTY_COMPOSER_DRAFT, revision: ++revision };
+      // Retain the durable source if the destination could only be updated in memory.
+      if (moved.memoryOnly) entries.set(from, empty);
+      else save(from, empty);
+      publish();
+    },
+    acceptText(key: string, expectedRevision: number) {
+      const current = read(key);
+      if (current.revision !== expectedRevision) return false;
+      update(key, { ...(current.questionRevision ? { citations: [], messages: [] } : {}), text: current.parkedQuestionDraft ?? "", questionRevision: null, parkedQuestionDraft: undefined, revision: ++revision });
+      return true;
     },
   };
 }

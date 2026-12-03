@@ -79,7 +79,7 @@ test("completed work can be found, filtered, exported, and opened in its origina
   await expect(detail.getByRole("heading", { level: 2, name: run.input, exact: true })).toBeVisible();
   await expect(detail).toContainText("I reviewed the current record for INC-104");
   await expect(detail.getByRole("region", { name: "Sources & evidence", exact: true })).toBeVisible();
-  await detail.getByRole("button", { name: /Sources & evidence/ }).click();
+  await detail.getByRole("region", { name: "Sources & evidence", exact: true }).locator(".citation-sources-toggle").click();
   await expect(detail.locator(".citation-source-list")).toContainText("Active incident");
   await expect(detail).not.toContainText("Using the explicitly bound capability.");
   const timeline = detail.locator(".activity-timeline");

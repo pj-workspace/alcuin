@@ -154,7 +154,7 @@ test("Studio live voice can retry denied microphone permission and releases the 
   const first = await createThread(request, title);
   const other = await createThread(request, "Other voice conversation");
   await page.goto(`/studio?thread=${other}`);
-  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByRole("textbox", { name: /^(Message input|消息输入)$/ })).toBeVisible();
   const row = page.getByRole("button", { name: title, exact: true });
   if (!await row.isVisible()) await page.getByRole("button", { name: zh ? "切换侧栏" : "Toggle sidebar", exact: true }).first().click();
   await row.click();
@@ -270,7 +270,14 @@ test("Studio preserves chosen voice turns as a scoped source after sending and r
   await expect(draft).toHaveValue(initial);
   const prompt = "Summarize the attached source";
   await draft.fill(prompt);
-  await expect(page.locator(".composer").getByText(attachment.name, { exact: true })).toBeVisible();
+  const preview = page.getByRole("button", { name: (zh ? "预览 " : "Preview ") + attachment.name, exact: true });
+  const viewer = page.getByRole("dialog", { name: attachment.name, exact: true });
+  await preview.click();
+  await expect(viewer.locator("pre")).toHaveText(excerpt);
+  await expect(viewer.locator("pre strong")).toHaveCount(0);
+  expect(await viewer.evaluate((element) => element.matches("dialog:modal"))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
   expect(runs).toHaveLength(0);
   const sending = page.waitForResponse((res) => res.url() === `${api}/threads/${id}/runs` && res.request().method() === "POST");
   await page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }).click();
@@ -290,16 +297,22 @@ test("Studio preserves chosen voice turns as a scoped source after sending and r
   ]));
   expect(JSON.stringify(userMessages)).not.toContain(lines[0]);
   await page.reload();
-  const source = page.getByRole("button", { name: (zh ? "下载 " : "Download ") + attachment.name, exact: true });
-  await expect(source).toBeVisible();
+  await preview.click();
+  const passages = viewer.getByRole("radiogroup");
+  await expect(passages.getByRole("radio", { name: lines[1], exact: true })).toBeVisible();
+  await expect(passages.getByRole("radio", { name: lines[2], exact: true })).toBeVisible();
+  await expect(passages).not.toContainText(lines[0]);
+  await viewer.screenshot({ path: info.outputPath("voice-excerpt-sent-preview.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
   const downloading = page.waitForEvent("download");
-  await source.click();
+  await page.getByRole("button", { name: (zh ? "下载 " : "Download ") + attachment.name, exact: true }).click();
   const download = await downloading;
   expect(download.suggestedFilename()).toBe(attachment.name);
   const downloaded = await download.createReadStream();
   const chunks: Buffer[] = [];
   for await (const chunk of downloaded!) chunks.push(Buffer.from(chunk));
-  expect(Buffer.concat(chunks).toString("utf8")).toBe(excerpt);
+  expect(Buffer.concat(chunks)).toEqual(Buffer.from(excerpt, "utf8"));
   await page.screenshot({ path: info.outputPath("voice-excerpt-sent.png"), animations: "disabled" });
   expect(uploads).toHaveLength(1);
   expect(runs).toHaveLength(1);
@@ -317,7 +330,7 @@ test("Studio keeps the chosen excerpt available when the attachment tray is full
   }));
   await page.locator(".composer input[type=file]").setInputFiles(files);
   for (const file of files) {
-    await expect(page.locator(".composer").getByText(file.name, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: (zh ? "预览 " : "Preview ") + file.name, exact: true })).toBeVisible();
   }
   await page.getByRole("button", { name: zh ? "实时语音对话" : "Live voice", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: zh ? "实时语音通话" : "Live voice call" });
@@ -370,7 +383,7 @@ test("Studio parks active voice calls in memory and restores the chosen turns on
   const first = await createThread(request, title);
   const other = await createThread(request, "Other parked voice");
   await page.goto(`/studio?thread=${other}`);
-  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByRole("textbox", { name: /^(Message input|消息输入)$/ })).toBeVisible();
   const row = page.getByRole("button", { name: title, exact: true });
   if (!await row.isVisible()) await page.getByRole("button", { name: zh ? "切换侧栏" : "Toggle sidebar", exact: true }).first().click();
   await row.click();
@@ -847,7 +860,7 @@ test("Studio carries shift handover highlights from a live call into its saved s
   const other = await createThread(request, words.other);
   const thread = await createThread(request, words.title);
   await page.goto(`/studio?thread=${other}`);
-  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByRole("textbox", { name: /^(Message input|消息输入)$/ })).toBeVisible();
   const threadButton = page.getByRole("button", { name: words.title, exact: true }).first();
   if (!await threadButton.isVisible()) await page.getByRole("button", { name: zh ? "切换侧栏" : "Toggle sidebar", exact: true }).first().click();
   await threadButton.click();

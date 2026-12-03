@@ -1,0 +1,91 @@
+.widthProbe {
+  position: absolute;
+  grid-column: 2 / 3;
+  grid-row: 1;
+  inset-inline: var(--composer-text-inset);
+  inset-block-start: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+  font: var(--composer-writing-font);
+  white-space: pre;
+}
+.widthProbe > span { display: block; width: max-content; }
+
+.expand, .done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+.expand {
+  position: absolute;
+  inset: 5px 7px auto auto;
+  width: 34px;
+  height: 34px;
+}
+.expand:hover, .done:hover { color: var(--ink); background: var(--panel-hover); }
+.expand:focus-visible, .done:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.dialog {
+  box-sizing: border-box;
+  width: min(760px, calc(100% - 40px));
+  height: min(620px, 78dvh);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface-strong);
+  color: var(--ink);
+  box-shadow: 0 18px 72px color-mix(in srgb, var(--ink) 13%, transparent);
+}
+.dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.dialog::backdrop { background: rgb(20 21 19 / .27); }
+.dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px 12px 24px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.dialog h2 { margin: 0; font: 600 15px/1.45 var(--font-ui); }
+.done { gap: 7px; min-height: 36px; padding: 4px 10px; font: 500 14px/1.4 var(--font-ui); }
+.editor {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 20px clamp(20px, 4vw, 48px) 28px;
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: 0 0 18px 18px;
+  background: transparent;
+  color: var(--ink);
+  caret-color: var(--ultramarine);
+  font: 400 17px/1.75 var(--font-ui);
+  overscroll-behavior: contain;
+}
+@media (max-width: 700px) {
+  .expand { width: 44px; height: 44px; inset: 0 3px auto auto; }
+  .dialog {
+    --editor-height: min(620px, calc(var(--visible-height, 100dvh) - 16px));
+    width: calc(100% - 16px);
+    height: var(--editor-height);
+    inset-block: calc(var(--visible-top, 0px) + (var(--visible-height, 100dvh) - var(--editor-height)) / 2) auto;
+    margin: 0 auto;
+  }
+  .dialog header { padding: 4px 6px 4px 18px; }
+  .done { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dialog[open], .expand { animation: appear 160ms ease-out; }
+  @keyframes appear { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+}

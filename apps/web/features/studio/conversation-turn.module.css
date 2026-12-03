@@ -1,0 +1,247 @@
+.turn :global(.user-turn) { flex-direction: column; align-items: flex-end; margin-block-end: 20px; }
+.turn :global(.user-turn):has(.revise) { margin-block-end: 4px; }
+.revise {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  margin-top: 2px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  font: 500 12px/1.3 var(--font-ui);
+}
+.revise:enabled:hover, .revise:focus-visible { color: var(--ink); background: var(--panel); }
+.revise:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
+.revise:disabled { visibility: hidden; }
+@media (hover: hover) and (pointer: fine) {
+  .turn :global(.user-turn):not(:hover):not(:focus-within) .revise { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .revise { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .revise { transition: opacity 160ms ease, background-color 160ms ease; }
+}
+
+.followup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-block: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.followup:is(:hover, :focus-visible) { color: var(--ink); text-decoration: underline; }
+@media (pointer: coarse) { .followup { min-height: 44px; } }
+
+.turn :global(.user-message) {
+  min-inline-size: 0;
+  max-inline-size: min(84%, 58ch);
+  padding: 12px 17px;
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface-strong));
+  border-color: transparent;
+  border-radius: 19px 19px 6px 19px;
+}
+
+.turn :global(.user-message) > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.turn :global(.assistant-output) {
+  max-inline-size: min(100%, 72ch);
+  font-size: 16px;
+}
+
+.turn :global(.assistant-output .markdown-content) {
+  line-height: 1.76;
+}
+
+.turn :global(.assistant-output .markdown-content :is(h1, h2, h3)) {
+  text-wrap: balance;
+  letter-spacing: -.022em;
+}
+
+.turn :global(.assistant-output .markdown-content h1) {
+  margin-block: 1.15em .48em;
+  font-size: clamp(1.5em, 2.4vw, 1.72em);
+  line-height: 1.26;
+}
+.turn :global(.assistant-output .markdown-content h2) {
+  margin-block: 1.35em .48em;
+  font-size: 1.35em;
+}
+.turn :global(.assistant-output .markdown-content h3) {
+  margin-block: 1.15em .45em;
+  font: 620 1.08em/1.45 var(--font-ui);
+}
+
+.turn :global(.assistant-output .markdown-content) > :is(ol, ul) > li + li {
+  margin-block-start: .42em;
+}
+.turn :global(.assistant-output .markdown-content blockquote) {
+  margin-inline: 0;
+  padding-inline-start: 1em;
+}
+.turn :global(.assistant-output .markdown-content) > p + p { margin-block-start: .85em; }
+.turn :global(.assistant-actions) {
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  margin-block-start: 8px;
+  margin-inline-start: -6px;
+}
+.turn :global(.assistant-actions button) {
+  gap: 5px;
+  min-height: 32px;
+  padding-inline: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.turn :global(.assistant-actions button:focus-visible),
+.followup:focus-visible {
+  color: var(--ink);
+  outline: 2px solid var(--ultramarine);
+  outline-offset: 1px;
+}
+.turn :global(.assistant-actions .reply-copy[data-copied]) { color: var(--success); }
+.turn :global(.reply-action-error) { color: var(--danger); font-size: 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .turn :global(.assistant-actions :is(.reply-copy)) {
+    position: relative;
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+    border-radius: 8px;
+  }
+  .turn :global(.assistant-actions :is(.reply-copy) > span) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+.turn :global(.run-brainstorm) { margin-block-end: 10px; }
+.turn :global(.assistant-output .markdown-content) > :first-child { margin-block-start: 0; }
+.turn :global(.assistant-output .markdown-content blockquote) {
+  border-inline-start: 2px solid var(--line);
+  color: var(--muted);
+}
+@media (hover: hover) and (pointer: fine) {
+  .turn:not(:last-of-type):not(:hover):not(:focus-within) :global(.assistant-actions):not(:has([aria-expanded="true"])) {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .turn :global(.assistant-actions) { transition: opacity 150ms ease; }
+}
+
+.turn :global(.brainstorm-collapse-inner) { max-block-size: min(18rem, 34dvh); }
+.turn :global(.tool-step-label) {
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.turn :global(.brainstorm-steps) { margin-inline-start: 0; padding-inline-start: 28px; }
+.turn :global(.brainstorm-node) { inset-inline-start: -28px; }
+.turn :global(.brainstorm-step:last-child) { padding-block-end: 2px; }
+.turn :global(.brainstorm-node.tool.success) { color: var(--muted); border-color: var(--line); }
+
+
+.turn :global(.brainstorm-toggle) {
+  height: auto;
+  min-height: 32px;
+  padding-inline: 4px 8px;
+  margin-inline-start: -4px;
+  border-radius: 7px;
+}
+
+.turn :global(.brainstorm-toggle:focus-visible) {
+  outline: 2px solid var(--ultramarine);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .turn :global(.brainstorm-toggle:hover) { background: var(--panel); }
+}
+
+@media (max-width: 700px) {
+  .turn :global(.user-message) { max-inline-size: 92%; padding: 10px 14px; }
+  .turn :global(.assistant-actions) { margin-inline-start: 0; }
+}
+
+@media (pointer: coarse) {
+  .turn :global(.brainstorm-toggle),
+  .turn :global(.assistant-actions button) { min-height: 44px; }
+  .turn :global(.assistant-actions button) { min-inline-size: 44px; font-size: 13px; }
+}
+
+@keyframes actions-appear {
+  from { opacity: .5; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .turn :global(.reply-copy[data-copied] svg) { animation: actions-appear 160ms var(--ease-out); }
+  .turn[data-active] :global(.assistant-actions) { animation: actions-appear 180ms var(--ease-out); }
+  .turn :global(.assistant-actions button) { transition: color 140ms ease, background-color 140ms ease; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn :global(.brainstorm-collapse),
+  .turn :global(.brainstorm-steps),
+  .turn :global(.brainstorm-chevron) { transition: none; }
+  .turn :global(.brainstorm-step),
+  .turn :global(.brainstorm-label),
+  .turn[data-active] :global(.agent-turn-content),
+  .turn :global(.assistant-output.streaming)::after { animation: none; }
+}
+
+.webSource { display: grid; gap: 3px; min-width: 0; margin-block-end: 6px; }
+.webSourceLabel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.webSourceLabel svg { flex: none; }
+.webOutcome { border-inline-start: 1px solid var(--line); padding-inline-start: 7px; }
+.webTerms { overflow-wrap: anywhere; color: var(--ink); font-size: 13px; line-height: 1.5; }
+.webSource:has(.webTerms) { padding-block-end: 7px; border-bottom: 1px solid var(--line-soft); }
+
+.turn :global(.citation-sources > .citation-sources-toggle) {
+  min-block-size: 32px;
+  padding-inline: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  color: var(--ink);
+  background: var(--surface);
+}
+.turn :global(.citation-sources > .citation-sources-toggle[aria-expanded="true"]) {
+  border-color: var(--line);
+  background: var(--panel);
+}
+.turn :global(.citation-sources > .citation-sources-toggle:focus-visible) {
+  outline: 2px solid var(--ultramarine);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .turn :global(.citation-sources > .citation-sources-toggle:hover),
+  .turn :global(.assistant-actions button:enabled:hover) {
+    color: var(--ink);
+    background: var(--panel);
+  }
+}
+@media (pointer: coarse) {
+  .turn :global(.citation-sources > .citation-sources-toggle) { min-block-size: 44px; }
+}

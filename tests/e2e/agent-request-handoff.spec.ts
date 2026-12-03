@@ -74,6 +74,7 @@ for (const kind of ["question", "approval"] as const) {
     await capture(page, info, kind + "-pending-conversation");
 
     const note = question ? "Engineering managers will read this report." : "The incident owner requested review before any change.";
+    await target.getByRole("button", { name: question ? label("Add details", "补充说明") : label("Add a reason", "添加原因") }).click();
     await target.getByRole("textbox").fill(note);
     const saved = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === decisionPath);
     await target.getByRole("button", { name: question
@@ -218,6 +219,7 @@ test("a decision in another tab clears the waiting record while its detail stays
   await other.goto(destination.href);
   const otherCard = other.locator(`.agent-question[data-question-id="${inputId}"]`);
   const answer = "Readers are incident reviewers.";
+  await otherCard.getByRole("button", { name: "Add details" }).click();
   await otherCard.getByRole("textbox").fill(answer);
   await otherCard.getByRole("button", { name: "Answer and continue", exact: true }).click();
   await expect(otherCard).toHaveAttribute("data-state", "answered");

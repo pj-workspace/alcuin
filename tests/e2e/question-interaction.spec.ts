@@ -77,6 +77,10 @@ test("question drafts survive switching threads and reloading; a chosen and edit
   await expect(question).toBeVisible();
   await question.getByRole("radio", { name: "Management" }).check();
   const answer = question.getByRole("textbox", { name: "Your answer or additional details" });
+  await expect(answer).toHaveCount(0);
+  await expect(question.getByRole("button", { name: "Answer and continue" })).toBeEnabled();
+  await question.getByRole("button", { name: "Add details" }).click();
+  await expect(answer).toBeFocused();
   await expect(answer).toHaveValue("Management");
   const edited = "Management. Keep the report concise.";
   const composerText = "Separate follow-up for the report";
@@ -110,7 +114,8 @@ test("question drafts survive switching threads and reloading; a chosen and edit
   await composer.fill("Ask my audience before preparing a second report");
   await composer.press("Enter");
   await expect(question).toBeVisible();
-  await expect(answer).toHaveValue("");
+  await expect(answer).toHaveCount(0);
+  await question.getByRole("button", { name: "Add details" }).click();
   await answer.fill(otherAnswer);
   const secondKey = await questionDraftKey(page);
   await expectEncryptedDraft(page, secondKey, otherAnswer);
@@ -119,6 +124,7 @@ test("question drafts survive switching threads and reloading; a chosen and edit
   await page.goBack();
   await expect(page).toHaveURL(firstUrl);
   await expect(answer).toHaveValue(edited);
+  await expect(composer).toHaveValue(composerText);
   await page.goForward();
   await expect(page).toHaveURL(secondUrl);
   await expect(answer).toHaveValue(otherAnswer);
@@ -126,6 +132,7 @@ test("question drafts survive switching threads and reloading; a chosen and edit
   await expect(page).toHaveURL(firstUrl);
   await page.reload();
   await expect(answer).toHaveValue(edited);
+  await expect(composer).toHaveValue(composerText);
   await goToQuestion.click();
   await expect(answer).toBeFocused();
   await expectQuestionInConversation(question);
@@ -138,9 +145,8 @@ test("question drafts survive switching threads and reloading; a chosen and edit
   await expect(answer).toHaveValue(edited);
   await page.reload();
   await expect(answer).toHaveValue(edited);
-  await composer.fill(composerText);
   expect(submits).toBe(1);
-  await question.getByRole("button", { name: "Answer and continue", exact: true }).click();
+  await answer.press("Control+Enter");
   const receipt = page.getByRole("region", { name: "Your answer", exact: true });
   await expect(receipt).toContainText("Management. Keep the report concise.");
   await expect(receipt.getByRole("heading")).toBeFocused();
@@ -176,10 +182,13 @@ test("explicit skip remains visible in Chinese dark mode with reduced motion", a
   await expect(question.getByRole("button", { name: "回答并继续", exact: true })).toBeDisabled();
   await expect(question.getByRole("heading")).toBeInViewport({ ratio: 1 });
   await expect(question.locator(".agent-question-prompt")).toHaveText("这份报告主要写给谁看？");
+  await capture(testInfo, question, "question-options-dark");
   await capture(testInfo, page, "question-pending-dark-chat");
   const answer = question.getByRole("textbox");
   const goToQuestion = page.getByRole("button", { name: "前往回答", exact: true });
   await goToQuestion.click();
+  await expect(question.locator(".agent-question-prompt")).toBeFocused();
+  await question.getByRole("button", { name: "补充说明" }).click();
   await expect(answer).toBeFocused();
   await expectQuestionInConversation(question);
   await capture(testInfo, page, "question-focused-dark-chat");
@@ -212,6 +221,7 @@ test("explicit skip remains visible in Chinese dark mode with reduced motion", a
 
 test("replacing a recoverable draft with sensitive input keeps it in memory only", async ({ page }) => {
   const question = await openPendingQuestion(page);
+  await question.getByRole("button", { name: "Add details" }).click();
   const answer = question.getByRole("textbox");
   const key = await questionDraftKey(page);
   const initial = "Prepare this for executives";
@@ -230,7 +240,8 @@ test("replacing a recoverable draft with sensitive input keeps it in memory only
   await page.goBack();
   await expect(answer).toHaveValue(sensitive);
   await page.reload();
-  await expect(answer).toHaveValue("");
+  await expect(question.getByRole("button", { name: "Add details" })).toBeVisible();
+  await expect(answer).toHaveCount(0);
   await expect(question.getByRole("button", { name: "Answer and continue", exact: true })).toBeDisabled();
 });
 
@@ -247,6 +258,7 @@ async function openPendingQuestion(page: Page) {
 
 test("stopping a Run while waiting clears its unsent answer", async ({ page }) => {
   const question = await openPendingQuestion(page);
+  await question.getByRole("button", { name: "Add details" }).click();
   const key = await questionDraftKey(page);
   const answer = "Draft for a report that will be cancelled";
   await question.getByRole("textbox").fill(answer);
@@ -267,6 +279,7 @@ test("stopping a Run while waiting clears its unsent answer", async ({ page }) =
 
 test("the server receipt recovers an accepted answer after its response is lost", async ({ page }) => {
   const question = await openPendingQuestion(page);
+  await question.getByRole("button", { name: "Add details" }).click();
   const key = await questionDraftKey(page);
   const answer = "Design team and engineering leads";
   await question.getByRole("textbox").fill(answer);
@@ -312,6 +325,7 @@ test("can recover the original encrypted answer after a temporary browser storag
   const answer = question.getByRole("textbox");
   const content = "Review token usage with the product owners.";
   const key = await questionDraftKey(page);
+  await question.getByRole("button", { name: "Add details" }).click();
   await answer.fill(content);
   await expectEncryptedDraft(page, key, content);
   const ciphertext = await storedDraft(page, key);

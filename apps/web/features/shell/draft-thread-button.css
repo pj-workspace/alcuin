@@ -1,0 +1,26 @@
+.thread-row .sidebar-draft-marker {
+  position: absolute;
+  right: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 160ms ease, visibility 0s linear 160ms;
+}
+
+.thread-row .sidebar-draft-marker[data-visible="true"] {
+  position: static;
+  flex: none;
+  margin-inline-start: auto;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-row .sidebar-draft-marker { transition: none; }
+}

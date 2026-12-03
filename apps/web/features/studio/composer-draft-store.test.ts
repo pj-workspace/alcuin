@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { ArtifactReferenceMessagePart } from "@alcuin/contracts";
 import { composerDraftKey, createComposerDraftStore } from "./composer-draft-store.ts";
 
 const key = composerDraftKey("workspace", "agent", null);
 const thread = composerDraftKey("workspace", "agent", "thread");
+const part: ArtifactReferenceMessagePart = {
+  type: "artifact_reference", artifact_id: "id", title: "Doc", content: "private excerpt",
+  version: 1, content_type: "text/markdown", source_run_id: "run", sha256: "hash",
+};
 function fixture() {
   const contents = new Map<string, string>();
   const storage = () => ({
@@ -13,6 +18,111 @@ function fixture() {
   });
   return { contents, store: createComposerDraftStore(storage), reload: () => createComposerDraftStore(storage) };
 }
+
+test("promoting a draft retains media and CAS identity, then isolates new edits", () => {
+  const { store } = fixture();
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => { notifications++; });
+  store.writeText(key, "hello");
+  const revision = store.read(key).revision;
+  const file = new File(["clip"], "voice.ogg");
+  store.setVoice(key, file);
+  store.setReference(key, part);
+  store.setAttachmentNames(key, ["file.pdf"]);
+  store.setMode(key, "plan");
+  store.promote(key, thread);
+  assert.equal(store.read(thread).revision, revision);
+  assert.equal(store.read(thread).reference, part);
+  assert.equal(store.read(thread).voice, file);
+  assert.equal(store.read(key).voice, null);
+  assert.equal(store.acceptText(key, revision), false);
+  assert.equal(store.acceptText(thread, revision), true);
+  assert.equal(store.read(thread).voice, file);
+  store.writeText(thread, (text) => text + "hello");
+  assert.equal(store.acceptText(thread, revision), false);
+  assert.equal(store.read(thread), store.read(thread));
+  assert.equal(notifications, 8);
+  unsubscribe();
+  store.setVoice(thread, null);
+  assert.equal(notifications, 8);
+});
+
+test("reload restores only text, mode, and missing source names, preserving multiplicity", () => {
+  const { contents, store, reload } = fixture();
+  store.writeText(key, "a draft");
+  store.setMode(key, "plan");
+  store.setVoice(key, new File(["clip"], "private.ogg"));
+  store.setReference(key, part);
+  store.setAttachmentNames(key, ["file.pdf", "file.pdf"]);
+  assert.doesNotMatch(contents.get(key)!, /private|source_run_id/);
+  const cold = reload();
+  assert.deepEqual(cold.read(key).missingSources, ["file.pdf", "file.pdf", "Doc"]);
+  assert.equal(cold.read(key).text, "a draft");
+  assert.equal(cold.read(key).mode, "plan");
+  assert.equal(cold.read(key).voice, null);
+  assert.equal(cold.read(key).reference, null);
+  cold.setAttachmentNames(key, ["other"]);
+  cold.setAttachmentNames(key, ["other", "file.pdf"]);
+  cold.setAttachmentNames(key, ["other", "file.pdf"]);
+  assert.deepEqual(cold.read(key).missingSources, ["file.pdf", "Doc"]);
+  cold.setReference(key, part);
+  assert.deepEqual(cold.read(key).missingSources, ["file.pdf"]);
+  cold.dismissMissing(key);
+  assert.deepEqual(cold.read(key).missingSources, []);
+  assert.deepEqual(reload().read(key).missingSources, ["other", "file.pdf", "Doc"]);
+});
+
+test("voice reviews follow only their conversation, retain independent selections, and never enter storage", () => {
+  const { store, contents, reload } = fixture();
+  const first = {
+    startedAt: "2026-12-01T02:30:00Z", model: "test-model",
+    turns: [{ position: 1, role: "user" as const, text: "private remark" }],
+  };
+  store.parkVoice(key, { ...first, highlightedPositions: [1] }, [1]);
+  store.parkVoice(key, { ...first, turns: [{ ...first.turns[0], text: "second session" }] }, []);
+  const [a, b] = store.read(key).voiceReviews;
+  assert.notEqual(a!.id, b!.id);
+  assert.equal(contents.size, 0);
+  store.promote(key, thread);
+  assert.equal(store.read(key).voiceReviews.length, 0);
+  assert.deepEqual(store.read(thread).voiceReviews.map(review => review.id), [a!.id, b!.id]);
+  for (const other of [composerDraftKey("other", "agent", "thread"), composerDraftKey("workspace", "other", "thread")]) {
+    assert.equal(store.read(other).voiceReviews.length, 0);
+    store.toggleVoiceHighlight(other, a!.id, 1);
+    assert.equal(store.consumeVoiceReview(other, b!.id), false);
+  }
+  assert.deepEqual(store.read(thread).voiceReviews[0]!.highlightedPositions, [1]);
+  store.toggleVoiceHighlight(thread, a!.id, 1);
+  store.toggleVoiceHighlight(thread, b!.id, 1);
+  const marked = store.read(thread);
+  store.toggleVoiceHighlight(thread, b!.id, 999);
+  assert.equal(store.read(thread), marked);
+  assert.deepEqual(marked.voiceReviews[0]!.highlightedPositions ?? [], []);
+  assert.deepEqual(marked.voiceReviews[1]!.highlightedPositions, [1]);
+  assert.deepEqual(marked.voiceReviews[1]!.excludedPositions, []);
+  store.correctVoiceTurn(thread, a!.id, 1, "corrected remark");
+  assert.equal(store.read(thread).voiceReviews[0]!.turns[0]!.correction, "corrected remark");
+  assert.deepEqual(store.read(thread).voiceReviews[0]!.excludedPositions, [1]);
+  assert.equal(store.read(thread).voiceReviews[1]!.turns[0]!.correction, undefined);
+  store.correctVoiceTurn(thread, a!.id, 1, undefined);
+  assert.equal(store.read(thread).voiceReviews[0]!.turns[0]!.text, "private remark");
+  assert.equal(store.read(thread).voiceReviews[0]!.turns[0]!.correction, undefined);
+  store.correctVoiceTurn(thread, b!.id, 1, "corrected remark");
+  store.setVoiceSelection(thread, b!.id, [1]);
+  store.setVoiceSelection(thread, a!.id, []);
+  assert.deepEqual(store.read(thread).voiceReviews.map(review => review.excludedPositions), [[], [1]]);
+  store.writeText(thread, "my draft");
+  const previousRevision = store.read(thread).revision;
+  assert.equal(store.consumeVoiceReview(thread, a!.id, current => current + "\nchosen speech"), true);
+  assert.equal(store.consumeVoiceReview(thread, a!.id, () => "stale"), false);
+  assert.equal(store.acceptText(thread, previousRevision), false);
+  assert.equal(store.read(thread).text, "my draft\nchosen speech");
+  assert.deepEqual(store.read(thread).voiceReviews.map(review => review.id), [b!.id]);
+  assert.doesNotMatch(contents.get(thread)!, /private remark|second session|corrected remark|test-model|excludedPositions|highlightedPositions/);
+  assert.equal(reload().read(thread).voiceReviews.length, 0);
+  assert.equal(store.consumeVoiceReview(thread, b!.id), true);
+  assert.equal(store.read(thread).voiceReviews.length, 0);
+});
 
 test("citation drafts save only ordered event pointers and ignore stale lookups and acknowledgements", () => {
   const { store, contents, reload } = fixture();
@@ -41,15 +151,109 @@ test("citation drafts save only ordered event pointers and ignore stale lookups 
   assert.equal(reload().read(thread).citations.every(item => !item.snapshot && !item.failed), true);
 });
 
-test("promotes the first input into its created thread and isolates later edits", () => {
+test("blocked session storage leaves a usable memory draft and exposes its status", () => {
+  const store = createComposerDraftStore(() => { throw Error("blocked"); });
+  store.writeText(key, "retained");
+  assert.equal(store.read(key).memoryOnly, true);
+  assert.equal(store.read(key).text, "retained");
+  assert.notEqual(key, composerDraftKey("workspace", "agent", "null"));
+});
+
+test("a Canvas reference requires the same artifact and version, independent of display name", () => {
   const { store, reload } = fixture();
-  store.writeText(key, "first question");
-  const revision = store.read(key).revision;
-  store.promote(key, thread);
-  assert.equal(store.read(thread).revision, revision);
-  store.writeText(key, "different conversation");
-  assert.equal(reload().read(thread).text, "first question");
-  assert.equal(reload().read(key).text, "different conversation");
+  store.setReference(key, part);
+  const cold = reload();
+  cold.setAttachmentNames(key, [part.title]);
+  cold.setReference(key, { ...part, version: part.version + 1 });
+  assert.deepEqual(cold.read(key).missingSources, [part.title]);
+  cold.setReference(key, { ...part, artifact_id: "other" });
+  assert.deepEqual(cold.read(key).missingSources, [part.title]);
+  cold.setReference(key, { ...part, title: "Renamed" });
+  assert.deepEqual(cold.read(key).missingSources, []);
+});
+
+test("same-named Canvas sources cannot replace files and legacy untyped names require acknowledgement", () => {
+  const { store, contents, reload } = fixture();
+  store.setAttachmentNames(thread, [part.title]);
+  contents.set(key, JSON.stringify({ text: "old", mode: "chat", sources: [part.title] }));
+  const cold = reload();
+  cold.setReference(thread, part);
+  assert.deepEqual(cold.read(thread).missingSources, [part.title]);
+  cold.setReference(key, part);
+  cold.setAttachmentNames(key, [part.title]);
+  assert.deepEqual(cold.read(key).missingSources, [part.title]);
+  cold.setReference(key, null);
+  cold.setAttachmentNames(key, []);
+  const again = reload();
+  assert.deepEqual(again.read(key).missingSources, [part.title]);
+  again.dismissMissing(key);
+  assert.deepEqual(again.read(key).missingSources, []);
+});
+
+test("upload completion persists only identity fields and a wrong same-named replacement stays unresolved", () => {
+  const { store, contents, reload } = fixture();
+  const file = { name: "report.pdf", attachment_id: "first", sha256: "original", url: "secret-url" };
+  store.setAttachments(key, [{ name: file.name }]);
+  store.setAttachments(key, [file]);
+  assert.doesNotMatch(contents.get(key)!, /secret-url|url/);
+  const cold = reload();
+  const expected = [{ kind: "file", name: file.name, attachment_id: "first", sha256: "original" }];
+  assert.deepEqual(cold.read(key).missingPointers, expected);
+  assert.equal(cold.read(key).missingPointers, cold.read(key).missingPointers);
+  cold.setAttachments(key, [{ name: file.name }]);
+  cold.setAttachments(key, [{ name: file.name, attachment_id: "wrong", sha256: "different" }]);
+  assert.deepEqual(cold.read(key).missingPointers, expected);
+  cold.setAttachments(key, [{ name: "renamed.pdf", attachment_id: "replacement", sha256: "original" }]);
+  assert.deepEqual(cold.read(key).missingPointers, []);
+});
+
+test("restoring duplicate identities consumes one slot per attachment and retains order across retries", () => {
+  const { store, reload } = fixture();
+  const a = { name: "same", attachment_id: "a", sha256: "a-hash" };
+  const b = { name: "same", attachment_id: "b", sha256: "b-hash" };
+  const files = [a, b, a].map((file) => ({ kind: "file", ...file }));
+  store.setAttachments(key, [a, b, a]);
+  const cold = reload();
+  cold.setAttachments(key, [b]);
+  assert.deepEqual(cold.read(key).missingPointers, [files[0], files[2]]);
+  assert.deepEqual(reload().read(key).missingPointers, files);
+  cold.setAttachments(key, [b, a]);
+  cold.setAttachments(key, [a, b]);
+  assert.deepEqual(cold.read(key).missingPointers, [files[2]]);
+  cold.setAttachments(key, [a, b, a]);
+  assert.deepEqual(cold.read(key).missingPointers, []);
+  assert.deepEqual(reload().read(key).missingPointers, files);
+});
+
+test("identical content preserves exact IDs before assigning replacement uploads", () => {
+  const { store, reload } = fixture();
+  const file = (id: string) => ({ name: "same", sha256: "same-hash", attachment_id: id });
+  store.setAttachments(key, [file("a"), file("b")]);
+  const cold = reload();
+  cold.setAttachments(key, [file("replacement"), file("a")]);
+  assert.deepEqual(reload().read(key).missingPointers.map((source) =>
+    source.kind === "file" && source.attachment_id), ["a", "replacement"]);
+});
+
+test("explicit reference replacement consumes only the selected older version in its original position", () => {
+  const { contents, reload } = fixture();
+  const pointer = { kind: "artifact" as const, name: part.title, artifact_id: part.artifact_id, version: 1 };
+  const newer = { ...part, version: 3, title: "Updated" };
+  const other = { ...pointer, version: 3 };
+  contents.set(key, JSON.stringify({ text: "", mode: "chat", sources: [pointer, other] }));
+  const cold = reload();
+  for (const invalid of [part, { ...newer, version: 0 }, { ...newer, artifact_id: "different" }]) {
+    assert.equal(cold.replaceMissingReference(key, pointer, invalid), false);
+  }
+  assert.equal(cold.replaceMissingReference(key, pointer, newer), true);
+  assert.equal(cold.read(key).reference, newer);
+  assert.deepEqual(cold.read(key).missingPointers, [other]);
+  assert.deepEqual(reload().read(key).missingPointers, [{ ...pointer, version: 3, name: "Updated" }, other]);
+  assert.equal(cold.replaceMissingReference(key, other, { ...newer, version: 4 }), false);
+  cold.setReference(key, null);
+  assert.equal(cold.replaceMissingReference(key, pointer, newer), false);
+  cold.dismissMissing(key);
+  assert.equal(cold.replaceMissingReference(key, other, { ...newer, version: 4 }), false);
 });
 
 test("passage drafts retain the editable question and persist only a scoped source pointer", () => {
@@ -85,6 +289,7 @@ test("confirmed passage replacement is atomic and applies only to the indicated 
   const second = { ...first, start: 10, end: 14 };
   const third = { ...first, attachment_id: "b" };
   store.writeText(thread, "My question");
+  store.setAttachments(thread, [{ name: "another.txt" }]);
   store.stagePassage(thread, first);
   const observed: unknown[] = [];
   const unsubscribe = store.subscribe(() => observed.push(store.read(thread).passage));
@@ -96,28 +301,124 @@ test("confirmed passage replacement is atomic and applies only to the indicated 
   const saved = reload().read(thread);
   assert.equal(saved.passagePointer?.start, 10);
   assert.equal(saved.text, "My question");
+  assert.deepEqual(saved.missingSources, ["another.txt"]);
   store.removePassage(thread, store.read(thread).passagePointer!);
   assert.equal(store.stagePassage(thread, third, second), false);
   assert.equal(store.read(thread).passagePointer, null);
   unsubscribe();
 });
 
-test("rewrite drafts persist scoped version and offsets while keeping document text in memory", () => {
+test("passage drafts recover only matching saved offsets and cannot be upgraded to whole documents", () => {
   const { store, contents, reload } = fixture();
-  const reference = {
-    type: "artifact_reference" as const, artifact_id: "artifact", title: "Notice", version: 3,
-    selection: { start: 0, end: 4 }, content: "Private source text", sha256: "",
-    content_type: "text/markdown" as const, source_run_id: "run",
-  };
-  store.setDocument(thread, reference);
-  assert.equal(store.read(thread).reference, reference);
-  assert.doesNotMatch(contents.get(thread)!, /Private source text/);
-  assert.equal(reload().read(thread).reference, null);
-  assert.deepEqual(reload().read(thread).rewriteSource, {
-    kind: "artifact", artifact_id: "artifact", name: "Notice", version: 3, selection: { start: 0, end: 4 },
+  const selection = { start: 1, end: 4, text: "private excerpt" };
+  store.setReference(key, { ...part, selection });
+  assert.doesNotMatch(contents.get(key)!, /private|source_run_id/);
+  const cold = reload();
+  const pointer = cold.read(key).missingPointers[0]!;
+  assert.deepEqual(pointer, { kind: "artifact", name: part.title, artifact_id: part.artifact_id, version: 1, selection: { start: 1, end: 4 } });
+  assert.equal(cold.replaceMissingReference(key, pointer, { ...part, version: 2 }), false);
+  cold.setReference(key, part);
+  assert.equal(cold.read(key).missingPointers.length, 1);
+  cold.setReference(key, { ...part, selection: { start: 2, end: 4 } });
+  assert.equal(cold.read(key).missingPointers.length, 1);
+  cold.setReference(key, { ...part, selection });
+  assert.deepEqual(cold.read(key).missingPointers, []);
+});
+
+test("malformed passage pointers preserve draft instructions and require explicit dismissal", () => {
+  const { contents, reload } = fixture();
+  contents.set(key, JSON.stringify({ text: "rewrite", mode: "chat", sources: [
+    { kind: "artifact", name: part.title, artifact_id: part.artifact_id, version: 1, selection: {} },
+  ] }));
+  const cold = reload();
+  const pointer = cold.read(key).missingPointers[0]!;
+  assert.equal(cold.read(key).text, "rewrite");
+  assert.deepEqual(pointer, { kind: "artifact", name: part.title, artifact_id: part.artifact_id, version: 1, selection: null });
+  assert.equal(cold.replaceMissingReference(key, pointer, { ...part, version: 2 }), false);
+  cold.setReference(key, part);
+  assert.equal(cold.read(key).missingPointers.length, 1);
+  cold.dismissMissing(key);
+  assert.equal(cold.read(key).missingPointers.length, 0);
+});
+
+test("explicit reselection replaces only missing passage pointers for that artifact in one update", () => {
+  const { contents, reload } = fixture();
+  const original = { kind: "artifact", name: part.title, artifact_id: part.artifact_id, version: 1 };
+  const other = { ...original, artifact_id: "other", selection: { start: 0, end: 2 } };
+  const file = { kind: "file", name: "file.pdf" };
+  contents.set(key, JSON.stringify({ mode: "chat", text: "rewrite", sources: [
+    file, { ...original, selection: null }, original, { ...original, selection: { start: 1, end: 4 } }, other,
+  ] }));
+  const cold = reload();
+  let updates = 0;
+  cold.subscribe(() => updates++);
+  const chosen = { ...part, version: 2, selection: { start: 2, end: 5 } };
+  cold.setSelectedRewrite(key, chosen);
+  assert.equal(updates, 1);
+  assert.equal(cold.read(key).reference, chosen);
+  assert.deepEqual(cold.read(key).missingPointers, [file, original, other]);
+  assert.deepEqual(JSON.parse(contents.get(key)!).sources, [file, { ...original, version: 2, selection: chosen.selection }, original, other]);
+});
+
+test("upgrades released drafts within their exact scope, preserving passage, citation and rewrite pointers", () => {
+  const { contents, store, reload } = fixture();
+  const old = 'alcuin:citation-draft:v1:["workspace","agent","thread"]';
+  const citation = { run_id: "r", event_id: "e" };
+  const passage = { attachment_id: "att", name: "Report", start: 0, end: 4 };
+  const source = { kind: "artifact", artifact_id: "doc", name: "Notice", version: 2, selection: { start: 4, end: 9 } };
+  contents.set(old, JSON.stringify({ text: "revise", citations: [citation], passage, sources: [source] }));
+  for (const other of [key, composerDraftKey("other", "agent", "thread"), composerDraftKey("workspace", "other", "thread")]) {
+    assert.equal(store.read(other).text, "");
+  }
+  assert.equal(contents.has(old), true);
+  assert.equal(store.read(thread).mode, "chat");
+  assert.equal(contents.has(old), false);
+  const migrated = reload().read(thread);
+  assert.equal(migrated.text, "revise");
+  assert.deepEqual(migrated.passagePointer, passage);
+  assert.deepEqual(migrated.missingPointers, [source]);
+  assert.deepEqual(migrated.citations.map(item => item.pointer), [citation]);
+});
+
+test("clearing a current draft cannot uncover an older draft", () => {
+  const { contents, store, reload } = fixture();
+  const old = 'alcuin:citation-draft:v1:["workspace","agent",null]';
+  contents.set(key, JSON.stringify({ text: "latest", mode: "chat", sources: [] }));
+  contents.set(old, JSON.stringify({ text: "stale" }));
+  assert.equal(store.read(key).text, "latest");
+  store.writeText(key, "");
+  assert.equal(contents.has(old), false);
+  assert.equal(reload().read(key).text, "");
+});
+
+test("failed migration keeps the original draft available across reloads and retries on edit", () => {
+  const old = 'alcuin:citation-draft:v1:["workspace","agent",null]';
+  const original = JSON.stringify({ text: "legacy text" });
+  const contents = new Map([[old, original]]);
+  let blocked = true;
+  const storage = () => ({
+    getItem: (k: string) => contents.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (blocked) throw Error("quota exceeded");
+      contents.set(k, v);
+    },
+    removeItem: (k: string) => { contents.delete(k); },
   });
-  store.setDocument(thread, null);
-  assert.equal(contents.has(thread), false);
+  assert.equal(createComposerDraftStore(storage).read(key).memoryOnly, true);
+  assert.equal(contents.get(old), original);
+  const promoting = createComposerDraftStore(storage);
+  promoting.promote(key, thread);
+  assert.equal(promoting.read(thread).text, "legacy text");
+  assert.equal(promoting.read(key).text, "");
+  assert.equal(contents.get(old), original);
+  const next = createComposerDraftStore(storage);
+  assert.equal(next.read(key).text, "legacy text");
+  assert.deepEqual(next.read(key).missingPointers, []);
+  blocked = false;
+  next.writeText(key, "edited");
+  assert.equal(next.read(key).memoryOnly, false);
+  assert.equal(contents.has(old), false);
+  assert.equal(createComposerDraftStore(storage).read(key).text, "edited");
 });
 
 test("message excerpts keep ordered scoped pointers across promotion, reload and failed previews", () => {
@@ -165,4 +466,224 @@ test("adjusting a quote keeps its order and draft, and persists only its new ran
   assert.equal(store.replaceMessage(key, expected!, part), false);
   assert.doesNotMatch(contents.get(key)!, /🌿|created_at|Review/);
   assert.deepEqual(reload().read(key).messages.map(item => item.pointer), [{ ...pointer, start: 1, end: 4 }, sibling]);
+});
+
+test("adding verified reply text preserves the draft, repairs pending rows and stores only pointers", () => {
+  const { store, contents, reload } = fixture();
+  const quote = {
+    thread_id: "source", run_id: "run-1", role: "assistant" as const,
+    start: 7, end: 9, excerpt: "🌿字", type: "message_reference" as const,
+    thread_title: "Private source", created_at: "2026-12-02T08:00:00Z",
+  };
+  store.writeText(thread, "Keep my question");
+  const revision = store.read(thread).revision;
+  store.addMessages(thread, [quote]);
+  const pending = store.read(thread).messages[0]!;
+  assert.equal(store.stageVerifiedMessage(thread, quote), "ready");
+  const verified = store.read(thread).messages[0]!;
+  assert.equal(verified.rowId, pending.rowId);
+  assert.equal(verified.snapshot, quote);
+  store.resolveMessage(thread, pending, null);
+  assert.equal(store.read(thread).messages[0], verified);
+  assert.equal(store.stageVerifiedMessage(thread, { ...quote, end: 10 }), "invalid");
+  assert.equal(store.stageVerifiedMessage(thread, { ...quote, created_at: "" }), "invalid");
+  for (const run_id of ["run-2", "run-3", "run-4"]) {
+    assert.equal(store.stageVerifiedMessage(thread, { ...quote, run_id }), "ready");
+  }
+  assert.equal(store.stageVerifiedMessage(thread, quote), "ready");
+  assert.equal(store.stageVerifiedMessage(thread, { ...quote, run_id: "run-5" }), "full");
+  assert.equal(store.read(thread).messages.length, 4);
+  assert.equal(store.read(thread).text, "Keep my question");
+  assert.equal(store.read(thread).revision, revision);
+  assert.doesNotMatch(contents.get(thread)!, /🌿字|Private source|created_at/);
+  assert.ok(reload().read(thread).messages.every(item => item.snapshot === null));
+});
+
+test("a standalone web query survives promotion and reload and is consumed only by its own acceptance", () => {
+  const { store, reload, contents } = fixture();
+  const pending = { query: "", editing: "public words" };
+  store.setWebSource(key, pending);
+  assert.deepEqual(reload().read(key).webSource, pending);
+  store.setMode(key, "plan");
+  assert.equal(store.read(key).mode, "chat");
+  const applied = { query: "public words", editing: null };
+  store.setWebSource(key, applied);
+  store.promote(key, thread);
+  assert.deepEqual(reload().read(thread).webSource, applied);
+  assert.equal(reload().read(key).webSource, null);
+  const newer = { query: applied.query, editing: "revised words" };
+  store.setWebSource(thread, newer);
+  store.acceptWebSource(thread, applied);
+  assert.equal(store.read(thread).webSource, newer);
+  store.acceptWebSource(thread, newer);
+  assert.equal(contents.has(thread), false);
+});
+
+test("accepting a query-only turn preserves independently typed next-turn text", () => {
+  const { store, reload } = fixture();
+  const source = { query: "public topic", editing: null };
+  store.setWebSource(thread, source);
+  const submitted = store.read(thread);
+  store.writeText(thread, "my next message");
+  assert.equal(store.acceptText(thread, submitted.revision), false);
+  store.acceptWebSource(thread, source);
+  assert.equal(reload().read(thread).text, "my next message");
+  assert.equal(reload().read(thread).webSource, null);
+});
+
+test("an open query editor stays with its thread without importing message or attachment text", () => {
+  const { store, reload } = fixture();
+  store.writeText(thread, "private message");
+  store.setAttachmentNames(thread, ["private.pdf"]);
+  store.setWebSource(thread, { query: "", editing: "" });
+  assert.deepEqual(reload().read(thread).webSource, { query: "", editing: "" });
+  assert.equal(reload().read(key).webSource, null);
+  store.setWebSource(thread, null);
+  assert.equal(reload().read(thread).text, "private message");
+  assert.deepEqual(reload().read(thread).missingSources, ["private.pdf"]);
+});
+
+test("question revisions preserve the ordinary draft and full editable text across sessions and reload", () => {
+  const { store, reload } = fixture();
+  const originalText = "😀".repeat(300);
+  store.writeText(thread, "ordinary draft");
+  const before = store.read(thread);
+  assert.ok(store.beginQuestionRevision(thread, { runId: "first", originalText }));
+  assert.equal(before.text, "ordinary draft");
+  assert.equal(store.read(thread).text, originalText);
+  assert.equal(store.read(thread).questionRevision?.originalText, "😀".repeat(240));
+  assert.equal(store.read(key).questionRevision, null);
+  assert.equal(reload().read(thread).text, originalText);
+  store.writeText(thread, "");
+  const restored = reload();
+  assert.equal(restored.read(thread).text, "");
+  assert.equal(restored.read(thread).questionRevision?.runId, "first");
+  assert.equal(restored.beginQuestionRevision(thread, { runId: "second", originalText: "next" }), false);
+  assert.ok(restored.cancelQuestionRevision(thread));
+  assert.equal(reload().read(thread).text, "ordinary draft");
+  assert.equal(reload().read(thread).questionRevision, null);
+});
+
+test("accepted revision restores the parked text only for the submitted edit", () => {
+  const { store } = fixture();
+  const source = { runId: "first", originalText: "original" };
+  store.writeText(key, "ordinary");
+  store.beginQuestionRevision(key, source);
+  const submitted = store.read(key);
+  store.promote(key, thread);
+  assert.equal(store.acceptText(key, submitted.revision), false);
+  store.writeText(thread, "new edit");
+  assert.equal(store.acceptText(thread, submitted.revision), false);
+  assert.equal(store.read(thread).text, "new edit");
+  const edited = store.read(thread);
+  store.cancelQuestionRevision(thread);
+  store.beginQuestionRevision(thread, source);
+  assert.equal(store.acceptText(thread, edited.revision), false);
+  assert.ok(store.acceptText(thread, store.read(thread).revision));
+  assert.equal(store.read(thread).text, "ordinary");
+  assert.equal(store.read(thread).questionRevision, null);
+});
+
+test("staged sources and plan drafts block starting a revision without mutating the draft", () => {
+  const { store, reload } = fixture();
+  const source = { runId: "run", originalText: "question" };
+  store.setAttachmentNames(thread, ["pending upload"]);
+  const before = store.read(thread);
+  assert.equal(store.beginQuestionRevision(thread, source), false);
+  assert.equal(store.read(thread), before);
+  assert.equal(reload().beginQuestionRevision(thread, source), false);
+  store.setAttachmentNames(thread, []);
+  store.setMode(thread, "plan");
+  assert.equal(store.beginQuestionRevision(thread, source), false);
+  store.setMode(thread, "chat");
+  store.addCitation(thread, { run_id: "run", event_id: "event" });
+  assert.equal(store.beginQuestionRevision(thread, source), false);
+});
+
+test("revision-only citations and quoted messages leave the composer with their revision", () => {
+  const { store, reload } = fixture();
+  const source = { runId: "source", originalText: "original" };
+  const pointer = { thread_id: "thread", run_id: "source", role: "user", start: 0, end: 3 } as const;
+  store.writeText(thread, "unrelated ordinary draft");
+  for (const finish of ["cancel", "accept"]) {
+    assert.ok(store.beginQuestionRevision(thread, source));
+    store.addCitation(thread, { run_id: "source", event_id: "event" });
+    const submitted = store.read(thread);
+    store.addMessages(thread, [pointer]);
+    assert.equal(store.acceptText(thread, submitted.revision), false);
+    assert.equal(store.read(thread).messages.length, 1);
+    assert.equal(store.read(thread).citations.length, 1);
+    if (finish === "cancel") assert.ok(store.cancelQuestionRevision(thread));
+    else assert.ok(store.acceptText(thread, store.read(thread).revision));
+    const restored = reload().read(thread);
+    assert.equal(restored.text, "unrelated ordinary draft");
+    assert.equal(restored.messages.length, 0);
+    assert.equal(restored.citations.length, 0);
+  }
+});
+
+test("resolving revision quote and citation snapshots preserves the submitted revision identity", () => {
+  const { store } = fixture();
+  store.beginQuestionRevision(thread, { runId: "source", originalText: "question" });
+  store.addCitation(thread, { run_id: "source", event_id: "event" });
+  store.addMessages(thread, [{ thread_id: "thread", run_id: "source", role: "user", start: 0, end: 3 }]);
+  const submitted = store.read(thread);
+  store.resolveCitation(thread, submitted.citations[0]!, null);
+  store.resolveMessage(thread, submitted.messages[0]!, null);
+  assert.equal(store.read(thread).revision, submitted.revision);
+  assert.ok(store.acceptText(thread, submitted.revision));
+});
+
+test("cancelling a revision keeps newly staged assets with the restored text", () => {
+  const { store } = fixture();
+  store.writeText(thread, "ordinary draft");
+  store.beginQuestionRevision(thread, { runId: "source", originalText: "question" });
+  store.setReference(thread, part);
+  store.setAttachmentNames(thread, ["new.pdf"]);
+  store.setWebSource(thread, { query: "research", editing: null });
+  const voice = new File(["clip"], "voice.ogg");
+  store.setVoice(thread, voice);
+  assert.ok(store.cancelQuestionRevision(thread));
+  const restored = store.read(thread);
+  assert.equal(restored.reference, part);
+  assert.equal(restored.voice, voice);
+  assert.deepEqual(restored.attachmentNames, ["new.pdf"]);
+  assert.equal(restored.webSource?.query, "research");
+  assert.equal(restored.text, "ordinary draft");
+});
+
+test("model preferences belong to the conversation and survive submission, promotion and reload", () => {
+  const { store, reload, contents } = fixture();
+  const choice = { provider: "openai-compatible", model: "shared-model-id" };
+  store.setModelControls(key, choice, "low");
+  store.writeText(key, "First message");
+  const revision = store.read(key).revision;
+  store.promote(key, thread);
+  assert.ok(store.acceptText(thread, revision));
+  const cold = reload();
+  assert.equal(cold.read(thread).text, "");
+  assert.deepEqual(cold.read(thread).modelSelection, choice);
+  assert.equal(cold.read(thread).reasoningEffort, "low");
+  for (const other of [key, composerDraftKey("other", "agent", "thread"),
+    composerDraftKey("workspace", "other", "thread"), composerDraftKey("workspace", "agent", "other")]) {
+    assert.equal(cold.read(other).modelSelection, null);
+    assert.equal(cold.read(other).reasoningEffort, null);
+  }
+  cold.setModelControls(key, { provider: "deepseek", model: choice.model }, "high");
+  cold.setModelControls(thread, null, null);
+  assert.equal(contents.has(thread), false);
+  assert.deepEqual(reload().read(key).modelSelection, { provider: "deepseek", model: choice.model });
+  cold.setModelControls(thread, null, "medium");
+  assert.equal(reload().read(thread).reasoningEffort, "medium");
+});
+
+test("older drafts and malformed optional model preferences preserve the user's text", () => {
+  const { contents, reload } = fixture();
+  for (const optional of [{}, { modelSelection: { provider: "custom" }, reasoningEffort: {} }]) {
+    contents.set(thread, JSON.stringify({ text: "Keep this", mode: "chat", sources: [], ...optional }));
+    const draft = reload().read(thread);
+    assert.equal(draft.text, "Keep this");
+    assert.equal(draft.modelSelection, null);
+    assert.equal(draft.reasoningEffort, null);
+  }
 });

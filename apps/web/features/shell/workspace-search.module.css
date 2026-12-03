@@ -55,3 +55,8 @@
 .selection .retry[aria-pressed="true"] { color: var(--ink); border-color: var(--line); background: transparent; }
 .selection strong, .result { user-select: none; }
 @media (pointer: coarse) { .result > span { font-size: 14px; } }
+
+.scopes { display: flex; gap: 4px; padding: 6px 13px; border-bottom: 1px solid var(--line-soft); }
+.scopes button { padding: 5px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
+.scopes button[aria-pressed="true"] { background: var(--panel); color: var(--ink); font-weight: 600; }
+@media (pointer: coarse) { .scopes button { min-height: 44px; } }

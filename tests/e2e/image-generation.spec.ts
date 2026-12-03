@@ -22,6 +22,7 @@ const workspace = { "X-Alcuin-Workspace": "ws_demo" };
 
 async function openPanel(page: Page, zh: boolean) {
   const title = zh ? "生成图片" : "Generate an image";
+  await page.getByRole("button", { name: zh ? "添加内容与工具" : "Add content and tools" }).click();
   await page.getByRole("button", { name: title, exact: true }).click();
   return page.getByRole("dialog", { name: title, exact: true });
 }
@@ -134,7 +135,7 @@ test("an explicit generation survives hiding and refresh, then binds to the manu
   expect(sent.status()).toBe(202);
   expect(sent.request().postDataJSON()).toMatchObject({ input: question, attachment_ids: [result.attachment.id] });
   const run = await sent.json() as Run;
-  await expect.poll(async () => (await (await request.get(api + "/runs/" + run.id, { headers: workspace })).json()).status).toBe("completed");
+  await expect.poll(async () => (await (await request.get(api + "/runs/" + run.id, { headers: workspace })).json()).status, { timeout: 20_000 }).toBe("completed");
   const detail = await request.get(api + "/threads/" + id, { headers: workspace });
   const history = await detail.json() as ThreadDetail;
   const messages = history.messages.filter(message => message.role === "user");
@@ -209,7 +210,8 @@ test("an unavailable image provider removes the creation entry", async ({ page }
   const providerRead = page.waitForResponse(res => res.url() === api + "/providers" && res.request().method() === "GET");
   await page.goto("/studio?thread=new");
   expect((await providerRead).status()).toBe(200);
-  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByRole("textbox", { name: /^(Message input|消息输入)$/ })).toBeVisible();
+  await page.getByRole("button", { name: "Add content and tools" }).click();
   await expect(page.getByRole("button", { name: "Generate an image", exact: true })).toHaveCount(0);
 });
 

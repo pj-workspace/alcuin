@@ -27,6 +27,7 @@ test("a reopened Canvas report links to the selected occurrence on PDF page thre
   await page.goto("/studio?thread=" + id);
   const draft = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
   const send = page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true });
+  await page.getByRole("button", { name: zh ? "添加内容与工具" : "Add content and tools", exact: true }).click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: zh ? "添加文件" : "Attach files", exact: true }).click();
   await (await chooser).setFiles(info.outputPath(filename));
@@ -81,7 +82,7 @@ test("a reopened Canvas report links to the selected occurrence on PDF page thre
   await expect(sourceList).toBeVisible();
   const reportBox = await openReport.boundingBox();
   const sourcesBox = await sourceList.boundingBox();
-  expect(reportBox!.height).toBeGreaterThanOrEqual(44);
+  expect(await openReport.evaluate((button: HTMLButtonElement) => button.offsetHeight)).toBeGreaterThanOrEqual(44);
   expect(reportBox!.y + reportBox!.height).toBeLessThanOrEqual(sourcesBox!.y + 1);
   await openReport.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("report-ready-in-chat.png"), scale: "css", animations: "disabled" });
@@ -91,11 +92,10 @@ test("a reopened Canvas report links to the selected occurrence on PDF page thre
   await expect(page.locator(".artifact-document")).toContainText(quote);
 
   await page.reload();
-  if (zh) {
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await page.locator("#mobile-canvas-tab").click();
-  }
-  await page.getByRole("tab", { name: title, exact: true }).click();
+  if (zh) await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(openReport).toBeVisible();
+  await expect(page.locator(".studio-layout")).toHaveClass(/canvas-closed/);
+  await openReport.click();
   const document = page.locator(".artifact-document");
   await expect(document).toContainText(quote);
   const citation = document.locator(".citation-inline").first();

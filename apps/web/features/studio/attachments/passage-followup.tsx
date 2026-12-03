@@ -5,12 +5,11 @@ import { FileText, MessageSquare, X } from "lucide-react";
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
+import { joinPdfHanLines } from "./passage-match";
 import { samePassage } from "../composer-draft-store";
 import { useAttachmentDialog } from "./use-attachment-dialog";
 import motion from "./attachment-dialog-motion.module.css";
 import styles from "./attachment-preview.module.css";
-import { joinPdfHanLines } from "./passage-match";
-import quoteStyles from "./attachment-quote-action.module.css";
 import reader from "./attachment-reader.module.css";
 import chip from "./passage-followup.module.css";
 
@@ -109,7 +108,7 @@ export function PassageReferenceButton({ reference, compact = false, allowFollow
   }, [trigger]);
   const page = pageLabel(reference, zh);
   return <>
-    <button className={compact ? quoteStyles.quoteAction : chip.reference} type="button" aria-haspopup="dialog"
+    <button className={compact ? "document-passage-action" : chip.reference} type="button" aria-haspopup="dialog"
       aria-label={zh ? `查看引用原文：${reference.name}` : `View referenced passage: ${reference.name}`}
       onClick={event => setTrigger(event.currentTarget)}>
       <FileText size={15} aria-hidden="true" />

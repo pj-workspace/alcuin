@@ -1,0 +1,209 @@
+"use client";
+
+import { Quote } from "lucide-react";
+import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { useI18n } from "@/shared/lib/i18n";
+import { ReplyQuoteContext } from "./reply-quote-context";
+import { replySelectionRange } from "./reply-quote-action";
+import type { ConversationTurn } from "./thread-session-reducer";
+import styles from "./reply-selection-shortcut.module.css";
+
+type Props = { turns: readonly ConversationTurn[]; timelineRef: RefObject<HTMLElement | null> };
+type Target = {
+  runId: string; start: number; end: number; expected: string; top: number; left: number;
+  source: Element; trigger: HTMLButtonElement;
+};
+
+function readTarget(timeline: HTMLElement, turns: readonly ConversationTurn[]): Target | null {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed || document.querySelector("dialog:modal")) return null;
+  const range = selection.getRangeAt(0);
+  const node = range.commonAncestorContainer;
+  const source = (node instanceof Element ? node : node.parentElement)?.closest(".markdown-answer");
+  if (!source || !timeline.contains(source)) return null;
+  const answer = source.closest(".citation-response");
+  const trigger = answer?.querySelector<HTMLButtonElement>(":scope > .assistant-actions [data-reply-quote-trigger]");
+  const runId = answer?.closest(".conversation-turn")?.getAttribute("data-run-id");
+  const turn = turns.find(item => item.runId === runId);
+  if (!trigger || !runId || !turn || turn.status !== "completed" || turn.optimistic) return null;
+  const { start, end } = replySelectionRange(source, turn.assistantText, range);
+  if (end <= start) return null;
+
+  const panel = timeline.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
+  const right = Math.min(panel.right, x + (viewport?.width ?? window.innerWidth));
+  const bottom = Math.min(panel.bottom, y + (viewport?.height ?? window.innerHeight));
+  const leftEdge = Math.max(panel.left, x), topEdge = Math.max(panel.top, y);
+  const rects = Array.from(range.getClientRects()).filter(r =>
+    r.width && r.height && r.bottom > topEdge && r.top < bottom && r.right > leftEdge && r.left < right);
+  if (!rects.length) return null;
+  const first = rects[0], last = rects[rects.length - 1];
+  const gap = 18, height = 44, width = 150;
+  const below = last.bottom + gap;
+  const above = first.top - gap - height;
+  if (below + height > bottom && above < topEdge) return null;
+  const top = below + height <= bottom ? below : above;
+  const left = Math.max(leftEdge + 4, Math.min(last.right - width / 2, right - width - 4));
+  return { runId, start, end, expected: [...turn.assistantText].slice(start, end).join(""), top, left, source, trigger };
+}
+
+function sameTarget(a: Target | null, b: Target | null) {
+  return !!a && !!b && a.source === b.source && a.runId === b.runId && a.start === b.start && a.end === b.end && a.expected === b.expected;
+}
+
+export function ReplySelectionShortcut({ turns, timelineRef }: Props) {
+  const context = useContext(ReplyQuoteContext);
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const latestTurns = useRef(turns);
+  const current = useRef<Target | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const pending = useRef<AbortController | null>(null);
+  const [target, setTarget] = useState<Target | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  function clear() {
+    pending.current?.abort();
+    pending.current = null;
+    current.current = null;
+    setTarget(null);
+    setBusy(false);
+    setError("");
+  }
+
+  useLayoutEffect(() => {
+    latestTurns.current = turns;
+    const prior = current.current;
+    if (prior && !sameTarget(prior, timelineRef.current && readTarget(timelineRef.current, turns))) clear();
+  }, [turns, timelineRef]);
+
+  useLayoutEffect(() => {
+    clear();
+    const timeline = timelineRef.current;
+    if (!context || !timeline) return;
+    let frame = 0;
+    let dismissed = false;
+    let selectingPointer: number | null = null;
+    const refresh = () => {
+      if (dismissed || selectingPointer !== null) return;
+      const next = readTarget(timeline, latestTurns.current);
+      const previous = current.current;
+      if (!previous && !next) return;
+      if (previous && next && sameTarget(previous, next)) {
+        if (previous.top === next.top && previous.left === next.left) return;
+      } else {
+        clear();
+      }
+      current.current = next;
+      setTarget(next);
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(refresh);
+    };
+    const selectionChanged = () => {
+      dismissed = false;
+      if (selectingPointer !== null) return;
+      // A different native selection invalidates an outstanding verification immediately.
+      if (pending.current) refresh();
+      else schedule();
+    };
+    const dismiss = () => { dismissed = true; cancelAnimationFrame(frame); clear(); };
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !panel.current?.contains(event.target)) dismiss();
+    };
+    const pointerDown = (event: PointerEvent) => {
+      if (event.button === 0 && event.isPrimary && event.target instanceof Node && timeline.contains(event.target)) {
+        selectingPointer = event.pointerId;
+      }
+      outside(event);
+    };
+    const pointerEnd = (event: PointerEvent) => {
+      if (event.pointerId !== selectingPointer) return;
+      selectingPointer = null;
+      dismissed = false;
+      schedule();
+    };
+    const blur = () => { selectingPointer = null; dismiss(); };
+    const keyDown = (event: KeyboardEvent) => {
+      if (!current.current) return;
+      if (event.key === "Escape") {
+        const answer = current.current.source.closest<HTMLElement>(".agent-turn");
+        const returnFocus = panel.current?.contains(document.activeElement);
+        dismiss();
+        if (returnFocus) { event.preventDefault(); answer?.focus({ preventScroll: true }); }
+        return;
+      }
+      if (event.key === "Tab" && !event.shiftKey && (document.activeElement === document.body || timeline.contains(document.activeElement))) {
+        event.preventDefault();
+        button.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("selectionchange", selectionChanged);
+    document.addEventListener("pointerdown", pointerDown, true);
+    window.addEventListener("pointerup", pointerEnd, true);
+    window.addEventListener("pointercancel", pointerEnd, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", keyDown);
+    document.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("blur", blur);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("scroll", schedule);
+    viewport?.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      pending.current?.abort();
+      document.removeEventListener("selectionchange", selectionChanged);
+      document.removeEventListener("pointerdown", pointerDown, true);
+      window.removeEventListener("pointerup", pointerEnd, true);
+      window.removeEventListener("pointercancel", pointerEnd, true);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", keyDown);
+      document.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("blur", blur);
+      viewport?.removeEventListener("scroll", schedule);
+      viewport?.removeEventListener("resize", schedule);
+    };
+  }, [context, timelineRef]);
+
+  async function quote() {
+    const active = current.current;
+    if (!context || !active || pending.current || !timelineRef.current) return;
+    if (!sameTarget(active, readTarget(timelineRef.current, latestTurns.current))) { clear(); return; }
+    if (error) {
+      active.trigger.click();
+      clear();
+      return;
+    }
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    try {
+      await context.add({ thread_id: context.threadId, run_id: active.runId, role: "assistant", start: active.start, end: active.end },
+        active.expected, controller.signal);
+      if (controller.signal.aborted) return;
+      window.getSelection()?.removeAllRanges();
+      clear();
+      context.focusComposer();
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : (zh ? "未能核对原文。" : "Could not verify the quote."));
+    } finally {
+      if (pending.current === controller) { pending.current = null; setBusy(false); }
+    }
+  }
+
+  if (!context || !target) return null;
+  return createPortal(<div ref={panel} className={styles.shortcut} style={{ top: target.top, left: target.left }}>
+    <button type="button" ref={button} aria-disabled={busy} onPointerDown={event => event.preventDefault()} onClick={quote}>
+      <Quote size={15} aria-hidden />{busy ? (zh ? "正在核对…" : "Verifying…") :
+        error ? (zh ? "重新选择原文" : "Review quote") : (zh ? "引用选段" : "Quote selection")}
+    </button>
+    {error && <span role="alert">{error}</span>}
+  </div>, document.body);
+}

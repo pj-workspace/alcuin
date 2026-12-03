@@ -1,3 +1,4 @@
+import { changeStudioPreferences } from "./studio-preferences";
 import { expect, test, type Page } from "@playwright/test";
 import type { Task, TaskCreate, TaskPlanProposal } from "../../packages/contracts/src/platform";
 import type { ArtifactResource, Thread } from "../../packages/contracts/src/index";
@@ -18,7 +19,8 @@ async function openPlanning(page: Page) {
   await page.addInitScript(() => localStorage.setItem("alcuin-locale", "en"));
   await page.goto("/studio?thread=new");
   await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toBeVisible();
-  await page.getByRole("group", { name: "Work mode" }).getByRole("button", { name: "Plan", exact: true }).click();
+  await page.getByRole("button", { name: "Add content and tools" }).click();
+  await page.getByRole("button", { name: "Plan first", exact: true }).click();
   await page.getByRole("textbox", { name: "Message input", exact: true }).fill(proposal.goal);
 }
 
@@ -186,7 +188,8 @@ test("changing threads during generation discards the old proposal and unlocks p
   await expect.poll(() => delivered).toBe(true);
   await expect(page.getByRole("region", { name: "Task plan preview" })).toBeHidden();
   expect(lifecycle.creates).toHaveLength(0);
-  const planMode = page.getByRole("group", { name: "Work mode" }).getByRole("button", { name: "Plan", exact: true });
+  await page.getByRole("button", { name: "Add content and tools" }).click();
+  const planMode = page.getByRole("button", { name: "Plan first", exact: true });
   await expect(planMode).toBeEnabled();
   await planMode.click();
   await page.getByRole("textbox", { name: "Message input", exact: true }).fill("Plan in the new thread");
@@ -277,7 +280,7 @@ test("mobile dark planning remains editable with reduced motion", async ({ page 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route(proposalUrl, (route) => route.fulfill({ json: proposal }));
   await openPlanning(page);
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await changeStudioPreferences(page, "Toggle theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.getByRole("button", { name: "Generate task plan", exact: true }).click();
   const preview = page.getByRole("region", { name: "Task plan preview" });

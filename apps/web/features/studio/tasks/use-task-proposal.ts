@@ -77,7 +77,7 @@ export function useTaskProposal({ agentId, threadId, ensureThread }: {
       setState({
         scope: { agentId: request.agentId, threadId: thread.id },
         phase: "review", goal: result.goal, model: result.model, error: null,
-        profile: { model_override: result.model, reasoning_effort: result.reasoning_effort },
+        profile: { provider_override: profile.provider_override, model_override: result.model, reasoning_effort: result.reasoning_effort },
         draft: { goal: result.goal, steps: result.steps.map((step, ordinal) => ({ ...step, id: `proposal:${ordinal}`, ordinal })) },
       });
     } catch (error) {

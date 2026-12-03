@@ -1,6 +1,6 @@
 import type {
-  AttachmentPassageMessagePart,
   ArtifactReferenceMessagePart,
+  AttachmentPassageMessagePart,
   MessageReferencePart,
   CitationReferenceMessagePart,
   AttachmentKind,
@@ -29,12 +29,18 @@ export type ConversationAttachment = {
 export type ConversationTurn = {
   id: string;
   runId: string | null;
+  followupToRunId?: string;
+  canReviseQuestion?: boolean;
+  canBranch?: boolean;
+  questionRevision?: { runId: string; excerpt?: string };
+  webQuery?: string;
   input: string;
   attachments: ConversationAttachment[];
+  artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
   messageReferences?: MessageReferencePart[];
   citationReferences?: CitationReferenceMessagePart[];
-  artifactReferences?: ArtifactReferenceMessagePart[];
+  hasSavedReply?: boolean;
   assistantText: string;
   events: ExecutionEvent[];
   status: RunStatus | "submitting";
@@ -72,8 +78,7 @@ export type ThreadSessionAction =
   | { type: "run.created"; optimisticId: string; run: Run }
   | { type: "references.hydrated"; threadId: string; runId: string; message: ThreadMessage }
   | { type: "events.appended"; runId: string; events: ExecutionEvent[] }
-  | { type: "run.settled"; runId: string; status: RunStatus }
-  | { type: "run.connection_failed"; runId: string; message: string }
+  | { type: "run.settled"; runId: string; status: RunStatus; canReviseQuestion?: boolean; canBranch?: boolean }
   | { type: "stop.requested"; runId: string }
   | { type: "stop.failed"; runId: string }
   | { type: "stop.disconnected"; runId: string }
@@ -95,33 +100,47 @@ export function threadSessionReducer(
       }
       return {
         ...state,
-        phase: "loading",
-        activeRunId: null,
+        phase: state.activeRunId ? state.phase : "loading",
+        activeRunId: state.activeRunId,
         error: null,
       };
-    case "hydrate.completed":
+    case "hydrate.completed": {
+      const previous = state.thread?.id === action.detail.thread.id && state.thread.workspace_id === action.detail.thread.workspace_id
+        ? state.turns.find(turn => turn.runId === action.latestRunId) : undefined;
+      const alreadyTerminal = previous?.status === "completed" || previous?.status === "failed" || previous?.status === "cancelled";
+      const stopIsAhead = previous?.status === "cancel_requested" && (action.latestRunStatus === "queued" || action.latestRunStatus === "running");
+      const latestStatus = alreadyTerminal || stopIsAhead ? previous.status : action.latestRunStatus;
+      const events = previous?.events.length && action.latestRunId
+        ? mergeRunEvents(action.latestRunId, previous.events, action.latestRunEvents ?? [])
+        : action.latestRunEvents;
+      const turns = turnsFromThreadDetail(action.detail, events);
+      if (alreadyTerminal || stopIsAhead) {
+        const restored = turns.find(turn => turn.runId === previous.runId);
+        if (restored) restored.status = previous.status;
+      }
       return {
         thread: action.detail.thread,
-        stop: action.latestRunStatus === "cancel_requested" && action.latestRunId ? { runId: action.latestRunId, pending: true, error: null } : null,
-        turns: turnsFromThreadDetail(action.detail, action.latestRunEvents),
-        phase: action.latestRunStatus === "queued" || action.latestRunStatus === "running" || action.latestRunStatus === "cancel_requested"
+        stop: latestStatus === "cancel_requested" && action.latestRunId ? { runId: action.latestRunId, pending: true, error: null } : null,
+        turns,
+        phase: latestStatus === "queued" || latestStatus === "running" || latestStatus === "cancel_requested"
           ? "streaming"
-          : action.latestRunStatus === "waiting_for_approval"
+          : latestStatus === "waiting_for_approval"
             ? "waiting_for_approval"
-            : action.latestRunStatus === "waiting_for_input"
+            : latestStatus === "waiting_for_input"
               ? "waiting_for_input"
             : "idle",
-        activeRunId: action.latestRunStatus === "queued"
-          || action.latestRunStatus === "running"
-          || action.latestRunStatus === "cancel_requested"
-          || action.latestRunStatus === "waiting_for_approval"
-          || action.latestRunStatus === "waiting_for_input"
+        activeRunId: latestStatus === "queued"
+          || latestStatus === "running"
+          || latestStatus === "cancel_requested"
+          || latestStatus === "waiting_for_approval"
+          || latestStatus === "waiting_for_input"
           ? action.latestRunId ?? null
           : null,
         error: null,
       };
+    }
     case "hydrate.failed":
-      return { ...state, phase: "error", error: action.message };
+      return { ...state, phase: state.activeRunId ? state.phase : "error", error: action.message };
     case "turn.submitted":
       return {
         ...state,
@@ -136,9 +155,8 @@ export function threadSessionReducer(
     case "references.hydrated": {
       if (state.thread?.id !== action.threadId || action.message.thread_id !== action.threadId
         || action.message.run_id !== action.runId || action.message.role !== "user") return state;
-      const references = artifactReferencesFromMessage(action.message);
       return { ...state, turns: state.turns.map((turn) => turn.runId === action.runId
-        ? { ...turn, artifactReferences: references, passageReference: passageFromMessage(action.message), messageReferences: messageReferencesFromMessage(action.message), citationReferences: citationsFromMessage(action.message) } : turn) };
+        ? { ...turn, ...referencesFromMessage(action.message) } : turn) };
     }
     case "run.created":
       return {
@@ -177,6 +195,8 @@ export function threadSessionReducer(
         turns: state.turns.map((turn) => turn.runId === action.runId ? {
           ...turn,
           status: action.status,
+          canBranch: action.canBranch ?? turn.canBranch,
+          canReviseQuestion: action.canReviseQuestion ?? turn.canReviseQuestion,
           optimistic: false,
         } : turn),
         phase: isActiveRun
@@ -202,13 +222,6 @@ export function threadSessionReducer(
         error: isActiveRun && action.status !== "failed" ? null : state.error,
       };
     }
-    case "run.connection_failed":
-      if (state.activeRunId !== action.runId) return state;
-      return {
-        ...state,
-        phase: "streaming",
-        error: action.message,
-      };
     case "stop.requested":
       return state.activeRunId === action.runId ? { ...state, stop: { runId: action.runId, pending: true, error: null } } : state;
     case "stop.failed":
@@ -242,18 +255,18 @@ export function optimisticTurn(
   input: string,
   attachments: AttachmentResource[],
   references: ArtifactReferenceMessagePart[] = [],
+  passage?: AttachmentPassageMessagePart,
   citations: CitationReferenceMessagePart[] = [],
-  passageReference?: AttachmentPassageMessagePart,
   messages: MessageReferencePart[] = [],
 ): ConversationTurn {
   return {
     id,
     runId: null,
     input,
-    passageReference: passageReference && { ...passageReference },
     messageReferences: messages,
-    citationReferences: citations,
     artifactReferences: references.map((reference) => ({ ...reference })),
+    passageReference: passage && { ...passage },
+    citationReferences: citations,
     attachments: attachments.map((attachment) => ({
       id: attachment.id,
       kind: attachment.kind,
@@ -299,6 +312,15 @@ export function turnsFromThreadDetail(
     records.push(event);
     citationsByRun.set(event.run_id, records);
   }
+  for (const event of detail.web_lookup_events ?? []) {
+    if (event.type !== "tool.completed" || event.payload.source !== "user_web_query" || event.payload.tool !== "web.search" || !knownRunIds.has(event.run_id)) continue;
+    const records = citationsByRun.get(event.run_id) ?? [];
+    records.push(event);
+    citationsByRun.set(event.run_id, records);
+  }
+  const failureByRun = new Map((detail.failure_events ?? [])
+    .filter(event => event.type === "run.failed")
+    .map(event => [event.run_id, event]));
   const latestRunId = orderedRuns.at(-1)?.id;
   for (const event of detail.input_events ?? []) {
     if (!["input.required", "input.answered"].includes(event.type) || !knownRunIds.has(event.run_id)) continue;
@@ -314,11 +336,13 @@ export function turnsFromThreadDetail(
       ?? runMessages.find((message) => message.role === "user");
     const assistantMessage = (outputMessageId ? messageById.get(outputMessageId) : undefined)
       ?? [...runMessages].reverse().find((message) => message.role === "assistant");
+    const failure = run.status === "failed" ? failureByRun.get(run.id) : undefined;
+    const receipts = citationsByRun.get(run.id) ?? [];
     return turnFromMessages(
       run,
       userMessage,
       assistantMessage,
-      mergeRunEvents(run.id, citationsByRun.get(run.id) ?? [], run.id === latestRunId ? latestRunEvents : []),
+      mergeRunEvents(run.id, failure ? [...receipts, failure] : receipts, run.id === latestRunId ? latestRunEvents : []),
     );
   });
 
@@ -330,11 +354,10 @@ export function turnsFromThreadDetail(
       id: runId,
       runId,
       input: textFromMessage(userMessage),
+      canReviseQuestion: userMessage?.can_revise_question,
       attachments: attachmentsFromMessage(userMessage),
-      artifactReferences: artifactReferencesFromMessage(userMessage),
-      passageReference: passageFromMessage(userMessage),
-      messageReferences: messageReferencesFromMessage(userMessage),
-      citationReferences: citationsFromMessage(userMessage),
+      ...referencesFromMessage(userMessage),
+      hasSavedReply: hasSavedReply(assistantMessage),
       assistantText: textFromMessage(assistantMessage),
       events: [],
       status: assistantMessage?.status === "cancelled" ? "cancelled" : assistantMessage?.status === "failed" ? "failed" : "completed",
@@ -355,17 +378,29 @@ function turnFromMessages(
     id: run.id,
     runId: run.id,
     input: textFromMessage(userMessage) || run.input,
+    canBranch: run.can_branch === true,
+    canReviseQuestion: run.can_revise_question ?? userMessage?.can_revise_question,
     attachments: attachmentsFromMessage(userMessage),
-    artifactReferences: artifactReferencesFromMessage(userMessage),
-    passageReference: passageFromMessage(userMessage),
-    messageReferences: messageReferencesFromMessage(userMessage),
-    citationReferences: citationsFromMessage(userMessage),
-    assistantText: assistantTextFromEvents(events) || textFromMessage(assistantMessage),
+    ...referencesFromMessage(userMessage),
+    hasSavedReply: hasSavedReply(assistantMessage),
+    assistantText: replayText(assistantTextFromEvents(events), textFromMessage(assistantMessage)),
     events,
     status: run.status,
     createdAt: userMessage?.created_at ?? run.created_at,
     optimistic: false,
   };
+}
+
+function hasSavedReply(message?: ThreadMessageShape): boolean | undefined {
+  if (!message || !["completed", "failed", "cancelled"].includes(message.status)) return;
+  return message.role === "assistant" && Boolean(textFromMessage(message).trim());
+}
+
+export function savedReplyKind(turn: ConversationTurn): "complete" | "incomplete" | undefined {
+  if (turn.optimistic || !turn.runId || !["completed", "cancelled", "failed"].includes(turn.status) || !turn.assistantText.trim()) return;
+  const persisted = turn.hasSavedReply ?? turn.events.some(event => event.run_id === turn.runId
+    && event.type === `run.${turn.status}` && typeof event.payload.output_message_id === "string" && event.payload.output_message_id.length > 0);
+  if (persisted) return turn.status === "completed" ? "complete" : "incomplete";
 }
 
 function textFromMessage(message: ThreadMessageShape | undefined): string {
@@ -389,23 +424,22 @@ function attachmentsFromMessage(message: ThreadMessageShape | undefined): Conver
     }));
 }
 
-function passageFromMessage(message: ThreadMessageShape | undefined) {
-  const passage = message?.parts.find((part): part is AttachmentPassageMessagePart => part.type === "attachment_passage");
-  return passage && { ...passage };
-}
-
-function messageReferencesFromMessage(message: ThreadMessageShape | undefined) {
-  return (message?.parts ?? []).filter((part): part is MessageReferencePart => part.type === "message_reference");
-}
-
-function citationsFromMessage(message: ThreadMessageShape | undefined) {
-  return (message?.parts ?? []).filter((part): part is CitationReferenceMessagePart => part.type === "citation_reference");
-}
-
-function artifactReferencesFromMessage(message: ThreadMessageShape | undefined): ArtifactReferenceMessagePart[] {
-  return (message?.parts ?? [])
+function referencesFromMessage(message: ThreadMessageShape | undefined) {
+  const parts = message?.parts ?? [];
+  const artifactReferences = parts
     .filter((part): part is ArtifactReferenceMessagePart => part.type === "artifact_reference")
     .map((part) => ({ ...part }));
+  const passage = parts.find((part) => part.type === "attachment_passage");
+  const revision = parts.find(part => part.type === "question_revision");
+  return {
+    questionRevision: revision && { runId: revision.run_id, excerpt: revision.excerpt },
+    webQuery: parts.find(part => part.type === "web_query")?.query,
+    followupToRunId: parts.find(part => part.type === "followup")?.run_id,
+    artifactReferences,
+    messageReferences: parts.filter(part => part.type === "message_reference"),
+    passageReference: passage && { ...passage },
+    citationReferences: parts.filter(part => part.type === "citation_reference"),
+  };
 }
 
 function appendEvents(turn: ConversationTurn, nextEvents: ExecutionEvent[]): ConversationTurn {
@@ -434,8 +468,13 @@ function appendEvents(turn: ConversationTurn, nextEvents: ExecutionEvent[]): Con
   return {
     ...turn,
     events,
-    assistantText: assistantText || turn.assistantText,
+    assistantText: turn.assistantText === assistantTextFromEvents(turn.events) ? assistantText : replayText(assistantText, turn.assistantText),
   };
+}
+
+/** A stored assistant message can be ahead of the event replay after reopening a thread. */
+function replayText(projected: string, stored: string) {
+  return projected.length < stored.length && stored.startsWith(projected) ? stored : projected;
 }
 
 function mergeRunEvents(runId: string | null, ...batches: ExecutionEvent[][]): ExecutionEvent[] {

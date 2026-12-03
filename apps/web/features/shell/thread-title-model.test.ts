@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Thread } from "@alcuin/contracts";
-import { mergeThreadTitle, threadTitleStatus, threadTitleText, threadTitleWatchAction } from "./thread-title-model.ts";
+import { groupChatHistory, mergeThreadTitle, threadTitleStatus, threadTitleText, threadTitleWatchAction } from "./thread-title-model.ts";
 
 const thread = { id: "thr_1", workspace_id: "ws_1", agent_id: "agt_1", agent_version_id: "agv_1", title: "Working session", title_status: "pending", context: {}, created_at: "2026-09-12T00:00:00Z" } satisfies Thread;
 
@@ -38,4 +38,31 @@ test("a crashed title lease is reclaimed after 32 seconds with time left to obse
   assert.equal(threadTitleWatchAction({ ...watch, elapsedMs: 54_999, recovered: true }), "read");
   assert.equal(threadTitleWatchAction({ ...watch, elapsedMs: 55_000, recovered: true }), "stop");
   assert.equal(threadTitleWatchAction({ ...watch, status: "pending", attempts: 4, elapsedMs: 1950 }), "stop");
+});
+
+test("a readable history label survives naming polls and gives way to the saved title", () => {
+  const pending = { ...thread, display_title: "回顾发布计划" };
+  assert.equal(threadTitleText(pending, "zh"), "回顾发布计划");
+  const generating = mergeThreadTitle(pending, { ...thread, title_status: "generating" });
+  assert.equal(threadTitleText(generating, "zh"), "回顾发布计划");
+  const ready = mergeThreadTitle(generating, { ...thread, title_status: "ready", title: "周五发布交接" });
+  assert.equal(threadTitleText(ready, "zh"), "周五发布交接");
+  assert.equal(ready.display_title, undefined);
+  assert.equal(mergeThreadTitle(ready, pending), ready);
+});
+
+test("history uses local calendar days, honors updated activity, and preserves the order within groups", () => {
+  const day = (ordinal: number) => new Date(2026, 0, ordinal, 23, 50).toISOString();
+  const at = (id: string, ordinal: number) => ({ ...thread, id, created_at: day(ordinal) });
+  const rows = [at("old", 1), at("a", 8), { ...at("b", 1), updated_at: day(8) }, at("c", 2)];
+  assert.deepEqual(groupChatHistory(rows, new Date(2026, 0, 8, 14)).map(group => [
+    group.period, group.threads.map(item => item.id),
+  ]), [["today", ["a", "b"]], ["week", ["c"]], ["earlier", ["old"]]]);
+});
+
+test("a new branch uses its source title until it has a title of its own", () => {
+  const branch = { ...thread, branch_origin: { thread_id: "parent", run_id: "run", message_id: "msg", thread_title: "Night shift" } };
+  assert.equal(threadTitleText(branch, "zh"), "从「Night shift」另开的对话");
+  assert.equal(threadTitleText({ ...branch, title_status: "ready", title: "Another approach" }, "en"), "Another approach");
+  assert.equal(threadTitleText({ ...branch, branch_origin: { ...branch.branch_origin, thread_title: null } }, "en"), "Branched conversation");
 });

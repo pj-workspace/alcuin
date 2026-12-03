@@ -1,3 +1,4 @@
+import { changeStudioPreferences } from "./studio-preferences";
 import { expect, test, type Page } from "@playwright/test";
 
 async function requestAction(page: Page) {
@@ -22,7 +23,12 @@ test("reviews the real action, saves a reason, and keeps its receipt across late
   await expect(card.locator(".action-details-motion")).toHaveCSS("opacity", "0");
   await disclosure.press("Enter");
   await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await card.getByRole("button", { name: "Add a reason" }).click();
+  await expect(card.getByRole("textbox")).toBeFocused();
   await card.getByRole("textbox", { name: "Reason (optional)" }).fill("Confirmed the record and scope with its owner.");
+  await card.getByRole("textbox").press("Escape");
+  await expect(card.getByRole("button", { name: "Edit reason" })).toBeFocused();
   await card.getByRole("button", { name: "Allow once", exact: true }).click();
   const receipt = page.getByRole("region", { name: "Action completed" });
   await expect(receipt).toBeVisible();
@@ -44,9 +50,9 @@ test("reviews the real action, saves a reason, and keeps its receipt across late
 test("a failed submission preserves the note and offers retry; refusal is saved in Chinese dark mode", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   await requestAction(page);
-  await page.getByRole("button", { name: "Toggle theme", exact: true }).click();
-  await page.getByRole("button", { name: "Switch to Chinese", exact: true }).click();
+  await changeStudioPreferences(page, "Toggle theme", "Switch to Chinese");
   const translatedCard = page.getByRole("region", { name: "需要你确认" });
+  await translatedCard.getByRole("button", { name: "添加原因" }).click();
   await translatedCard.getByRole("textbox", { name: "原因（可选）" }).fill("记录范围不对，暂不修改。\n先核对来源。");
   let requests = 0;
   await page.route("**/v1/runs/*/approvals/*", async (route) => {

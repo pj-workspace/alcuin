@@ -13,8 +13,8 @@ import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { SentImageEditContext } from "./sent-image-edit-context";
 import { AttachmentPreviewDialog } from "./attachment-preview-dialog";
-import { saveAttachment, TextDocumentPreview } from "./text-document-preview";
 import { isPreviewableText } from "./text-preview-model";
+import { TextDocumentPreview, saveAttachment } from "./text-document-preview";
 import { formatAttachmentSize } from "./attachment-upload-model";
 
 import styles from "./attachment-preview.module.css";

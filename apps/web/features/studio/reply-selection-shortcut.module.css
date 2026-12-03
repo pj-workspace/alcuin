@@ -1,0 +1,31 @@
+.shortcut {
+  position: fixed;
+  z-index: 45;
+  width: max-content;
+  max-width: 150px;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(20 25 37 / 15%);
+}
+.shortcut button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.shortcut button:focus-visible { outline: 2px solid var(--ultramarine); }
+.shortcut [role="alert"] { display: block; padding: 0 10px 8px; font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .shortcut { animation: reveal 140ms ease-out both; }
+  @keyframes reveal { from { opacity: 0; transform: translateY(3px); } }
+}

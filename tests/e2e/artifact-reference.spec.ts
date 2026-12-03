@@ -23,17 +23,9 @@ test("canvas draft survives closing and reload, reviews conflicts without losing
   await expect(banner).toHaveCSS("animation-name", "artifact-draft-arrive");
   page.on("dialog", (dialog) => dialog.accept());
   await page.reload();
-  await expect(page.getByRole("tab", { name: artifact.title, exact: true, includeHidden: true })).toHaveAccessibleDescription("Unsaved draft");
-  if (await page.evaluate(() => matchMedia("(max-width: 820px)").matches)) await page.locator("#mobile-canvas-tab").click();
-  else await expect(async () => {
-    if (await page.locator("#studio-canvas-panel").getAttribute("aria-hidden") !== "false") {
-      const open = page.getByRole("button", { name: "Open canvas", exact: true });
-      if (await open.isVisible()) await open.click({ timeout: 500 });
-    }
-    await expect(page.locator("#studio-canvas-panel")).toHaveAttribute("aria-hidden", "false", { timeout: 500 });
-  }).toPass({ timeout: 10_000 });
-  await expect(page.locator("#canvas-tab-artifact")).toBeInViewport({ ratio: 1 });
-  await page.locator("#canvas-tab-artifact").click();
+  await expect(page.locator(".studio-layout")).toHaveClass(/canvas-closed/);
+  await openDocument(page, artifact, "en");
+  await expect(page.getByRole("tab", { name: artifact.title, exact: true })).toHaveAccessibleDescription("Unsaved draft");
   await page.getByRole("button", { name: "Resume editing", exact: true }).click();
   await expect(editor).toHaveValue(draft);
   await patchDocument(request, artifact, "Newer remote content");
@@ -104,26 +96,18 @@ async function setup(page: Page, thread: Thread, locale: Locale) {
   }, locale);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`/studio?thread=${thread.id}`);
-  await expect(page.locator(".sidebar-footer")).toHaveAttribute("data-state", "connected");
+  await expect(page.getByRole("textbox", { name: /^(Message input|消息输入)$/ })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.getByRole("textbox", { name: locale === "zh" ? "消息输入" : "Message input", exact: true })).toBeVisible();
 }
 
 async function openDocument(page: Page, artifact: ArtifactResource, locale: Locale) {
-  // Wait for resource hydration first: it can open the canvas automatically.
-  // A one-shot isVisible check before hydration races the Open → Close toggle.
-  await expect(page.getByRole("tab", { name: artifact.title, exact: true, includeHidden: true })).toHaveCount(1);
   const canvas = page.locator("#studio-canvas-panel");
-  if (await page.evaluate(() => matchMedia("(max-width: 820px)").matches)) {
-    await page.locator("#mobile-canvas-tab").click();
-  } else {
-    await expect(async () => {
-      if (await canvas.getAttribute("aria-hidden") !== "false") {
-        const open = page.getByRole("button", { name: locale === "zh" ? "打开画布" : "Open canvas", exact: true });
-        if (await open.isVisible()) await open.click({ timeout: 500 });
-      }
-      await expect(canvas).toHaveAttribute("aria-hidden", "false", { timeout: 500 });
-    }).toPass({ timeout: 10_000 });
+  const documentResult = page.locator(".conversation-pane").getByRole("button", {
+    name: artifact.title + (locale === "zh" ? " 在画布中打开" : " Open in Canvas"), exact: true,
+  });
+  if (await canvas.getAttribute("aria-hidden") !== "false" || !await canvas.isVisible()) {
+    await documentResult.click();
   }
   await expect(canvas).toHaveAttribute("aria-hidden", "false");
   await expect(canvas).not.toHaveAttribute("inert", "");
@@ -183,6 +167,59 @@ async function patchDocument(request: APIRequestContext, artifact: ArtifactResou
 }
 
 for (const locale of ["en", "zh"] as const) {
+  test(`image text extraction keeps the ready attachment and editable instruction (${locale})`, async ({ page, request }, testInfo) => {
+    const thread = await createThread(request, `Image text ${randomUUID()}`);
+    await setup(page, thread, locale);
+    const zh = locale === "zh";
+    const extract = page.getByRole("button", { name: zh ? "提取图片文字" : "Extract text", exact: true });
+    const composer = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true });
+    await expect(extract).toHaveCount(0);
+    await composer.fill("Heading first.");
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240;
+      canvas.height = 72;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, 240, 72);
+      ctx.fillStyle = "black";
+      ctx.font = "24px sans-serif";
+      ctx.fillText("Studio note 42", 12, 44);
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    });
+    const uploaded = page.waitForResponse((response) => response.url().endsWith("/v1/attachments") && response.request().method() === "POST");
+    await page.getByRole("button", { name: zh ? "添加内容与工具" : "Add content and tools", exact: true }).click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: zh ? "添加文件" : "Attach files", exact: true }).click();
+    await (await chooser).setFiles({ name: "studio-note.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    const upload = await uploaded;
+    expect(upload.ok()).toBe(true);
+    const attachment = await upload.json();
+    expect(attachment).toMatchObject({ kind: "image", status: "ready" });
+    await expect(extract).toBeInViewport({ ratio: 1 });
+    if (zh && testInfo.project.name === "mobile") {
+      await page.locator(".composer").screenshot({ path: testInfo.outputPath("image-extraction.png"), animations: "disabled" });
+    }
+    await extract.click();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue(zh ? /^Heading first\.\n\n.*按图片分别.*不确定/ : /^Heading first\.\n\n.*each image separately.*uncertain/);
+    expect((await readThread(request, thread.id)).runs).toHaveLength(0);
+    const instruction = (await composer.inputValue()) + "\nUse plain text.";
+    await composer.fill(instruction);
+    const send = page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true });
+    await expect(send).toBeInViewport({ ratio: 1 });
+    const submitted = page.waitForResponse((response) => response.url().endsWith(`/v1/threads/${thread.id}/runs`) && response.request().method() === "POST");
+    await send.click();
+    const response = await submitted;
+    expect(response.status()).toBe(202);
+    expect(response.request().postDataJSON()).toMatchObject({ input: instruction, attachment_ids: [attachment.id] });
+    const detail = await readThread(request, thread.id);
+    expect(detail.messages.find((message) => message.role === "user")?.parts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "text", text: instruction }),
+      expect.objectContaining({ type: "attachment", attachment_id: attachment.id, kind: "image" }),
+    ]));
+  });
+
   test(`document quick actions prepare an editable message before sending (${locale})`, async ({ page, request }) => {
     test.setTimeout(60_000);
     const { thread, artifact } = await createDocument(request);
@@ -259,7 +296,10 @@ for (const locale of ["en", "zh"] as const) {
     expect(versionB.content).toBe(savedContent);
     await attachDocument(page, versionB, locale);
     await expect(page.getByTestId("composer-artifact-reference")).toContainText(locale === "zh" ? "已保存的内容会随下一条消息发送，原文不会被覆盖。" : "Saved content will be sent with your next message. The original stays unchanged.");
-    await expect(page.getByRole("group", { name: locale === "zh" ? "工作模式" : "Work mode" }).getByRole("button", { name: locale === "zh" ? "计划" : "Plan", exact: true })).toBeDisabled();
+    const tools = page.getByRole("button", { name: locale === "zh" ? "添加内容与工具" : "Add content and tools" });
+    await tools.click();
+    await expect(page.getByRole("button", { name: locale === "zh" ? "先做计划" : "Plan first", exact: true })).toBeDisabled();
+    await tools.press("Escape");
     const prompt = `Explain the saved finding ${randomUUID()}`;
     const composer = page.getByRole("textbox", { name: locale === "zh" ? "消息输入" : "Message input", exact: true });
     await composer.fill(prompt);
@@ -449,6 +489,13 @@ test("a late acceptance from another thread preserves the current draft and docu
     await expect(dialog.locator("footer")).not.toContainText(first.artifact.id);
     expect(streams).toEqual([]);
     expect((await readThread(request, second.thread.id)).runs).toHaveLength(1);
+    await dialog.getByRole("button", { name: "Close document reference", exact: true }).click();
+    const source = page.getByRole("button", { name: first.thread.title, exact: true });
+    if (!await source.isVisible()) await page.getByRole("button", { name: "Toggle sidebar", exact: true }).first().click();
+    await source.click();
+    await expect(page).toHaveURL(new RegExp(`thread=${first.thread.id}`));
+    await expect(composer).toHaveValue("");
+    await expect(page.getByTestId("composer-artifact-reference")).toHaveCount(0);
   } catch (error) {
     originalFailure = error;
     throw error;
@@ -600,6 +647,172 @@ test("answer quotes locate only unique text in the sent document snapshot", asyn
   await expect(unbound.getByTestId("message-artifact-reference")).toHaveCount(0);
   await expect(unbound.getByRole("button", action)).toHaveCount(0);
   await expect(trigger).toHaveCount(1);
+});
+
+for (const locale of ["en", "zh"] as const) {
+  for (const state of ["ready", "missing", "retry", "review"] as const) {
+    const unavailable = state === "missing" || state === "review";
+    const scenario = {
+      ready: "restores exact staged files and Canvas versions without uploading or sending",
+      missing: "keeps changed and missing sources blocked until the user chooses",
+      retry: "retries a temporary source error without uploading or sending",
+      review: "previews a changed Canvas version and uses it only after confirmation",
+    }[state];
+    test(`Studio ${scenario} after reload (${locale})`, async ({ page, request }, testInfo) => {
+      const zh = locale === "zh";
+      test.setTimeout(60_000);
+      const { thread, artifact: original } = await createDocument(request);
+      const artifact = await patchDocument(request, { ...original, title: zh ? "访谈摘要" : "Interview summary" }, original.content);
+
+      const other = state === "ready" ? await createThread(request, `Another draft ${randomUUID()}`) : undefined;
+      await setup(page, thread, locale);
+      await attachDocument(page, artifact, locale);
+      const composer = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true });
+      const prompt = zh ? "请对照这两份资料，标出有分歧的地方。" : "Compare these two sources.";
+      await composer.fill(prompt);
+      const reference = page.getByTestId("composer-artifact-reference");
+      if (other) {
+        for (const target of [other, thread]) {
+          const row = page.getByRole("button", { name: target.title, exact: true });
+          if (!await row.isVisible()) await page.getByRole("button", { name: zh ? "切换侧栏" : "Toggle sidebar", exact: true }).first().click();
+          await row.click();
+          await expect(page).toHaveURL(new RegExp(`thread=${target.id}`));
+          if (target === other) {
+            await expect(composer).toHaveValue("");
+            await expect(reference).toHaveCount(0);
+          }
+        }
+        await expect(composer).toHaveValue(prompt);
+        await expect(reference).toContainText(artifact.title);
+      }
+      const filename = zh ? "访谈笔记.txt" : "comparison-notes.txt";
+      const uploaded = page.waitForResponse((response) => response.url().endsWith("/v1/attachments") && response.request().method() === "POST");
+      await page.locator('.composer input[type="file"][multiple]').setInputFiles({
+        name: filename, mimeType: "text/plain", buffer: Buffer.from("Material for comparison."),
+      });
+      const upload = await uploaded;
+      expect(upload.ok()).toBe(true);
+      const { id: originalId } = await upload.json();
+      const send = page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true });
+      await expect(send).toBeEnabled();
+      const notice = page.getByRole("complementary", { name: zh ? "草稿来源提醒" : "Draft source notice" });
+      const runURL = `${api}/v1/threads/${thread.id}/runs`;
+      const attempts: unknown[] = [];
+      let uploads = 0;
+      page.on("request", (req) => {
+        if (req.method() !== "POST") return;
+        if (req.url() === runURL) attempts.push(req.postDataJSON());
+        if (req.url().endsWith("/v1/attachments")) uploads++;
+      });
+      const metadataURL = (url: URL) => url.pathname === `/v1/attachments/${originalId}` && url.searchParams.get("staged") === "true";
+      if (state === "retry") {
+        await page.route(metadataURL, async (route) => {
+          if (route.request().method() !== "GET") return route.continue();
+          await route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": "*" }, json: { detail: "Temporarily unavailable" } });
+        });
+      }
+      let currentArtifact = artifact;
+      if (unavailable) {
+        currentArtifact = await patchDocument(request, artifact, artifact.content + "\nUpdated after staging.");
+        expect((await request.delete(`${api}/v1/attachments/${originalId}`, { headers })).ok()).toBe(true);
+      }
+      await page.reload();
+      await expect(composer).toHaveValue(prompt);
+      if (state === "retry") {
+        await expect(notice).toContainText(filename);
+        const retry = notice.getByRole("button", { name: zh ? "重试" : "Retry", exact: true });
+        await expect(retry).toBeVisible();
+        await expect(send).toBeDisabled();
+        await composer.press("Enter");
+        await page.locator(".composer").screenshot({ path: testInfo.outputPath("retry-sources.png"), animations: "disabled" });
+        await page.unroute(metadataURL);
+        await retry.click();
+      }
+      let selectedId = originalId;
+      if (unavailable) {
+        await expect(notice).toContainText(filename);
+        await expect(notice).toContainText(artifact.title);
+        await expect(reference).toHaveCount(0);
+        await expect(send).toBeDisabled();
+        await composer.press("Enter");
+        expect(uploads).toBe(0);
+        await page.locator(".composer").screenshot({ path: testInfo.outputPath("missing-sources.png"), animations: "disabled" });
+        if (state === "review") {
+          const review = notice.getByRole("button", { name: zh ? "查看新版" : "Review update" });
+          await review.click();
+          const dialog = page.getByRole("dialog", { name: artifact.title });
+          await expect(dialog.locator("pre")).toHaveText(currentArtifact.content);
+          await expect(dialog).toContainText(`${zh ? "版本" : "version"} ${artifact.version}`);
+          await expect(dialog).toContainText(`${zh ? "版本" : "version"} ${currentArtifact.version}`);
+          await dialog.screenshot({ path: testInfo.outputPath("review-document-version.png"), animations: "disabled" });
+          await page.keyboard.press("Escape");
+          await expect(review).toBeFocused();
+          await expect(reference).toHaveCount(0);
+          await expect(send).toBeDisabled();
+          await review.click();
+          await dialog.getByRole("button", { name: zh ? "使用此版本" : "Use this version" }).click();
+          await expect(composer).toBeFocused();
+          await expect(reference).toContainText(currentArtifact.title);
+          await expect(notice).toContainText(filename);
+          await expect(send).toBeDisabled();
+        } else {
+          const replacement = page.waitForResponse((r) => r.url().endsWith("/v1/attachments") && r.request().method() === "POST");
+          await page.locator('.composer input[type="file"][multiple]').setInputFiles({
+            name: filename, mimeType: "text/plain", buffer: Buffer.from("Replacement content."),
+          });
+          selectedId = (await (await replacement).json()).id;
+          expect(selectedId).not.toBe(originalId);
+          await expect(notice).toContainText(artifact.title);
+          await expect(send).toBeDisabled();
+        }
+        await notice.getByRole("button", { name: zh ? "继续使用当前草稿" : "Continue with current draft" }).click();
+      } else {
+        await expect(reference).toContainText(artifact.title);
+        await expect(page.locator(".composer").getByText(filename, { exact: true })).toBeVisible();
+        await page.locator(".composer").screenshot({ path: testInfo.outputPath("restored-sources.png"), animations: "disabled" });
+      }
+      await expect(notice).toHaveCount(0);
+      await expect(send).toBeEnabled();
+      expect(uploads).toBe(state === "missing" ? 1 : 0);
+      expect(attempts).toHaveLength(0);
+      const submitted = page.waitForResponse((r) => r.url() === runURL && r.request().method() === "POST");
+      await send.click();
+      expect((await submitted).status()).toBe(202);
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]).toMatchObject({ input: prompt, attachment_ids: state === "review" ? [] : [selectedId] });
+      const payload = attempts[0] as { artifact_references?: unknown[] };
+      expect(payload.artifact_references ?? []).toEqual(state === "missing" ? [] : [
+        { artifact_id: artifact.id, expected_version: currentArtifact.version },
+      ]);
+    });
+  }
+}
+
+test("Studio keeps a failed first message in its newly created conversation after reload", async ({ page, request }) => {
+  const existing = await createThread(request, `Draft setup ${randomUUID()}`);
+  await setup(page, existing, "en");
+  const newThread = page.getByRole("button", { name: "Start new chat", exact: true });
+  if (!await newThread.isVisible()) await page.getByRole("button", { name: "Toggle sidebar", exact: true }).first().click();
+  await newThread.click();
+  await expect(page).toHaveURL(/thread=new/);
+  await page.route("**/v1/threads/*/runs", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": "*" }, json: { detail: "Run temporarily unavailable" } });
+  });
+  const draft = page.getByRole("textbox", { name: "Message input", exact: true });
+  const message = "First message to retry in this conversation";
+  await draft.fill(message);
+  const created = page.waitForResponse((r) => r.url() === `${api}/v1/threads` && r.request().method() === "POST");
+  const failed = page.waitForResponse((r) => r.url().endsWith("/runs") && r.request().method() === "POST");
+  await draft.press("Enter");
+  const thread = await (await created).json() as Thread;
+  expect((await failed).status()).toBe(503);
+  await expect(page).toHaveURL(new RegExp(`thread=${thread.id}`));
+  await expect(draft).toHaveValue(message);
+  await page.reload();
+  await expect(page).toHaveURL(new RegExp(`thread=${thread.id}`));
+  await expect(draft).toHaveValue(message);
+  expect((await readThread(request, thread.id)).runs).toHaveLength(0);
 });
 
 test("answer quotes search only the selected attachment from the originating turn", async ({ page, request }, info) => {
@@ -791,7 +1004,7 @@ test("answer quotes search only the selected attachment from the originating tur
   await input.fill(followup);
   await input.press("Enter");
   const reply = page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(followup, { exact: true }) }).locator(".agent-turn");
-  await expect(reply.locator("blockquote")).toHaveText(chineseQuote);
+  await expect(reply.locator(".markdown-answer blockquote")).toHaveText(chineseQuote);
   const savedLink = reply.getByRole("button", { name: zh ? `查看引用原文：${noticeName}` : `View referenced passage: ${noticeName}`, exact: true });
   await savedLink.click();
   const savedDialog = viewer(zh ? `引用原文：${noticeName}` : `Referenced passage: ${noticeName}`);
@@ -883,7 +1096,7 @@ test("a passage follow-up preserves the selected occurrence from draft to the mo
   const run = await res.json() as Run;
   const turn = page.locator(".conversation-turn").filter({ has: page.locator(".user-message").getByText(question, { exact: true }) });
   const answer = turn.locator(".agent-turn");
-  await expect(answer.locator("blockquote")).toHaveText(quote);
+  await expect(answer.locator(".markdown-answer blockquote")).toHaveText(quote);
   await expect(answer).toContainText("archive.pdf · 3");
   await expect(chip).toHaveCount(0);
   await expect(draft).toHaveValue("");

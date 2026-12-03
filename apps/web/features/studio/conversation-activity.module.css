@@ -1,0 +1,34 @@
+.empty { color: var(--muted); font-size: 14px; }
+.list { max-width: 38rem; padding: 0; margin: 0 auto; list-style: none; }
+.list li { position: relative; padding-inline-start: 34px; }
+.list li::before {
+  content: ""; position: absolute; inset-inline-start: 11px; top: 20px; bottom: -20px;
+  width: 1px; background: var(--line);
+}
+.list li:last-child::before { display: none; }
+.node {
+  position: absolute; inset-inline-start: 0; top: 9px;
+  width: 23px; height: 23px; display: grid; place-items: center;
+  border-radius: 50%; background: var(--panel); color: var(--muted);
+}
+.node:empty { background: var(--surface); }
+.node:empty::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--line); }
+.list li[data-event="run.completed"] .node svg { color: var(--success); }
+.list li[data-event="run.failed"] .node svg { color: var(--danger); }
+.list details { padding-block-end: 4px; }
+.list summary {
+  display: flex; align-items: center; min-height: 40px; gap: 8px; cursor: pointer;
+  padding-inline: 6px; margin-inline-start: -6px; border-radius: 6px; font: 530 14px/1.5 var(--font-ui);
+}
+.list summary::-webkit-details-marker { display: none; }
+.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.list time, .list svg, .list code { color: var(--muted); }
+.list time { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.list details[open] svg { transform: rotate(90deg); }
+.list details p, .list code { display: block; margin: 0 0 8px; overflow-wrap: anywhere; }
+.list details p { color: var(--ink); font-size: 14px; line-height: 1.6; }
+.list code { font-size: 12px; line-height: 1.5; }
+@media (hover: hover) { .list summary:hover { background: var(--panel); } }
+.list summary:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (pointer: coarse) { .list summary { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) { .list svg { transition: transform 160ms var(--ease-out); } }

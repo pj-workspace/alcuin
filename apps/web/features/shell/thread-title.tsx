@@ -7,7 +7,7 @@ import { useI18n } from "@/shared/lib/i18n";
 import { threadTitleStatus, threadTitleText } from "./thread-title-model";
 import "./thread-title.css";
 
-export function ThreadTitle({ thread }: { thread: Thread }) {
+export function ThreadTitle({ thread, id }: { thread: Thread; id?: string }) {
   const { locale } = useI18n();
   const element = useRef<HTMLSpanElement>(null);
   const status = threadTitleStatus(thread);
@@ -24,5 +24,5 @@ export function ThreadTitle({ thread }: { thread: Thread }) {
     previous.current = { id: thread.id, status };
   }, [thread.id, status]);
   const title = threadTitleText(thread, locale);
-  return <span ref={element} className="thread-title" data-title-status={status} title={title} aria-label={title} aria-live={status === "ready" ? "polite" : "off"} onAnimationEnd={(event) => { if (event.animationName === "thread-title-arrive") delete event.currentTarget.dataset.arrived; }}>{title}</span>;
+  return <span id={id} ref={element} className="thread-title" data-title-status={status} title={title} aria-label={title} aria-live={status === "ready" ? "polite" : "off"} onAnimationEnd={(event) => { if (event.animationName === "thread-title-arrive") delete event.currentTarget.dataset.arrived; }}>{title}</span>;
 }

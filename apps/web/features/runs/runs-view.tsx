@@ -4,7 +4,8 @@ import { CitationThreadContext } from "@/features/studio/citations/citation-docu
 import type { ExecutionEvent, Run } from "@alcuin/contracts";
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Check, Clock3, FileText, MessageCircle, RefreshCw, Search, ShieldCheck, Wrench } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { gsap } from "gsap";
 import { useGSAP } from "@gsap/react";
 import { alcuinApi } from "@/shared/lib/api";
@@ -27,9 +28,10 @@ export function RunsView({ runs }: { runs: Run[] }) {
   const [nextCursor, setNextCursor] = useState<string>();
   const [failedPage, setFailedPage] = useState<{ before?: string }>();
   const queryRef = useRef("");
-  const [selected, setSelected] = useState<string | null>(runs[0]?.id ?? null);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<RunFilter>("all");
+  const params = useSearchParams();
+  const filter = RUN_FILTERS.find(value => value === params.get("filter")) ?? "all";
+  const [selected, setSelected] = useState<string | null>(filter === "needs_attention" ? null : runs[0]?.id ?? null);
   const [detail, setDetail] = useState<Detail>({ id: null, status: "loading" });
   const [revision, setRevision] = useState(0);
   const [mobileDetail, setMobileDetail] = useState(false);
@@ -44,7 +46,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
   const listRows = needsAttention ? attentionRows : records;
   const visible = useMemo(() => filterRuns(listRows, query, filter), [listRows, query, filter]);
   const activeRecord = listRows.find((run) => run.id === selected)
-    ?? (detail.id === selected ? detail.snapshot : undefined);
+    ?? (detail.id === selected && (!needsAttention || attentionRows.length > 0) ? detail.snapshot : undefined);
   const runId = activeRecord?.id;
   const workspaceId = activeRecord?.workspace_id;
   const threadId = activeRecord?.thread_id;
@@ -95,10 +97,6 @@ export function RunsView({ runs }: { runs: Run[] }) {
     return () => { clearTimeout(nextPoll); clearTimeout(timeout); controller.abort(); };
   }, [runId, workspaceId, threadId, revision]);
 
-  useEffect(() => () => {
-    refreshRef.current?.abort();
-    refreshRef.current = null;
-  }, []);
   useGSAP(() => {
     if (!ready) return;
     const mm = gsap.matchMedia();
@@ -117,7 +115,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
     }
   }, [mobileDetail, runId]);
 
-  const loadList = async (attention: boolean, before?: string, preserveDetail = false, preferredId?: string | null) => {
+  const loadList = useCallback(async (attention: boolean, before?: string, preserveDetail = false) => {
     if (refreshRef.current) return;
     const controller = new AbortController();
     refreshRef.current = controller;
@@ -149,8 +147,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
         const matches = filterRuns(result, queryRef.current, "needs_attention");
         setSelected((current) => {
           if (current && (before || preserveDetail)) return current;
-          const candidate = current ?? preferredId;
-          return matches.find((row) => row.id === candidate)?.id ?? matches[0]?.id ?? null;
+          return matches.find((row) => row.id === current)?.id ?? matches[0]?.id ?? null;
         });
       } else {
         setRecords(result);
@@ -165,24 +162,32 @@ export function RunsView({ runs }: { runs: Run[] }) {
         refreshRef.current = null;
       }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (filter === "needs_attention") {
+      setNextCursor(undefined);
+      setAttentionRows([]);
+      void loadList(true);
+    }
+    return () => {
+      refreshRef.current?.abort();
+      refreshRef.current = null;
+    };
+  }, [filter, loadList]);
+
   const changeFilters = (nextQuery: string, nextFilter: RunFilter) => {
     queryRef.current = nextQuery;
     setQuery(nextQuery);
-    setFilter(nextFilter);
     if (nextFilter !== filter) {
-      refreshRef.current?.abort();
-      refreshRef.current = null;
+      const url = new URL(window.location.href);
+      if (nextFilter === "all") url.searchParams.delete("filter");
+      else url.searchParams.set("filter", nextFilter);
+      window.history.replaceState(null, "", url);
       setRefreshing(false);
       setFailedPage(undefined);
       setListError(false);
-      if (nextFilter === "needs_attention") {
-        setAttentionRows([]);
-        setNextCursor(undefined);
-        setSelected(null);
-        void loadList(true, undefined, false, selected);
-        return;
-      }
+      if (nextFilter === "needs_attention") return;
     }
     const matches = filterRuns(nextFilter === "needs_attention" ? attentionRows : records, nextQuery, nextFilter);
     setSelected((current) => matches.some((run) => run.id === current) ? current : matches[0]?.id ?? null);

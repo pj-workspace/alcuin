@@ -1,59 +1,66 @@
 "use client";
 
-import { FileText, PanelRightOpen } from "lucide-react";
+import { CornerLeftUp, FileText, Globe, PanelRightOpen, PencilLine } from "lucide-react";
+import Link from "next/link";
 import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
 import styles from "./conversation-document.module.css";
+import turnStyles from "./conversation-turn.module.css";
 import { memo } from "react";
 
 import { MessageAttachments } from "@/features/studio/attachments";
-import { RewriteReview } from "./artifacts/rewrite-review";
 import { RunOutput } from "@/features/studio/run-output";
+import { savedReplyKind, type ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
-import type { ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import { useI18n } from "@/shared/lib/i18n";
 import { ApprovalCard } from "@/features/studio/approvals/approval-card";
 import { approvalRecords, type ApprovalDecision } from "@/features/studio/approvals/approval-model";
 import { QuestionCard } from "@/features/studio/questions/question-card";
 import { questionRecords } from "@/features/studio/questions/question-model";
+import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
+import { RewriteReview } from "@/features/studio/artifacts/rewrite-review";
+
 import { MessageExcerpt } from "./message-excerpts";
 import { messagePointerKey } from "./composer-draft-store";
 import { SavedCitationReferences } from "./citations/citation-followup";
 import { PassageReferenceButton } from "./attachments/passage-followup";
-import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
 
 export const ConversationTurn = memo(function ConversationTurn({
   turn,
   documents,
+  workspaceId,
+  threadId,
   active,
   atOrigin,
   running,
   busy,
+  speechAvailable,
   userRef,
   agentRef,
   onCopy,
-  onDecision,
-  workspaceId,
-  threadId,
-  onOpenDocument,
+  onReviseQuestion,
   onRewriteApplied,
+  onOpenDocument,
+  onDecision,
   onAnswer,
   canvasQuestions,
   canvasApprovals,
 }: {
   turn: ConversationTurnModel;
   documents?: ConversationDocument[];
+  workspaceId: string;
+  threadId: string | null;
   active: boolean;
-  atOrigin?: boolean;
+  atOrigin: boolean;
   running: boolean;
   busy: boolean;
+  speechAvailable: boolean;
   userRef?: React.Ref<HTMLElement>;
   agentRef?: React.Ref<HTMLElement>;
   onCopy: (text: string) => void | Promise<void>;
-  onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
-  workspaceId: string;
-  threadId: string | null;
-  onOpenDocument: OpenReviewDocument;
+  onReviseQuestion?: (runId: string, text: string) => void;
   onRewriteApplied: () => void;
+  onOpenDocument: OpenReviewDocument;
+  onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
   canvasApprovals?: readonly string[];
   canvasQuestions?: readonly string[];
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
@@ -61,23 +68,59 @@ export const ConversationTurn = memo(function ConversationTurn({
   const { t, locale } = useI18n();
   const approvals = approvalRecords(turn.events, turn.status).filter(record => !canvasApprovals?.includes(record.id));
   const rewrite = turn.artifactReferences?.find(reference => reference.selection);
-  const hasUserContent = Boolean(turn.input.trim() || turn.messageReferences?.length || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
+  const queryIsMessage = Boolean(turn.webQuery && turn.input.trim().replace(/\s+/g, " ") === turn.webQuery.trim().replace(/\s+/g, " "));
+  const queryLabel = locale === "zh" ? "公开网页搜索词" : "Public web query";
+  const lookup = turn.webQuery ? turn.events.findLast(event => event.type === "tool.completed"
+    && event.payload.tool === "web.search" && event.payload.source === "user_web_query")?.payload : undefined;
+  const zh = locale === "zh";
+  let outcome = "";
+  if (lookup?.outcome === "results" && Number.isInteger(lookup.result_count)) {
+    const count = lookup.result_count;
+    outcome = zh ? `返回 ${count} 条结果` : `${count} ${count === 1 ? "result" : "results"}`;
+    if (lookup.degraded) outcome += zh ? "（缓存）" : " (cached)";
+  } else if (lookup?.outcome === "empty") outcome = zh ? "未找到结果" : "No results";
+  else if (lookup?.outcome === "unavailable") outcome = zh ? "搜索服务暂时不可用" : "Search unavailable";
+  else if (lookup?.outcome === "cancelled") outcome = zh ? "已停止搜索" : "Search stopped";
+  const hasUserContent = Boolean(turn.webQuery || turn.input.trim() || turn.messageReferences?.length || turn.passageReference || turn.attachments.length > 0 || turn.artifactReferences?.length || turn.citationReferences?.length);
 
   return (
-    <section className="conversation-turn" data-run-id={turn.runId} data-source-current={atOrigin || undefined}
+    <section className={`conversation-turn ${turnStyles.turn}`} data-run-id={turn.runId} data-source-current={atOrigin || undefined}
       tabIndex={atOrigin ? -1 : undefined} aria-label={atOrigin ? (locale === "zh" ? "首次检索时的对话" : "Original conversation turn") : undefined} data-entering={turn.optimistic || undefined} data-active={active || undefined}>
       {atOrigin && <div className="citation-origin-caption">{locale === "zh" ? "首次检索时的提问" : "Question that led to this source"}</div>}
       {hasUserContent && (
         <article className="user-turn" tabIndex={-1} ref={userRef} aria-label={t("You said")}>
-          <div className="user-message">
+          <div className="user-message" role={queryIsMessage ? "group" : undefined} aria-label={queryIsMessage ? queryLabel : undefined}>
+            {turn.questionRevision && threadId && turn.runId && <Link className={turnStyles.followup}
+              title={turn.questionRevision.excerpt}
+              href={{ pathname: "/studio", query: { thread: threadId, run: turn.questionRevision.runId, speaker: "user",
+                fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
+              <CornerLeftUp size={13} aria-hidden/>{zh ? "查看原提问" : "View original question"}
+            </Link>}
+            {turn.followupToRunId && turn.runId && threadId && <Link
+              className={turnStyles.followup} data-followup-to-run={turn.followupToRunId}
+              href={{ pathname: "/studio", query: { thread: threadId, run: turn.followupToRunId, speaker: "assistant",
+                fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
+              <CornerLeftUp size={13} aria-hidden="true" />{locale === "zh" ? "查看上一条回复" : "View previous reply"}
+            </Link>}
             {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part}
               returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}
-            {turn.passageReference && <PassageReferenceButton allowFollowup reference={turn.passageReference} />}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}
+            {turn.passageReference && <PassageReferenceButton allowFollowup reference={turn.passageReference} />}
             <MessageAttachments attachments={turn.attachments} />
+            {turn.webQuery && <div className={turnStyles.webSource} role={queryIsMessage ? undefined : "group"} aria-label={queryIsMessage ? undefined : queryLabel}>
+              <div className={turnStyles.webSourceLabel}><Globe size={14} aria-hidden/>
+                <span>{queryLabel}</span>{outcome && <span className={turnStyles.webOutcome}>{outcome}</span>}
+              </div>
+              {!queryIsMessage && <span className={turnStyles.webTerms}>{turn.webQuery}</span>}
+            </div>}
             {turn.input && <p>{turn.input}</p>}
           </div>
+          {turn.runId && turn.canReviseQuestion && turn.input.trim() && ["completed", "cancelled"].includes(turn.status) &&
+            <button type="button" className={turnStyles.revise} disabled={!onReviseQuestion}
+              onClick={() => onReviseQuestion?.(turn.runId!, turn.input)}>
+              <PencilLine size={14} aria-hidden/>{zh ? "改问" : "Revise question"}
+            </button>}
         </article>
       )}
       <article className="agent-turn" tabIndex={-1} ref={agentRef} aria-label={t("Agent response")}>
@@ -86,11 +129,17 @@ export const ConversationTurn = memo(function ConversationTurn({
             events={turn.events}
             status={turn.status}
             runId={turn.runId}
+            canBranch={turn.canBranch}
+            saveKind={savedReplyKind(turn)}
+            quoteThreadId={turn.optimistic ? undefined : threadId}
             running={running}
             assistantText={turn.assistantText}
-            documentReference={turn.status === "completed" ? turn.artifactReferences?.[0] : undefined}
             passageReference={turn.status === "completed" ? turn.passageReference : undefined}
             attachments={turn.status === "completed" ? turn.attachments : undefined}
+            documentReference={turn.status === "completed" ? turn.artifactReferences?.[0] : undefined}
+            onReviseFailure={turn.runId && turn.canReviseQuestion && turn.input.trim() && onReviseQuestion
+              ? () => onReviseQuestion(turn.runId!, turn.input) : undefined}
+            speechAvailable={speechAvailable}
             documentLinks={documents?.map(document => <button key={document.id} type="button" className={styles.result}
               onClick={() => onOpenDocument(document.id)} aria-controls="canvas-panel-artifact">
               <FileText size={16} aria-hidden/><strong title={document.title}>{document.title}</strong>
@@ -98,7 +147,7 @@ export const ConversationTurn = memo(function ConversationTurn({
             </button>)}
             onCopy={onCopy}
             interaction={turn.runId && questionRecords(turn.events, turn.status).filter(record => !canvasQuestions?.includes(record.id)).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
-              draftScope={threadId ? { workspaceId, threadId, runId: turn.runId! } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
+              draftScope={threadId && turn.runId ? { workspaceId, threadId, runId: turn.runId } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
           />
           {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&
             <RewriteReview key={turn.runId} runId={turn.runId} workspaceId={workspaceId} threadId={threadId}

@@ -1,64 +1,66 @@
 "use client";
 
-import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
-import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import type { ReactNode, RefObject } from "react";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
 import { ConversationTurn } from "@/features/studio/conversation-turn";
 import type { ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
+import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
+import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import { useI18n } from "@/shared/lib/i18n";
 
 export function ConversationTimeline({
   turns,
   documentsByRun,
   originRun,
-  workspaceName,
-  threadTitle,
+  workspaceId,
+  threadId,
   activeRunId,
   running,
   busy,
+  speechAvailable,
   anchorRef,
   endRef,
   spacerPx,
   onCopy,
-  onDecision,
-  workspaceId,
-  threadId,
-  onOpenDocument,
+  onReviseQuestion,
   onRewriteApplied,
+  onOpenDocument,
+  onDecision,
   onAnswer,
   canvasQuestions,
   canvasApprovals,
   emptyState,
+  history,
 }: {
   turns: ConversationTurnModel[];
   documentsByRun?: ReadonlyMap<string, ConversationDocument[]>;
   originRun?: string;
-  workspaceName: string;
-  threadTitle: string;
+  workspaceId: string;
+  threadId: string | null;
   activeRunId: string | null;
   running: boolean;
   busy: boolean;
+  speechAvailable: boolean;
   anchorRef: RefObject<HTMLElement | null>;
   endRef: RefObject<HTMLElement | null>;
   spacerPx: number;
   onCopy: (text: string) => void | Promise<void>;
-  onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => Promise<void>;
-  workspaceId: string;
-  threadId: string | null;
-  onOpenDocument: OpenReviewDocument;
+  onReviseQuestion?: (runId: string, text: string) => void;
   onRewriteApplied: () => void;
+  onOpenDocument: OpenReviewDocument;
+  onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => Promise<void>;
   canvasApprovals?: ReadonlyMap<string, string[]>;
   canvasQuestions?: ReadonlyMap<string, string[]>;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   emptyState?: ReactNode;
+  history?: ReactNode;
 }) {
   const { t } = useI18n();
   const latestIndex = turns.length - 1;
   return (
     <div className="conversation-inner" role="log" aria-label={t("Conversation history")} aria-busy={running}>
-      {turns.length > 0 && <div className="thread-meta"><span>{workspaceName}</span><i />{threadTitle}<i />{t("Now")}</div>}
+      {history}
       {turns.length === 0 ? (emptyState ?? (
         <div className="conversation-empty">
           <AgentPresenceOrb state="breathing" active size={58} className="empty-presence-orb" />
@@ -70,18 +72,20 @@ export function ConversationTimeline({
           key={turn.id}
           turn={turn}
           documents={turn.status === "completed" && turn.runId ? documentsByRun?.get(turn.runId) : undefined}
-          atOrigin={Boolean(originRun && originRun === turn.runId)}
+          workspaceId={workspaceId}
+          threadId={threadId}
+          atOrigin={turn.runId === originRun}
           active={index === latestIndex}
           running={running && turn.runId === activeRunId}
           busy={busy}
+          speechAvailable={speechAvailable}
           userRef={index === latestIndex ? anchorRef : undefined}
           agentRef={index === latestIndex ? endRef : undefined}
           onCopy={onCopy}
-          onDecision={onDecision}
-          workspaceId={workspaceId}
-          threadId={threadId}
-          onOpenDocument={onOpenDocument}
+          onReviseQuestion={onReviseQuestion}
           onRewriteApplied={onRewriteApplied}
+          onOpenDocument={onOpenDocument}
+          onDecision={onDecision}
           canvasApprovals={turn.runId ? canvasApprovals?.get(turn.runId) : undefined}
           canvasQuestions={turn.runId ? canvasQuestions?.get(turn.runId) : undefined}
           onAnswer={onAnswer}

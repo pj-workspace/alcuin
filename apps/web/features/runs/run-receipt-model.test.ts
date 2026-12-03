@@ -241,3 +241,13 @@ test("approval links keep their own Task after a second action in the same Run",
   assert.equal(buildRunReceipt(run, trace).items.at(-1)?.approvalTaskId, "t1");
   assert.equal(pendingRequests({ ...run, status: "waiting_for_approval" }, trace)[0]?.taskId, "t2");
 });
+
+test("confirmed answers in portable receipts keep only the source number and kind", () => {
+  const output = exportRunReceiptMarkdown(run, [
+    event(1, "citation.created", { citation_id: "s1", label: "Public" }),
+    event(2, "citation.created", { citation_id: "private-key", label: "private title", source: "private publisher",
+      locator: "answer://private/receipt/id", snippet: "private reply", metadata: { document_id: "private document" } }),
+  ]);
+  assert.match(output, /\[2\] Confirmed answer/);
+  assert.doesNotMatch(output, /private|answer:\/\//);
+});
