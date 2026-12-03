@@ -163,3 +163,113 @@ def test_repair_uses_saved_user_text_but_ignores_attachment_and_tool_parts(store
         )
         assert wait_title(client, thread["id"])["title"] == "Saved first request"
         assert store.thread_title_candidates("ws_other", thread["id"]) == []
+
+
+def test_manual_rename_wins_claim_and_retries_are_idempotent(store):
+    thread = store.create_thread("ws_demo", "agt_starter", "Working session", {})
+    thread_id = thread["id"]
+    url = f"/v1/threads/{thread_id}/title"
+    assert store.claim_thread_title("ws_demo", thread_id, thread["title"], "in-flight")
+    with TestClient(app_for(store)) as client:
+        # Explicitly keeping even a placeholder must settle an in-flight claim.
+        payload = {"title": thread["title"], "expected_title": thread["title"]}
+        settled = client.patch(url, headers=HEADERS, json=payload)
+        assert settled.status_code == 200
+        assert settled.json()["title_status"] == "ready"
+        assert not store.finish_thread_title("ws_demo", thread_id, thread["title"], "in-flight", "Generated")
+        assert not store.claim_thread_title("ws_demo", thread_id, thread["title"], "new-claim")
+        payload["title"] = "  项目交付  "
+        renamed = client.patch(url, headers=HEADERS, json=payload)
+        assert renamed.status_code == 200
+        assert renamed.json()["title"] == "项目交付"
+        assert client.patch(url, headers=HEADERS, json=payload).json() == renamed.json()
+        assert client.get(url, headers=HEADERS).json() == renamed.json()
+        payload["title"] = "Stale write"
+        assert client.patch(url, headers=HEADERS, json=payload).status_code == 409
+        assert client.patch(url, headers={"X-Alcuin-Workspace": "ws_other"}, json=payload).status_code == 404
+        origin = "http://localhost:3000"
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={"agent_id": "agt_starter", "origin": origin})
+        embed = {"Authorization": f"Bearer {session.json()['token']}", "Origin": origin}
+        assert client.patch(url, headers=embed, json=payload).status_code == 403
+        assert store.get_thread("ws_demo", thread_id)["title"] == "项目交付"
+
+
+def test_manual_rename_rejects_invalid_input_without_echoing_credentials(store, monkeypatch):
+    secret = "credential-used-in-test"
+    monkeypatch.setenv("ALCUIN_SECRET_TEST_TITLE", secret)
+    thread = store.create_thread("ws_demo", "agt_starter", "Original", {})
+    url = f"/v1/threads/{thread['id']}/title"
+    with TestClient(app_for(store)) as client:
+        for invalid in (" ", "a\nb", "a\x00b", "a\u2028b", "😀" * 121, f"Title {secret}", {secret: 1}):
+            response = client.patch(url, headers=HEADERS, json={"title": invalid, "expected_title": "Original"})
+            assert response.status_code == 422
+            assert secret not in response.text
+        assert store.get_thread("ws_demo", thread["id"])["title"] == "Original"
+        title = "😀" * 120
+        assert client.patch(url, headers=HEADERS, json={"title": title, "expected_title": "Original"}).json()["title"] == title
+
+
+def test_history_display_titles_are_scoped_bounded_and_read_only(store, monkeypatch):
+    def thread_with_message(text, title="Working session"):
+        thread = store.create_thread("ws_demo", "agt_starter", title, {})
+        store.create_run_with_messages(
+            "ws_demo", thread["id"], thread["agent_version_id"], "saved input",
+            [{"type": "text", "text": text}], 20,
+        )
+        return thread["id"]
+
+    secret = "opaque-test-sentinel"
+    monkeypatch.setenv("ALCUIN_SECRET_HISTORY_TEST", secret)
+    named = thread_with_message("季度预算评审，讨论待办和进度")
+    store.claim_thread_title("ws_demo", named, "Working session", "active")
+    task_thread = store.create_thread("ws_demo", "agt_starter", "New agent thread", {})
+    store.create_task("ws_demo", task_thread["id"], "梳理研发计划")
+    empty = store.create_thread("ws_demo", "agt_starter", "Working session", {})
+    omitted = [
+        empty["id"],
+        thread_with_message("短标题，" + "普通文本" * 100 + secret),
+        thread_with_message("短标题，password: hidden"),
+        thread_with_message("短标题，" + "长" * 1201),
+        thread_with_message("不应替换手动标题", title="已命名"),
+    ]
+    assert store.history_title_candidates("ws_other", [named, task_thread["id"]]) == []
+    snapshot = store.get_thread("ws_demo", named)
+    with TestClient(app_for(store)) as client:
+        for path in ("/v1/bootstrap", "/v1/threads"):
+            response = client.get(path, headers=HEADERS)
+            assert response.status_code == 200
+            threads = response.json()["threads"] if path.endswith("bootstrap") else response.json()
+            by_id = {thread["id"]: thread for thread in threads}
+            assert by_id[named]["display_title"] == "季度预算评审"
+            assert by_id[named]["title"] == "Working session"
+            assert by_id[named]["title_status"] == "generating"
+            assert by_id[task_thread["id"]]["display_title"] == "梳理研发计划"
+            assert all("display_title" not in by_id[key] for key in omitted)
+            assert secret not in response.text
+            assert "讨论待办和进度" not in response.text
+        assert store.get_thread("ws_demo", named) == snapshot
+
+
+def test_history_prefers_topic_after_greeting_within_first_three_user_turns(store):
+    thread = store.create_thread("ws_demo", "agt_starter", "Working session", {})
+
+    def add(text):
+        run = store.create_run_with_messages(
+            "ws_demo", thread["id"], thread["agent_version_id"], text,
+            [{"type": "text", "text": text}], 10,
+        )
+        store.set_run_status("ws_demo", run["id"], "completed")
+
+    def display_title(client):
+        threads = client.get("/v1/threads", headers=HEADERS).json()
+        return next(item["display_title"] for item in threads if item["id"] == thread["id"])
+
+    with TestClient(app_for(store)) as client:
+        add("你好啊！")
+        assert display_title(client) == "你好啊"
+        add("Hey!")
+        add("发布排期")
+        add("窗口外的主题")
+        assert display_title(client) == "发布排期"
+        rows = store.history_title_candidates("ws_demo", [thread["id"]])
+        assert [row["text"] for row in rows] == ["你好啊！", "Hey!", "发布排期"]

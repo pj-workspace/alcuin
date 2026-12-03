@@ -58,6 +58,8 @@ def test_cap_applies_after_match_and_returns_latest_messages_first():
     with make_client() as client:
         store = client.app.state.store
         thread = store.create_thread("ws_demo", "agt_starter", "History", {})
+        older = store.create_thread("ws_demo", "agt_starter", "Older conversation", {})
+        older_run = store.create_run("ws_demo", older["id"], older["agent_version_id"], "common")
         runs = []
         for index in range(33):
             content = "common old-only" if index == 0 else f"common {index}"
@@ -70,6 +72,16 @@ def test_cap_applies_after_match_and_returns_latest_messages_first():
         assert [row["run_id"] for row in response.json()] == list(reversed(runs[-30:]))
         oldest = client.post("/v1/search/messages", json={"query": "old-only"}, headers=headers)
         assert [row["run_id"] for row in oldest.json()] == runs[:1]
+        def scoped(thread_id, workspace="ws_demo"):
+            return client.post("/v1/search/messages", headers={"X-Alcuin-Workspace": workspace},
+                               json={"query": "common", "thread_id": thread_id})
+
+        assert [row["run_id"] for row in scoped(older["id"]).json()] == [older_run["id"]]
+        for response in [scoped("missing"), scoped(older["id"], "ws_other")]:
+            assert response.status_code == 200
+            assert response.json() == []
+        for invalid in [None, "", " ", "\x00", "x" * 201, 42]:
+            assert scoped(invalid).status_code == 422
 
 
 def test_quote_saved_text_is_canonical_private_to_preview_and_shared_exactly_as_selected(monkeypatch):

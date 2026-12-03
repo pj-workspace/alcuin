@@ -303,3 +303,23 @@ def test_conversation_ranges_remain_bound_to_distinct_messages_on_resume():
     forged = _register(resumed, _citation(rows[0]["locator"], "forged"))
     assert not json.loads(forged.model_content)["evidence"]
     assert _register(resumed, _citation("https://example.org")).citation_events[0]["citation_id"] == "s3"
+
+
+def test_human_answer_identity_and_original_text_survive_registry_replay():
+    args = dict(thread_id="thr_1", input_id="inp_1", question="Which option?", answer="是", answered_at=None)
+    registry = RunCitationRegistry("run_1")
+    _register(registry, _citation("https://example.org"))
+    result = registry.register_human_answer(**args)
+    source, = result.citation_events
+    assert source["citation_id"] == "s2" and source["snippet"] == "是"
+    assert source["metadata"] == {"kind": "human_answer", "thread_id": "thr_1", "run_id": "run_1",
+                                  "input_id": "inp_1", "question": "Which option?"}
+    assert source["locator"] == "answer://thr_1/run_1/inp_1"
+    resumed = RunCitationRegistry("run_1", events=[{"run_id": "run_1", "type": "citation.created", "payload": source}])
+    replay = resumed.register_human_answer(**args)
+    assert not replay.citation_events and json.loads(replay.model_content) == json.loads(result.model_content)
+    assert json.loads(result.model_content)["evidence"] == [source]
+    for locator, metadata in [(source["locator"], {}), ("https://example.org", {"kind": "human_answer"})]:
+        spoof = ToolCitation(label="Claim", source="tool", locator=locator, snippet="No", metadata=metadata)
+        result = _register(resumed, spoof)
+        assert not result.citation_events and not json.loads(result.model_content)["evidence"]

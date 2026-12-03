@@ -46,7 +46,7 @@ def _checkpoint_profile(store: PostgresStore, task_id: str) -> dict[str, Any]:
     return json.loads(row["state_json"])["task"]
 
 
-@pytest.mark.parametrize("effort", ["none", "low", "medium", "high"])
+@pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "max"])
 def test_task_api_persists_selected_profile_and_rejects_profile_plan_edits(
     effort: str,
 ) -> None:
@@ -204,7 +204,9 @@ async def _wait(store: PostgresStore, task_id: str, status: str) -> dict[str, An
 async def test_selected_profile_survives_store_reopen_and_execution_boundaries(
     boundary: str,
 ) -> None:
-    settings = _settings()
+    settings = _settings().model_copy(update={"openai_api_key": "fake-test-key"})
+    model = "gpt-5.4-mini" if boundary == "restart" else MODEL
+    provider = "openai-compatible" if boundary == "restart" else "deepseek"
     store = create_test_store()
     runtime = _CapturingRuntime(store, fail=boundary == "retry")
     coordinator = TaskCoordinator(
@@ -221,7 +223,8 @@ async def test_selected_profile_survives_store_reopen_and_execution_boundaries(
             thread["id"],
             TaskCreate(
                 goal="Produce the final brief",
-                model_override=MODEL,
+                provider_override=provider,
+                model_override=model,
                 reasoning_effort="none",
                 steps=[
                     TaskStepDraft(title="Read evidence"),
@@ -262,7 +265,8 @@ async def test_selected_profile_survives_store_reopen_and_execution_boundaries(
         )
         service = TaskService(store, settings=settings, dispatch=coordinator.schedule)
         canonical = service.get(WORKSPACE_ID, task["id"])
-        assert canonical["model_override"] == MODEL
+        assert canonical["provider_override"] == provider
+        assert canonical["model_override"] == model
         assert canonical["reasoning_effort"] == "none"
         if boundary == "restart":
             coordinator.recover()
@@ -283,12 +287,13 @@ async def test_selected_profile_survives_store_reopen_and_execution_boundaries(
         completed = await _wait(store, task["id"], "completed")
         requests.extend(runtime.requests)
         assert len(requests) == (3 if boundary == "retry" else 2)
-        assert all(request.effective_model == MODEL for request in requests)
+        assert all(request.effective_provider == provider and request.effective_model == model for request in requests)
         assert all(
             request.reasoning_effort is ReasoningEffort.NONE for request in requests
         )
         assert all(request.thinking is False for request in requests)
-        assert _checkpoint_profile(store, completed["id"])["model_override"] == MODEL
+        assert _checkpoint_profile(store, completed["id"])["provider_override"] == provider
+        assert _checkpoint_profile(store, completed["id"])["model_override"] == model
     finally:
         await coordinator.close()
         store.close()

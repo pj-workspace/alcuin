@@ -3,11 +3,11 @@ import type {
   AgentVersion,
   ArtifactResource,
   ArtifactReferenceInput,
-  AttachmentResource,
-  AttachmentSourcePage,
   AttachmentPassage,
   AttachmentPassageMessagePart,
   AttachmentPassagePointer,
+  AttachmentResource,
+  AttachmentSourcePage,
   BootstrapPayload,
   CitationOrigin,
   CitationPassage,
@@ -25,6 +25,7 @@ import type {
   MessageReferenceContext,
   MessageReferencePart,
   MessageReferencePointer,
+  PendingRequestIndex,
   PluginInspection,
   PluginInstallResult,
   Rule,
@@ -38,6 +39,8 @@ import type {
   TaskPlanProposal,
   TaskPlanProposalRequest,
   Thread,
+  ThreadBranchMessage,
+  ThreadBranchRequest,
   ThreadConfiguration,
   ThreadDetail,
   ThreadMessage,
@@ -73,7 +76,7 @@ export interface ListThreadMessagesOptions {
   limit?: number;
 }
 
-export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ProviderModelProfile {
   id: string;
@@ -81,6 +84,7 @@ export interface ProviderModelProfile {
   tier: "flash" | "vision" | "pro" | "standard" | (string & {});
   input_modalities: string[];
   reasoning_efforts: ReasoningEffort[];
+  default_reasoning_effort?: ReasoningEffort;
 }
 
 export interface ProviderStatus {
@@ -96,16 +100,26 @@ export interface ProviderStatus {
 }
 
 export interface CreateRunOptions {
+  /** Only these user-selected keywords go to the public lookup for this turn. */
+  webQuery?: string;
+  /** Send only if this is still the thread's most recent, settled reply. */
+  followupToRunId?: string;
+  revisesRunId?: string;
   artifactReferences?: ArtifactReferenceInput[];
   passageReference?: AttachmentPassagePointer;
   citationReferences?: CitationReferencePointer[];
   messageReferences?: MessageReferencePointer[];
   /** Override only this Run; the Agent definition remains unchanged. */
+  providerOverride?: string | null;
   modelOverride?: string | null;
   /** Override only this Run; null delegates to the Agent/runtime default. */
   reasoningEffort?: ReasoningEffort | null;
   /** Compatibility switch for callers that have not adopted reasoningEffort. */
   thinking?: boolean;
+}
+
+function resourceId(value: string): string {
+  return encodeURIComponent(value);
 }
 
 function passagePointer({ attachment_id, start, end }: AttachmentPassagePointer): AttachmentPassagePointer {
@@ -118,10 +132,6 @@ function messagePointer({ thread_id, run_id, role, start, end }: MessageReferenc
 
 function citationPointer({ run_id, event_id }: CitationReferencePointer): CitationReferencePointer {
   return { run_id, event_id };
-}
-
-function resourceId(value: string): string {
-  return encodeURIComponent(value);
 }
 
 async function responseError(response: Response): Promise<Error> {
@@ -138,15 +148,29 @@ async function responseError(response: Response): Promise<Error> {
   );
 }
 
+function replyDownloadName(disposition: string | null, format: "docx" | "md", locale: "en" | "zh") {
+  const fallback = `${locale === "zh" ? "Alcuin 回复" : "Alcuin reply"}.${format}`;
+  const encoded = /(?:^|;)\s*filename\*=UTF-8'[^']*'([^;\s]+)/i.exec(disposition ?? "")?.[1];
+  const quoted = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition ?? "")?.[1];
+  let name = quoted;
+  if (encoded) {
+    try { name = decodeURIComponent(encoded); } catch { return fallback; }
+  }
+  if (!name || !name.toLowerCase().endsWith("." + format) || name.length > 180 ||
+      name.startsWith(".") || /[\/\\<>:"|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name)) return fallback;
+  return name;
+}
+
 function threadMessagesPath(
   threadId: string,
   options: ListThreadMessagesOptions = {},
+  collection: "messages" | "branch-history" = "messages",
 ): string {
   const search = new URLSearchParams();
   if (options.after !== undefined) search.set("after", String(options.after));
   if (options.limit !== undefined) search.set("limit", String(options.limit));
   const query = search.toString();
-  return `/v1/threads/${resourceId(threadId)}/messages${query ? `?${query}` : ""}`;
+  return `/v1/threads/${resourceId(threadId)}/${collection}${query ? `?${query}` : ""}`;
 }
 
 export function createAlcuinClient(options: AlcuinClientOptions) {
@@ -169,6 +193,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   }
 
   return {
+  ensureChatAgent: () => request<Agent>("/v1/studio/chat-agent", { method: "POST" }),
   bootstrap: () => request<BootstrapPayload>("/v1/bootstrap"),
   getMessageReferenceContext: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
     request<MessageReferenceContext>("/v1/search/messages/context", {
@@ -178,19 +203,39 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     request<MessageReferencePart>("/v1/search/messages/preview", {
       method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
     }),
-  searchMessages: (query: string, signal?: AbortSignal, options: { quotableOnly?: boolean } = {}) =>
-    request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify(options.quotableOnly ? { query, quotable_only: true } : { query }), signal, cache: "no-store" }),
+  searchMessages: (query: string, signal?: AbortSignal, options: { quotableOnly?: boolean; threadId?: string } = {}) =>
+    request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify({ query, thread_id: options.threadId, quotable_only: options.quotableOnly || undefined }), signal, cache: "no-store" }),
+  listPendingRequests: (signal?: AbortSignal) =>
+    request<PendingRequestIndex>("/v1/pending-requests", { signal, cache: "no-store" }),
   listRuns: (signal?: AbortSignal, options?: { needsAttention?: boolean; before?: string }) => {
     const params = new URLSearchParams();
     if (options?.needsAttention) params.set("needs_attention", "true");
     if (options?.before !== undefined) params.set("before", options.before);
     return request<Run[]>(params.size ? `/v1/runs?${params}` : "/v1/runs", { signal });
   },
+  listProviders: () => request<ProviderStatus[]>("/v1/providers"),
   startRealtimeVoice: (threadId: string, sdp: string, signal?: AbortSignal) =>
     request<{ sdp: string; model: string }>("/v1/media/realtime/sessions", {
       method: "POST", body: JSON.stringify({ thread_id: threadId, sdp }), signal, cache: "no-store",
     }),
-  listProviders: () => request<ProviderStatus[]>("/v1/providers"),
+  transcribeAudio: async (file: File, signal?: AbortSignal) => {
+    const form = new FormData();
+    form.append("file", file);
+    const result = await fetchImpl(`${baseUrl}/v1/media/transcriptions`, {
+      method: "POST", headers: { "X-Alcuin-Workspace": workspaceId }, body: form, signal,
+    });
+    if (!result.ok) throw await responseError(result);
+    return result.json() as Promise<{ text: string; model: string }>;
+  },
+  readRunAloud: async (runId: string, signal?: AbortSignal, start = 0) => {
+    const query = start ? `?start=${encodeURIComponent(start)}` : "";
+    const result = await fetchImpl(`${baseUrl}/v1/runs/${resourceId(runId)}/speech${query}`, {
+      method: "POST", headers: { "X-Alcuin-Workspace": workspaceId }, signal,
+    });
+    if (!result.ok) throw await responseError(result);
+    const next = Number(result.headers.get("X-Alcuin-Speech-Next"));
+    return { audio: await result.blob(), next: Number.isSafeInteger(next) && next > start ? next : null };
+  },
   generateImage: (prompt: string, signal?: AbortSignal) =>
     request<{ attachment: AttachmentResource; model: string; prompt: string }>("/v1/media/images", {
       method: "POST", body: JSON.stringify({ prompt }), cache: "no-store", signal,
@@ -208,18 +253,6 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     return request<Run & { events: ExecutionEvent[] }>(after === undefined ? path : `${path}?after=${after}`, { signal });
   },
   cancelRun: (runId: string, signal?: AbortSignal) => request<Run & { events: ExecutionEvent[] }>(`/v1/runs/${resourceId(runId)}/cancel`, { method: "POST", signal }),
-  previewCitation: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
-    request<CitationReferenceMessagePart>(`/v1/threads/${resourceId(threadId)}/citation-preview`, {
-      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
-    }),
-  citationOrigin: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
-    request<CitationOrigin>(`/v1/threads/${resourceId(threadId)}/citation-origin`, {
-      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
-    }),
-  citationPassage: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
-    request<CitationPassage>(`/v1/threads/${resourceId(threadId)}/citation-passage`, {
-      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
-    }),
   getRunCitations: (runId: string) => request<ExecutionEvent[]>(`/v1/runs/${resourceId(runId)}/citations`),
   rewritePreview: (runId: string, signal?: AbortSignal) =>
     request<{ artifact_id: string; source_version: number; replacement: string }>(`/v1/runs/${resourceId(runId)}/rewrite-preview`, { cache: "no-store", signal }),
@@ -259,10 +292,22 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     }),
   getThread: (threadId: string, signal?: AbortSignal) =>
     request<ThreadDetail>(`/v1/threads/${resourceId(threadId)}`, { signal }),
+  branchThread: (threadId: string, { run_id, request_id }: ThreadBranchRequest, signal?: AbortSignal) =>
+    request<Thread>(`/v1/threads/${resourceId(threadId)}/branches`, {
+      method: "POST", body: JSON.stringify({ run_id, request_id }), signal, cache: "no-store",
+    }),
+  getBranchHistory: (threadId: string, options: Pick<ListThreadMessagesOptions, "after" | "limit"> = {}, signal?: AbortSignal) =>
+    request<ThreadBranchMessage[]>(threadMessagesPath(threadId, options, "branch-history"), { signal, cache: "no-store" }),
   ensureThreadTitle: (threadId: string, signal?: AbortSignal) =>
     request<Thread>(`/v1/threads/${resourceId(threadId)}/title/ensure`, { method: "POST", signal }),
   getThreadTitle: (threadId: string, signal?: AbortSignal) =>
     request<Thread>(`/v1/threads/${resourceId(threadId)}/title`, { signal }),
+  renameThread: (threadId: string, title: string, expectedTitle: string, signal?: AbortSignal) =>
+    request<Thread>(`/v1/threads/${resourceId(threadId)}/title`, {
+      method: "PATCH",
+      body: JSON.stringify({ title, expected_title: expectedTitle }),
+      signal,
+    }),
   listThreadMessages: (
     threadId: string,
     options: ListThreadMessagesOptions = {},
@@ -270,7 +315,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   getRunContext: (runId: string) =>
     request<ContextAssembly>(`/v1/runs/${resourceId(runId)}/context`),
   createThread: (
-    agentId: string,
+    agentId?: string,
     context: Record<string, unknown> = {},
     agentVersionId?: string,
   ) =>
@@ -296,6 +341,9 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       body: JSON.stringify({
         input,
         attachment_ids: attachmentIds,
+        ...(runOptions.webQuery === undefined ? {} : { web_query: runOptions.webQuery }),
+        ...(runOptions.revisesRunId === undefined ? {} : { revises_run_id: runOptions.revisesRunId }),
+        ...(runOptions.followupToRunId === undefined ? {} : { followup_to_run_id: runOptions.followupToRunId }),
         ...(runOptions.artifactReferences === undefined ? {} : {
           artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version, selection }) => ({
             artifact_id, expected_version,
@@ -306,6 +354,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         ...(runOptions.passageReference ? { passage_reference: passagePointer(runOptions.passageReference) } : {}),
         ...(runOptions.citationReferences?.length ? { citation_references: runOptions.citationReferences.map(citationPointer) } : {}),
         ...(runOptions.thinking === undefined ? {} : { thinking: runOptions.thinking }),
+        ...(runOptions.providerOverride == null ? {} : { provider_override: runOptions.providerOverride }),
         ...(runOptions.modelOverride == null ? {} : { model_override: runOptions.modelOverride }),
         ...(runOptions.reasoningEffort == null ? {} : { reasoning_effort: runOptions.reasoningEffort }),
       }),
@@ -334,6 +383,18 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   previewAttachmentPassage: (threadId: string, pointer: AttachmentPassagePointer, signal?: AbortSignal) =>
     request<AttachmentPassageMessagePart>(`/v1/threads/${resourceId(threadId)}/passage-preview`, {
       method: "POST", body: JSON.stringify(passagePointer(pointer)), cache: "no-store", signal,
+    }),
+  previewCitation: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
+    request<CitationReferenceMessagePart>(`/v1/threads/${resourceId(threadId)}/citation-preview`, {
+      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
+    }),
+  citationOrigin: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
+    request<CitationOrigin>(`/v1/threads/${resourceId(threadId)}/citation-origin`, {
+      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
+    }),
+  citationPassage: (threadId: string, pointer: CitationReferencePointer, signal?: AbortSignal) =>
+    request<CitationPassage>(`/v1/threads/${resourceId(threadId)}/citation-passage`, {
+      method: "POST", body: JSON.stringify(citationPointer(pointer)), cache: "no-store", signal,
     }),
   findAttachmentPassage: (attachmentId: string, quote: string, occurrence = 1, signal?: AbortSignal) =>
     request<AttachmentPassage>(`/v1/attachments/${resourceId(attachmentId)}/passages`, {
@@ -385,6 +446,15 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   },
   getArtifact: (artifactId: string, signal?: AbortSignal) =>
     request<ArtifactResource>(`/v1/artifacts/${resourceId(artifactId)}`, { cache: "no-store", signal }),
+  downloadReply: async (threadId: string, runId: string, format: "docx" | "md", locale: "en" | "zh", signal?: AbortSignal) => {
+    const query = new URLSearchParams({ format, locale });
+    const path = `/v1/threads/${resourceId(threadId)}/runs/${resourceId(runId)}/reply/download`;
+    const response = await fetchImpl(`${baseUrl}${path}?${query}`, {
+      headers: { "X-Alcuin-Workspace": workspaceId }, cache: "no-store", signal,
+    });
+    if (!response.ok) throw await responseError(response);
+    return { blob: await response.blob(), filename: replyDownloadName(response.headers.get("Content-Disposition"), format, locale) };
+  },
   downloadArtifact: async (artifactId: string, format: "docx" | "html" | "md") => {
     const query = new URLSearchParams({ format });
     const response = await fetchImpl(`${baseUrl}/v1/artifacts/${resourceId(artifactId)}/download?${query}`, {
@@ -635,12 +705,16 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     runId: string,
     onEvent: (event: ExecutionEvent) => void,
     after = 0,
+    signal?: AbortSignal,
+    options?: { onOpen?: () => void; maxReconnects?: number },
   ) => {
     await streamJsonSse({
       url: `${baseUrl}/v1/runs/${resourceId(runId)}/events`,
       headers,
       lastEventId: after,
       fetcher: fetchImpl,
+      signal,
+      ...options,
       onEvent(value) {
         const event = executionEventFromCanonicalFrame(value);
         if (!event) throw new SseProtocolError("Canonical SSE frame is not an ExecutionEvent");
@@ -780,6 +854,17 @@ export function executionEventFromChatFrame(value: unknown): ExecutionEvent | nu
     summary: row.summary,
     mutating: row.mutating,
   } };
+  if (row.type === "tool-result" && row.name === "web.search" && row.source === "user_web_query") {
+    const { outcome, result_count, degraded } = row;
+    if ((outcome !== "results" && outcome !== "empty" && outcome !== "unavailable" && outcome !== "cancelled")
+      || typeof result_count !== "number" || !Number.isInteger(result_count) || result_count < 0 || result_count > 5
+      || typeof degraded !== "boolean") return null;
+    const status = { results: "succeeded", empty: "succeeded", unavailable: "failed", cancelled: "cancelled" }[outcome];
+    return { ...base, type: "tool.completed", payload: {
+      ...(typeof row.call_id === "string" ? { call_id: row.call_id } : {}),
+      tool: "web.search", source: "user_web_query", status, outcome, result_count, degraded,
+    } };
+  }
   if (row.type === "tool-result") return { ...base, type: "tool.completed", payload: {
     ...(typeof row.call_id === "string" ? { call_id: row.call_id } : {}),
     tool: row.name,
@@ -804,6 +889,12 @@ export function executionEventFromChatFrame(value: unknown): ExecutionEvent | nu
   if (row.type === "artifact-updated") return { ...base, type: "artifact.updated", payload: { artifact: row.artifact } };
   if (row.type === "source-registry") return { ...base, type: "citation.created", payload: Array.isArray(row.sources) ? row.sources[0] ?? {} : {} };
   if (row.type === "error") return { ...base, type: "run.failed", payload: { message: row.message } };
-  if (row.type === "done") return { ...base, type: "run.completed", payload: { status: "completed" } };
+  if (row.type === "done") {
+    const mode = row.mode;
+    return { ...base, type: "run.completed", payload: {
+      status: "completed",
+      ...(mode === "provider" || mode === "local_preview" || mode === "tool_receipt" ? { mode } : {}),
+    } };
+  }
   return null;
 }

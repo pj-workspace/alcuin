@@ -1,4 +1,4 @@
-"""Negotiate scoped Studio voice calls while keeping provider credentials server-side."""
+"""User-initiated media actions in Studio. All credentials stay in the API."""
 
 import asyncio
 import json
@@ -6,19 +6,25 @@ import re
 from typing import Annotated
 
 import httpx
-from alcuin_context import ContextLayer
 from alcuin_core.contracts import AgentDefinition
-from alcuin_customization.plugin_import import PUBLIC_SECRET_PATTERNS
+from alcuin_context import ContextLayer
 from alcuin_storage import ControlPlaneRepository
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from alcuin_customization.plugin_import import PUBLIC_SECRET_PATTERNS
 
+from .attachments import AttachmentService
 from .config import ProviderConfig, Settings
 from .customization_context import resolve_customization_context
+from .media_audio import (
+    MAX_AUDIO_BYTES, MAX_SPEECH_CHARS, SPEECH_MODEL, TRANSCRIPTION_MODEL,
+    MediaAudioError, synthesize_speech, transcribe_audio,
+)
 from .security import RequestScope, configured_secrets, redact_text, resolve_scope
 
-
 Scope = Annotated[RequestScope, Depends(resolve_scope)]
+
+
 MAX_SDP_BYTES = 64 * 1024
 
 
@@ -80,10 +86,18 @@ def realtime_instructions(repository: ControlPlaneRepository, settings: Settings
     if len(instructions) > 32_000:
         raise HTTPException(409, "Configured instructions exceed the voice session limit")
 
-    rows = repository.list_messages(
-        workspace_id, thread["id"], after=max(0, thread["last_message_sequence"] - 8), limit=8,
-    )
+    through = thread["last_message_sequence"]
+    after = max(0, through - 8)
+    rows = repository.list_messages(workspace_id, thread["id"], after=after, limit=8)
     history = []
+    if thread.get("branch_origin"):
+        rows = [row for row in rows if row["sequence"] <= through]
+        if len(rows) < 8:
+            history.extend(
+                {"role": row["role"], "text": safe_text(row["text"], 1000)}
+                for row in repository.list_branch_history(workspace_id, thread["id"])
+                if after < row["sequence"] <= through and row["role"] in ("user", "assistant")
+            )
     for row in rows:
         if row["role"] not in ("user", "assistant"):
             continue
@@ -98,9 +112,26 @@ def realtime_instructions(repository: ControlPlaneRepository, settings: Settings
     )
 
 
+def speech_section(text: str, start: int) -> tuple[str, int | None]:
+    text = text.rstrip()
+    if start and start >= len(text):
+        raise HTTPException(422, "This section is outside the answer")
+    while start < len(text) and text[start].isspace():
+        start += 1
+    stop = start + MAX_SPEECH_CHARS
+    if stop >= len(text):
+        return text[start:], None
+    # Prefer a natural pause in the latter half of the section.
+    tail = text[start + MAX_SPEECH_CHARS // 2:stop]
+    boundaries = list(re.finditer(r"\n+|[。！？]|[.!?](?=\s)", tail))
+    if boundaries:
+        stop = start + MAX_SPEECH_CHARS // 2 + boundaries[-1].end()
+    return text[start:stop], stop
+
+
 def create_media_router(
     repository: ControlPlaneRepository, settings: Settings,
-    transport: httpx.AsyncBaseTransport | None,
+    attachments: AttachmentService, transport: httpx.AsyncBaseTransport | None,
 ) -> APIRouter:
     router = APIRouter(tags=["Studio media"])
 
@@ -164,5 +195,39 @@ def create_media_router(
             raise HTTPException(502, "The voice service could not negotiate audio") from None
         response.headers["Cache-Control"] = "private, no-store"
         return RealtimeAnswer(sdp=sdp, model=settings.realtime_model)
+
+    @router.post("/v1/media/transcriptions")
+    async def transcribe(scope: Scope, file: Annotated[UploadFile, File()]) -> dict[str, str]:
+        try:
+            provider = media_provider(scope)
+            data = await file.read(MAX_AUDIO_BYTES + 1)
+            text = await transcribe_audio(provider, data, file.content_type or "", transport=transport)
+        except MediaAudioError as exc:
+            raise HTTPException(exc.status_code, {"code": exc.code, "message": str(exc)}) from None
+        finally:
+            await file.close()
+        return {"text": text, "model": TRANSCRIPTION_MODEL}
+
+    @router.post("/v1/runs/{run_id}/speech", response_class=Response)
+    async def read_aloud(run_id: str, scope: Scope, start: Annotated[int, Query(ge=0)] = 0) -> Response:
+        provider = media_provider(scope)
+        run = repository.get_run(scope.workspace_id, run_id)
+        if not run:
+            raise HTTPException(404, "Run not found")
+        if run["status"] != "completed" or not run.get("output_message_id"):
+            raise HTTPException(409, "This run has no completed answer to read")
+        message = repository.get_message(scope.workspace_id, run["output_message_id"])
+        if not message or message["role"] != "assistant" or message["run_id"] != run_id:
+            raise HTTPException(409, "No saved answer is available for this run")
+        text = "".join(part["text"] for part in message["parts"] if part.get("type") == "text")
+        section, following = speech_section(text, start)
+        try:
+            audio, mime = await synthesize_speech(provider, section)
+        except MediaAudioError as exc:
+            raise HTTPException(exc.status_code, {"code": exc.code, "message": str(exc)}) from None
+        headers = {"Cache-Control": "no-store", "X-Alcuin-Model": SPEECH_MODEL}
+        if following is not None:
+            headers["X-Alcuin-Speech-Next"] = str(following)
+        return Response(audio, media_type=mime, headers=headers)
 
     return router

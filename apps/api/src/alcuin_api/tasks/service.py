@@ -98,15 +98,18 @@ class TaskService:
             AgentDefinition.model_validate(definition_record["definition"]),
             RunCreate(
                 input=payload.goal,
+                provider_override=payload.provider_override,
                 model_override=payload.model_override,
                 reasoning_effort=payload.reasoning_effort,
             ),
+            operator_thread=(self.repository, workspace_id, thread["agent_id"]),
         )
         try:
             task = self.repository.create_task(
                 workspace_id,
                 thread_id,
                 payload.goal.strip(),
+                provider_override=payload.provider_override,
                 model_override=payload.model_override,
                 reasoning_effort=(
                     payload.reasoning_effort.value

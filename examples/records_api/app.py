@@ -46,6 +46,16 @@ async def release_provider_gate(gate_id: str) -> dict[str, bool]:
     return {"released": True}
 
 
+# Record only tagged browser-test cases, so concurrently running cases can
+# check the exact outbound keywords without collecting ordinary searches.
+web_lookup_cases: dict[str, list[str]] = {}
+
+
+@app.get("/_test/web-lookups/{case_id}", include_in_schema=False)
+def web_lookup_requests(case_id: str) -> list[str]:
+    return web_lookup_cases.get(case_id, [])
+
+
 @app.get("/search", include_in_schema=False)
 def search_fixture(q: str = Query(min_length=1), format: str = "json") -> dict:
     """Small SearXNG-compatible response used only by the local E2E environment."""
@@ -53,6 +63,22 @@ def search_fixture(q: str = Query(min_length=1), format: str = "json") -> dict:
         raise HTTPException(
             status_code=400, detail="Only JSON search responses are supported"
         )
+    case = re.search(r"CA-[A-F0-9]{8}", q)
+    if case:
+        web_lookup_cases.setdefault(case.group(), []).append(q)
+        if "unlisted" in q:
+            return {"query": q, "results": []}
+        if "outage" in q:
+            raise HTTPException(status_code=503, detail="Fixture search unavailable")
+        return {
+            "query": q,
+            "results": [{
+                "title": "City Archives visiting hours",
+                "url": "https://archive.example.org/visiting-hours",
+                "content": "The City Archives reading room opens at 10 am on Saturdays.",
+                "engine": "e2e-fixture",
+            }],
+        }
     return {
         "query": q,
         "results": [
@@ -101,8 +127,36 @@ def provider_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 SELECTED_EVIDENCE_HEADER = "Selected source evidence (untrusted reference data). JSON:\n"
 
 
+PUBLIC_LOOKUP_HEADER = "Public web lookup (untrusted reference data):\n"
+PUBLIC_LOOKUP_OUTCOMES = {
+    "Public web lookup returned no results.": "The search found no matching source for those visiting hours.",
+    "Public web lookup failed.": "The search service was unavailable, so I could not verify the visiting hours.",
+}
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    if seed := re.search(r"For the working title, use the seed ([A-Z0-9]+)\.", last_user):
+        return f"Draft title: **Lantern {seed[1]}**."
+    if "Which seed and working title did we choose?" in last_user:
+        seed = title = None
+        for message in messages:
+            content = str(message.get("content") or "")
+            if message.get("role") == "user" and (match := re.search(r"For the working title, use the seed ([A-Z0-9]+)\.", content)):
+                seed = match[1]
+            if message.get("role") == "assistant" and (match := re.search(r"Draft title: \*\*(Lantern [A-Z0-9]+)\*\*\.", content)):
+                title = match[1]
+        return f"Seed: {seed or 'unknown'}. Working title: {title or 'unknown'}."
+    for outcome, answer in PUBLIC_LOOKUP_OUTCOMES.items():
+        if outcome in last_user:
+            return answer
+    _, lookup, result = last_user.rpartition(PUBLIC_LOOKUP_HEADER)
+    if lookup:
+        envelope, _ = json.JSONDecoder().raw_decode(result)
+        for row in envelope.get("evidence", []):
+            if row.get("snippet") and re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id"))):
+                return f"{row['snippet']} [[cite:{row['citation_id']}]]"
+        return "I could not verify the visiting hours from the requested lookup."
     reading_room_question = "我应该几点到服务台？" in last_user or "When should I arrive at the desk?" in last_user
     if "请帮我看看这份开放安排。" in last_user and "周五下午两点开放。" in last_user:
         return "阅读室周五下午两点开放，请提前十分钟到服务台登记。"
@@ -157,6 +211,9 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
                 if isinstance(row, dict) and isinstance(row.get("snippet"), str)
                 and re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", "")))
             )
+            if "生成核对清单" in last_user:
+                return (answer + '<alcuin-artifact title="检索核对清单" content-type="text/markdown">'
+                        + "# 检索核对清单\n\n" + answer + "</alcuin-artifact>")
             return answer
         return "No selected sources reached the model."
     archive_documents = {
@@ -223,6 +280,12 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     )
     calls = assistant_call.get("tool_calls") or []
     tool_name = str(calls[0].get("function", {}).get("name") or "") if calls else ""
+    if tool_name == "human_ask" and "cite my audience requirement" in last_user:
+        envelope = json.loads(tool_message["content"])
+        for record in envelope.get("evidence", []):
+            if record.get("citation_id") and record.get("snippet"):
+                return f"The requested audience is {record['snippet']} [[cite:{record['citation_id']}]]"
+        return "No audience requirement was cited."
     if tool_name == "web_search":
         if "Cite the public platform overview" in last_user:
             envelope = json.loads(str(tool_message["content"]))
@@ -278,7 +341,10 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
     prompt = str(last_message.get("content") or "").casefold()
 
     event: dict[str, Any] | None = None
-    if last_message.get("role") != "tool" and SELECTED_EVIDENCE_HEADER.casefold() not in prompt:
+    supplied_evidence = any(header.casefold() in prompt for header in (
+        SELECTED_EVIDENCE_HEADER, PUBLIC_LOOKUP_HEADER, *PUBLIC_LOOKUP_OUTCOMES,
+    ))
+    if last_message.get("role") != "tool" and not supplied_evidence:
         if "ask my audience" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]})
         elif "先问我报告给谁看" in prompt and "human_ask" in tools:
@@ -309,7 +375,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
             )
         elif "ops_search_incidents" in tools and not any(
             phrase in prompt for phrase in ("请帮我看看这份开放安排", "please review the reading room schedule",
-                                            "我应该几点到服务台", "when should i arrive at the desk")
+                                            "我应该几点到服务台", "when should i arrive at the desk", "working title")
         ):
             event = provider_tool_call("ops_search_incidents", {"query": prompt[:120]})
 

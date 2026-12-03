@@ -44,6 +44,11 @@ Conversation and Markdown Artifact views use the same citation renderer. An Arti
 source Run supplies its evidence; citations from the currently active, unrelated Run must
 not be reused even when both Runs have an `s1` marker.
 
+Expanding a source lists the passages that actually cite it in the current answer or
+Markdown document. Each excerpt jumps to that occurrence and offers a return to the
+same list entry. These locations come from resolved inline references in that view.
+A retrieved source with no matching reference has zero locations.
+
 ### Reading a knowledge citation
 
 A reader can open a numbered reference in an answer or Markdown Artifact and choose **Read in document**. The same action is available in the expanded source list. On small screens the source opens in a bottom sheet. Its close control remains visible as the excerpt scrolls. Closing returns focus to the originating reference.
@@ -85,11 +90,20 @@ generating Artifact uses its currently received evidence without caching an inco
 Run. A failed history lookup does not block copying; unmatched references remain visibly
 unverified. Clipboard failure is reported, not acknowledged as a successful copy.
 
-Markdown and Word downloads remain server-generated. Copy and these document exports
-resolve citations against the Artifact's source Run, not another conversation's current
-sources. This preserves reference provenance; it does **not** automatically verify that
-the cited text supports the claim. HTML and plain-text copies retain their authored
-contents rather than interpreting them as Markdown.
+Studio offers **More → Save reply** on persisted terminal answers. The operator-scoped
+`GET /v1/threads/{thread_id}/runs/{run_id}/reply/download` checks the workspace, thread,
+run, saved assistant message and terminal status. It accepts `format=docx|md` and
+`locale=en|zh`. A cancelled or failed run with saved text includes an incomplete notice.
+Empty output and a run still in progress return HTTP 409. Downloads read the saved reply
+and its citation events without creating an Artifact or issuing a model request.
+
+Word and Markdown exports resolve sources against the originating run. Public links can
+identify a source when the retrieved locator is unique. Query strings distinguish documents,
+and URL fragments can point into the same page. Word numbers link to source bookmarks.
+Knowledge notes use a recorded document title, page and excerpt where available, and link
+to the original when its public URL was recorded. Saved replies identify cited prior
+conversation excerpts by label, speaker and date, without including the historical message
+text in the source notes. Code samples retain their literal citation syntax.
 
 ## Current boundaries
 
@@ -104,3 +118,14 @@ contents rather than interpreting them as Markdown.
 Regression coverage includes source-ID isolation, replay deduplication, Markdown code
 literals, strict model-envelope bounds, bounded history loading, and Workspace/Thread/
 Agent access checks.
+
+### Confirmed clarification in the current Run
+
+After storage claims an answered `human.ask`, the continuation registers the saved,
+redacted answer in the Run's existing source registry. The model receives its
+`citation_id` in the tool response's `evidence` array, with instructions to attribute
+it to the user. The source event preserves up to 1,200 characters of the actual answer,
+including single-character choices. Its `answer://{thread_id}/{run_id}/{input_id}`
+locator and `human_answer` metadata identify the original question. The input receipt
+retains the full saved answer. Skipping a question creates no source. The existing
+128-source limit applies. Only markers written by the model appear in its reply.

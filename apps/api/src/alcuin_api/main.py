@@ -17,6 +17,7 @@ import httpx
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
+from alcuin_documents import DocumentExportError
 from alcuin_knowledge import (
     DocumentParseError,
     DocumentParser,
@@ -30,6 +31,7 @@ from alcuin_storage import (
     ArtifactVersionConflict,
     AttachmentBindingError,
     ControlPlaneRepository,
+    QuestionRevisionUnavailable,
     RepositoryConflict,
     RuleSummary,
     SkillSummary,
@@ -59,13 +61,15 @@ from .document_passages import MAX_SOURCE_CHARS, PassageRequest, PassageResult, 
 from .attachments import (
     DOCUMENT_MEDIA_TYPES, TEXT_PREVIEW_BYTES, AttachmentService, AttachmentUploadError, is_previewable_text, public_attachment,
 )
-from .artifact_references import resolve_artifact_references
 from .citation_references import resolve_citation_origin, resolve_citation_passage, resolve_citation_reference
+from .artifact_references import resolve_artifact_references
+from .media_images import create_image_router
+from .media_routes import create_media_router
 from alcuin_core.contracts import (
-    CitationOrigin,
-    CitationPassage,
     CitationReference,
     CitationReferenceInput,
+    CitationOrigin,
+    CitationPassage,
     AgentCreate,
     AgentDefinition,
     AgentVersionCreate,
@@ -95,12 +99,15 @@ from alcuin_core.contracts import (
     RequestedToolCall,
     RunCreate,
     MessageReference,
+    QuestionRevision,
     MessageReferenceContext,
     MessageReferenceInput,
     MessageSearchRequest,
     MessageSearchResult,
     ThreadCreate,
+    ThreadBranchCreate,
     ThreadDetail,
+    ThreadTitleUpdate,
 )
 from alcuin_core.customization import (
     PreferenceUpdate,
@@ -144,9 +151,7 @@ from .context_composition import (
     persisted_user_parts,
     public_context_assembly,
 )
-from .media_images import create_image_router
-from .media_routes import create_media_router
-from .security import RequestScope, configured_secrets, issue_embed_token, redact_text, resolve_scope
+from .security import RequestScope, branch_history_text, configured_secrets, public_query_contains_credentials, issue_embed_token, redact_text, resolve_scope, thread_title_secrets
 from .chat_sse import project_execution_event
 from .tools import ToolExecutor, ToolRegistry
 from .tasks import (
@@ -161,6 +166,7 @@ from .human_input import human_question_tool
 from alcuin_core.human_input import HumanAnswer
 from .web_search_wiring import web_search_config, web_search_tool_definition
 from .run_profile import resolve_run_model_controls
+from .reply_downloads import download_reply
 from .artifact_downloads import export_artifact
 from .thread_titles import ThreadTitleService
 
@@ -191,6 +197,7 @@ def create_app(
     openapi_gateway: OpenAPIGateway | None = None,
     builtin_adapters: Mapping[str, BuiltinToolAdapter] | None = None,
     provider_transport: httpx.AsyncBaseTransport | None = None,
+    web_search_service: WebSearchService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     repository = store or open_repository(
@@ -199,7 +206,7 @@ def create_app(
         postgres_pool_max_size=settings.postgres_pool_max_size,
         postgres_pool_timeout_seconds=settings.postgres_pool_timeout_seconds,
     )
-    web_search_service = (
+    web_search_service = web_search_service or (
         WebSearchService(web_search_config(settings))
         if (settings.searxng_url or "").strip()
         else None
@@ -271,7 +278,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Alcuin-Preview-Truncated"],
+        expose_headers=["Content-Disposition", "X-Alcuin-Speech-Next", "X-Alcuin-Model", "X-Alcuin-Preview-Truncated"],
     )
     app.state.store = repository
     app.state.settings = settings
@@ -283,6 +290,7 @@ def create_app(
         repository,
         settings,
         tool_executor,
+        web_search_service=web_search_service,
         provider_transport=provider_transport,
     )
     app.state.thread_titles = ThreadTitleService(
@@ -303,9 +311,9 @@ def create_app(
             tool_executor=tool_executor, transport=provider_transport,
         ),
     )
-    app.include_router(create_image_router(repository, settings, attachment_service, provider_transport))
-    app.include_router(create_media_router(repository, settings, provider_transport))
     app.include_router(create_task_router(app.state.task_service))
+    app.include_router(create_image_router(repository, settings, attachment_service, provider_transport))
+    app.include_router(create_media_router(repository, settings, attachment_service, provider_transport))
 
     def missing(resource: str) -> HTTPException:
         return HTTPException(
@@ -335,23 +343,17 @@ def create_app(
         if not scope.agent_id:
             return
         thread = repository.get_thread(scope.workspace_id, run["thread_id"])
-        if (
-            not thread
-            or thread["agent_id"] != scope.agent_id
-            or (
-                scope.agent_version_id is not None
-                and (
-                    thread["agent_version_id"] != scope.agent_version_id
-                    or run["agent_version_id"] != scope.agent_version_id
-                )
-            )
-        ):
+        if thread:
+            require_thread_agent(scope, thread)
+        if not thread or (scope.agent_version_id and run["agent_version_id"] != scope.agent_version_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Embed session is bound to another Agent version",
             )
 
     def require_thread_agent(scope: RequestScope, thread: dict) -> None:
+        if scope.embed and thread.get("branch_origin"):
+            raise HTTPException(status_code=403, detail="Branched conversations require a workspace operator")
         if scope.agent_id and (
             thread["agent_id"] != scope.agent_id
             or (
@@ -601,6 +603,7 @@ def create_app(
         result = repository.bootstrap(scope.workspace_id)
         if not result:
             raise missing("Workspace")
+        app.state.thread_titles.add_display_titles(scope.workspace_id, result["threads"])
         result["tools"] = tool_catalog(scope.workspace_id)
         return result
 
@@ -1125,6 +1128,14 @@ def create_app(
             raise missing("Knowledge source")
         return Response(status_code=204)
 
+    @app.post("/v1/studio/chat-agent")
+    async def ensure_chat_agent(scope: ScopeDependency) -> dict:
+        require_workspace_operator(scope)
+        agent = repository.ensure_chat_agent(scope.workspace_id)
+        if agent is None:
+            raise missing("Workspace")
+        return agent
+
     @app.get("/v1/agents")
     async def list_agents(scope: ScopeDependency) -> list[dict]:
         require_workspace_operator(scope)
@@ -1296,7 +1307,7 @@ def create_app(
         secrets = configured_secrets(settings) if payload.quotable_only else ()
         padding = max((len(secret) for secret in secrets if secret), default=0)
         hits = repository.search_messages(scope.workspace_id, query, quotable_only=payload.quotable_only,
-                                          guard_chars=padding)
+                                          thread_id=payload.thread_id, guard_chars=padding)
         visible = []
         for hit in hits:
             # The private window includes both edges, so even a partial credential is excluded.
@@ -1313,24 +1324,35 @@ def create_app(
     @app.get("/v1/threads")
     async def list_threads(scope: ScopeDependency) -> list[dict]:
         require_workspace_operator(scope)
-        return repository.list_threads(scope.workspace_id)
+        threads = repository.list_threads(scope.workspace_id)
+        app.state.thread_titles.add_display_titles(scope.workspace_id, threads)
+        return threads
 
     @app.post("/v1/threads", status_code=201)
     async def create_thread(payload: ThreadCreate, scope: ScopeDependency) -> dict:
         scope.require("thread:create")
-        if scope.agent_id and scope.agent_id != payload.agent_id:
-            raise HTTPException(
-                status_code=403, detail="Embed session is bound to another agent"
-            )
-        agent = repository.get_agent(scope.workspace_id, payload.agent_id)
+        agent_id = payload.agent_id
+        if scope.embed:
+            if not scope.agent_id or not scope.agent_version_id:
+                raise HTTPException(status_code=403, detail="Embed session requires a bound Agent and version")
+            if agent_id is not None and agent_id != scope.agent_id:
+                raise HTTPException(status_code=403, detail="Embed session is bound to another agent")
+            agent_id = scope.agent_id
+        elif agent_id is None:
+            try:
+                thread = repository.create_default_thread(
+                    scope.workspace_id, payload.title or "New agent thread", payload.context,
+                    agent_version_id=payload.agent_version_id,
+                )
+            except RepositoryConflict as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if thread is None:
+                raise missing("Workspace")
+            return thread
+        agent = repository.get_agent(scope.workspace_id, agent_id)
         if not agent:
             raise missing("Agent")
         if scope.embed:
-            if not scope.agent_version_id:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Embed session is not bound to an Agent version",
-                )
             if (
                 payload.agent_version_id is not None
                 and payload.agent_version_id != scope.agent_version_id
@@ -1350,7 +1372,7 @@ def create_app(
             scope.workspace_id,
             str(selected_version_id),
         )
-        if not version or version["agent_id"] != payload.agent_id:
+        if not version or version["agent_id"] != agent_id:
             raise HTTPException(
                 status_code=422,
                 detail="Agent version does not belong to this Agent and Workspace",
@@ -1363,7 +1385,7 @@ def create_app(
         try:
             return repository.create_thread(
                 scope.workspace_id,
-                payload.agent_id,
+                agent_id,
                 payload.title or "New agent thread",
                 payload.context,
                 agent_version_id=str(selected_version_id),
@@ -1371,14 +1393,55 @@ def create_app(
         except RepositoryConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.post("/v1/threads/{thread_id}/branches", status_code=201)
+    async def create_thread_branch(thread_id: str, payload: ThreadBranchCreate, scope: ScopeDependency) -> dict:
+        require_workspace_operator(scope)
+        scope.require("thread:create")
+        scope.require("run:read")
+        try:
+            thread = repository.create_thread_branch(
+                scope.workspace_id, thread_id, payload.run_id, payload.request_id,
+                sanitize_text=lambda value: branch_history_text(value, settings),
+            )
+        except RepositoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not thread:
+            raise missing("Thread")
+        return app.state.thread_titles.public_thread(thread)
+
+    @app.get("/v1/threads/{thread_id}/branch-history")
+    async def list_branch_history(
+        thread_id: str, scope: ScopeDependency,
+        after: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ) -> list[dict]:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        if not repository.get_thread(scope.workspace_id, thread_id):
+            raise missing("Thread")
+        return repository.list_branch_history(scope.workspace_id, thread_id, after=after, limit=limit)
+
     @app.post("/v1/threads/{thread_id}/title/ensure")
     async def ensure_thread_title(thread_id: str, scope: ScopeDependency) -> dict:
         require_workspace_operator(scope)
         scope.require("run:create")
         try:
-            return app.state.thread_titles.ensure(scope.workspace_id, thread_id)
+            return app.state.thread_titles.public_thread(app.state.thread_titles.ensure(scope.workspace_id, thread_id))
         except LookupError as exc:
             raise missing("Thread") from exc
+
+    @app.patch("/v1/threads/{thread_id}/title")
+    async def rename_thread(thread_id: str, payload: ThreadTitleUpdate, scope: ScopeDependency) -> dict:
+        require_workspace_operator(scope)
+        scope.require("run:create")
+        if any(secret and secret in payload.title for secret in thread_title_secrets(settings)):
+            raise HTTPException(status_code=422, detail="Title contains a configured credential")
+        try:
+            thread = repository.rename_thread(scope.workspace_id, thread_id, payload.expected_title, payload.title)
+        except RepositoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if thread is None:
+            raise missing("Thread")
+        return app.state.thread_titles.public_thread(thread)
 
     @app.get("/v1/threads/{thread_id}/title")
     async def get_thread_title(thread_id: str, scope: ScopeDependency) -> dict:
@@ -1387,7 +1450,28 @@ def create_app(
         if thread is None:
             raise missing("Thread")
         require_thread_agent(scope, thread)
-        return thread
+        return app.state.thread_titles.public_thread(thread)
+
+    def unavailable_question() -> HTTPException:
+        return HTTPException(status_code=422, detail={
+            "code": "question_revision_unavailable",
+            "message": "The original question cannot be revised in this conversation.",
+        })
+
+    def revisable_questions(scope: RequestScope, thread_id: str, run_ids: list[str]) -> dict[str, str]:
+        if scope.embed:
+            return {}
+        return {
+            run_id: question for run_id, question in
+            repository.list_revisable_questions(scope.workspace_id, thread_id, run_ids).items()
+            if not public_query_contains_credentials(question, settings)
+        }
+
+    def mark_revisable_questions(scope: RequestScope, thread_id: str, messages: list[dict]) -> None:
+        candidates = [m for m in messages if m.get("run_id") and m["role"] == "user"]
+        eligible = revisable_questions(scope, thread_id, [m["run_id"] for m in candidates])
+        for message in candidates:
+            message["can_revise_question"] = message["run_id"] in eligible
 
     @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail)
     async def get_thread(thread_id: str, scope: ScopeDependency) -> dict:
@@ -1397,6 +1481,7 @@ def create_app(
             raise missing("Thread")
         require_thread_agent(scope, thread)
         messages = load_thread_messages(repository, scope.workspace_id, thread_id)
+        mark_revisable_questions(scope, thread_id, messages)
         run_ids = list(
             dict.fromkeys(
                 str(message["run_id"])
@@ -1425,14 +1510,22 @@ def create_app(
             scope.workspace_id, thread_id, run_ids[-50:]
         )
         return {
-            "thread": thread,
+            "thread": app.state.thread_titles.public_thread(thread),
             "messages": messages,
             "runs": runs,
+            "failure_events": repository.list_thread_failure_events(
+                scope.workspace_id, thread_id, [run["id"] for run in runs if run["status"] == "failed"][-50:],
+            ),
             "citation_events": citation_events,
             "approval_events": repository.list_thread_approval_events(
                 scope.workspace_id, thread_id, run_ids[-50:]
             ),
             "input_events": repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:]),
+            "web_lookup_events": repository.list_thread_web_lookup_events(
+                scope.workspace_id, thread_id,
+                [message["run_id"] for message in messages if message.get("run_id") and message["role"] == "user"
+                 and any(part.get("type") == "web_query" for part in message["parts"])][-50:],
+            ),
         }
 
     @app.get("/v1/threads/{thread_id}/messages")
@@ -1447,12 +1540,9 @@ def create_app(
         if not thread:
             raise missing("Thread")
         require_thread_agent(scope, thread)
-        return repository.list_messages(
-            scope.workspace_id,
-            thread_id,
-            after=after,
-            limit=limit,
-        )
+        messages = repository.list_messages(scope.workspace_id, thread_id, after=after, limit=limit)
+        mark_revisable_questions(scope, thread_id, messages)
+        return messages
 
     @app.get(
         "/v1/threads/{thread_id}/artifacts",
@@ -1539,7 +1629,17 @@ def create_app(
         thread_id: str, payload: RunCreate, scope: ScopeDependency
     ) -> dict:
         scope.require("run:create")
-        if payload.citation_references or payload.message_references:
+        web_query = None
+        if payload.web_query is not None:
+            require_workspace_operator(scope)
+            web_query = " ".join(payload.web_query.split())
+            if not web_query.isprintable():
+                raise HTTPException(status_code=422, detail="Public search requires printable query text")
+            if public_query_contains_credentials(web_query, settings):
+                raise HTTPException(status_code=422, detail="Provide a public search query without credentials")
+            if web_search_service is None:
+                raise HTTPException(status_code=503, detail="Public web search is unavailable")
+        if payload.citation_references or payload.message_references or payload.followup_to_run_id or payload.revises_run_id:
             require_workspace_operator(scope)
             scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1583,6 +1683,7 @@ def create_app(
             definition,
             payload,
             attachments,
+            operator_thread=None if scope.embed else (repository, scope.workspace_id, thread["agent_id"]),
         )
         if payload.requested_tool:
             validate_requested_ui_tool(
@@ -1597,6 +1698,17 @@ def create_app(
                 payload.requested_tool.name if payload.requested_tool else None
             ),
         )
+        if payload.requested_tool or scope.embed:
+            for part in message_parts:
+                if part["type"] == "text":
+                    part["source"] = "requested_tool" if payload.requested_tool else "embed"
+        if payload.revises_run_id:
+            origin = revisable_questions(scope, thread_id, [payload.revises_run_id]).get(payload.revises_run_id)
+            if not origin:
+                raise unavailable_question()
+            message_parts.append(QuestionRevision.from_question(payload.revises_run_id, origin).model_dump())
+        if web_query:
+            message_parts.append({"type": "web_query", "query": web_query})
         if payload.citation_references:
             secrets = configured_secrets(settings)
             message_parts.extend(
@@ -1634,8 +1746,11 @@ def create_app(
                     attachment_texts,
                 ),
                 attachment_ids=tuple(payload.attachment_ids),
+                followup_to_run_id=payload.followup_to_run_id,
                 max_total_attachment_bytes=settings.attachment_run_total_max_bytes,
             )
+        except QuestionRevisionUnavailable as exc:
+            raise unavailable_question() from exc
         except AttachmentBindingError as exc:
             raise HTTPException(
                 status_code=422,
@@ -1663,7 +1778,9 @@ def create_app(
             attachments=runtime_attachments,
             thinking=reasoning_effort != ReasoningEffort.NONE,
             effective_model=effective_model,
+            effective_provider=payload.provider_override or definition.model.provider,
             reasoning_effort=reasoning_effort,
+            web_query=web_query,
             requested_tool=(
                 payload.requested_tool.model_dump(mode="json")
                 if payload.requested_tool
@@ -1676,6 +1793,11 @@ def create_app(
         app.state.tasks.add(task)
         task.add_done_callback(app.state.tasks.discard)
         return run
+
+    @app.get("/v1/pending-requests")
+    async def list_pending_requests(scope: ScopeDependency) -> dict:
+        require_workspace_operator(scope)
+        return repository.list_pending_requests(scope.workspace_id)
 
     @app.get("/v1/runs")
     async def list_runs(
@@ -1693,7 +1815,37 @@ def create_app(
         if not run:
             raise missing("Run")
         require_run_agent(scope, run)
+        if run["status"] in {"completed", "failed", "cancelled"}:
+            run["can_revise_question"] = run_id in revisable_questions(scope, run["thread_id"], [run_id])
         return {**run, "events": repository.list_events(scope.workspace_id, run_id, after)}
+
+    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply/download")
+    async def download_thread_reply(
+        thread_id: str, run_id: str, scope: ScopeDependency,
+        format: Literal["docx", "md"] = "docx", locale: Literal["en", "zh"] = "en",
+    ) -> Response:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        run = repository.get_run(scope.workspace_id, run_id)
+        if not run or run["thread_id"] != thread_id:
+            raise missing("Run")
+        require_run_agent(scope, run)
+        if run["status"] not in {"completed", "failed", "cancelled"}:
+            raise HTTPException(status_code=409, detail="Wait for the reply to finish before downloading")
+        message_id = run.get("output_message_id")
+        message = repository.get_message(scope.workspace_id, message_id) if message_id else None
+        if (not message or message["role"] != "assistant" or message["run_id"] != run_id
+                or message["thread_id"] != thread_id or message["status"] != run["status"]):
+            raise HTTPException(status_code=409, detail="No saved reply is available")
+        content = "".join(part["text"] for part in message["parts"]
+                          if part.get("type") == "text" and isinstance(part.get("text"), str))
+        if not content.strip():
+            raise HTTPException(status_code=409, detail="The saved reply has no text")
+        citations = repository.list_reply_citation_payloads(scope.workspace_id, run_id)
+        try:
+            return await asyncio.to_thread(download_reply, content, format, locale, run["status"], citations)
+        except DocumentExportError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def require_rewrite_run(run_id: str, scope: RequestScope, permission: str) -> None:
         require_workspace_operator(scope)
@@ -1915,6 +2067,10 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def safe_input_validation(request: Request, exc: RequestValidationError):
+        if isinstance(exc.body, dict) and "web_query" in exc.body:
+            return JSONResponse(status_code=422, content={"detail": "Invalid public search request"})
+        if request.method == "PATCH" and re.fullmatch(r"/v1/threads/[^/]+/title", request.url.path):
+            return JSONResponse(status_code=422, content={"detail": "Provide a single-line title of up to 120 characters and the expected title."})
         if re.fullmatch(r"/v1/runs/[^/]+/inputs/[^/]+", request.url.path):
             # Validation errors can include the raw submitted body. An invalid
             # answer must not echo accidentally pasted credentials to clients.

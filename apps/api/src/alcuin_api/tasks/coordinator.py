@@ -68,9 +68,11 @@ class RuntimeTaskStepRunner:
             definition,
             RunCreate(
                 input=instruction,
+                provider_override=task.get("provider_override"),
                 model_override=task.get("model_override"),
                 reasoning_effort=task.get("reasoning_effort"),
             ),
+            operator_thread=(self.repository, workspace_id, thread["agent_id"]),
         )
         parts = [
             {
@@ -105,6 +107,7 @@ class RuntimeTaskStepRunner:
             attachments=(),
             thinking=effort is not ReasoningEffort.NONE,
             effective_model=effective_model,
+            effective_provider=task.get("provider_override") or definition.model.provider,
             reasoning_effort=effort,
             requested_tool=None,
             include_workspace_preferences=True,

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -44,6 +45,48 @@ def redact_sensitive(value: Any) -> Any:
     return value
 
 
+_SENSITIVE = re.compile(
+    r"\b(?:AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,})\b|"
+    r"secret://|(?:sk|pk)-[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|"
+    r"\b(?:password|passwd|token|api[_ -]?key|secret)\s*(?:[:=]|\bis\b)|"
+    r"(?:密码|口令|密钥|令牌)\s*(?:[:：=]|是|为)|-----BEGIN .*PRIVATE KEY",
+    re.IGNORECASE,
+)
+
+def contains_credentials(text: str, secrets: Iterable[str | None]) -> bool:
+    return bool(_SENSITIVE.search(text) or redact_text(text, secrets) != text)
+
+
+_PUBLIC_QUERY_CREDENTIAL = re.compile(
+    r"https?://[^/\s]+@|\bBasic\s+[A-Za-z0-9+/=]{8,}|"
+    r"\balc1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
+    r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
+    r"\b(?:access[_-]?token|refresh[_-]?token|client[_-]?secret|"
+    r"authorization|cookie|session(?:id|[_-]id)?)\s*[:=]",
+    re.IGNORECASE,
+)
+
+
+def public_query_contains_credentials(query: str, settings: Settings) -> bool:
+    secrets = thread_title_secrets(settings)
+    return bool(_PUBLIC_QUERY_CREDENTIAL.search(query) or contains_credentials(query, secrets))
+
+
+_BRANCH_CITATION = re.compile(r"\[\[cite:[^\]\r\n]+\]\]", re.IGNORECASE)
+_BRANCH_LOCATOR = re.compile(
+    r"(?:answer://|attachment://|conversation://|knowledge://|alcuin-citation:|#alcuin-citation-)[^\s)<>\]\x22\x27]*",
+    re.IGNORECASE,
+)
+
+
+def branch_history_text(value: str, settings: Settings) -> str:
+    """Freeze only portable text. Source-local citations cannot resolve in a child."""
+    if public_query_contains_credentials(value, settings):
+        return "[REDACTED]"
+    return _BRANCH_LOCATOR.sub("[source]", _BRANCH_CITATION.sub("[source]", value))
+
+
 def redact_text(value: str, secrets: Iterable[str | None]) -> str:
     redacted = value
     for secret in secrets:
@@ -67,6 +110,13 @@ def configured_secrets(settings: Settings) -> tuple[str | None, ...]:
         settings.openai_api_key, settings.deepseek_api_key,
         settings.dashscope_api_key, settings.qdrant_api_key,
         *(value for key, value in os.environ.items() if key.startswith("ALCUIN_SECRET_")),
+    )
+
+
+def thread_title_secrets(settings: Settings) -> tuple[str | None, ...]:
+    return (
+        *configured_secrets(settings), settings.signing_secret,
+        settings.operator_api_key.get_secret_value().strip() if settings.operator_api_key else None,
     )
 
 

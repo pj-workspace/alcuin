@@ -109,24 +109,33 @@ class BrowserProviderTransport(httpx.AsyncHTTPTransport):
         if request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/generations":
             jpeg = Path(__file__).with_name("blue-cup.jpg").read_bytes()
             return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]})
-        if image_fixture_enabled.get() and request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/edits":
+        if provider_fixture.get() == "image" and request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/edits":
             jpeg = Path(__file__).with_name("monochrome-cup.jpg").read_bytes()
             return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]})
         raise AssertionError(f"Unexpected external provider destination: {request.url.host}")
 
 
-image_fixture_enabled = ContextVar("image_fixture_enabled", default=False)
+provider_fixture: ContextVar[str | None] = ContextVar("provider_fixture", default=None)
+cross_provider_workspaces = {f"ws_cross_provider_{platform}" for platform in ("chromium", "mobile")}
 image_fixture_settings = Settings(openai_api_key="e2e-image-fixture", openai_base_url="https://api.openai.com/v1")
 
 
 class BrowserSettings(Settings):
     def provider(self, provider_id: str) -> ProviderConfig:
-        if provider_id == "openai-compatible" and image_fixture_enabled.get():
-            return image_fixture_settings.provider(provider_id)
+        if provider_id == "openai-compatible":
+            if provider_fixture.get() == "image":
+                return image_fixture_settings.provider(provider_id)
+            if provider_fixture.get() == "cross-provider":
+                return cross_provider_settings.provider(provider_id)
         return super().provider(provider_id)
 
 
 settings = BrowserSettings()
+# Both adapters send real Chat Completions requests to the same local records service.
+cross_provider_settings = Settings(
+    _env_file=None, openai_api_key="e2e-local-compatible", openai_model="gpt-5.4-mini",
+    openai_base_url=settings.deepseek_base_url, provider_mode="chat_completions",
+)
 database_name = urlsplit(settings.database_url).path.removeprefix("/")
 if not database_name.endswith("_test"):
     raise RuntimeError(
@@ -144,6 +153,25 @@ with psycopg.connect(settings.database_url) as connection:
     )
 store = PostgresStore(settings.database_url)
 seed_operations_demo(store)
+# Browser scenarios in this workspace exercise the Operations demo adapter.
+with store.connection:
+    for platform in ("chromium", "mobile"):
+        store.connection.execute(
+            "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (f"ws_first_chat_{platform}", "First conversation"),
+        )
+        for catalog in ("mixed", "text"):
+            store.connection.execute(
+                "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+                (f"ws_image_recovery_{platform}_{catalog}", "Image model recovery"),
+            )
+    for workspace in sorted(cross_provider_workspaces):
+        store.connection.execute(
+            "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (workspace, "Model selection"),
+        )
+    store.connection.execute("UPDATE agents SET is_chat_default = FALSE WHERE workspace_id = ? AND is_chat_default", ("ws_demo",))
+    store.connection.execute("UPDATE agents SET is_chat_default = TRUE WHERE workspace_id = ? AND id = ?", ("ws_demo", "agt_operations"))
 knowledge_service = KnowledgeService(store, MemoryKnowledgeIndex())
 app = create_app(
     settings,
@@ -154,17 +182,22 @@ app = create_app(
 )
 
 
-class ImageProviderFixture:
+class BrowserProviderFixture:
     def __init__(self, application: ASGIApp) -> None:
         self.application = application
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        enabled = (b"x-e2e-image-provider", b"fixture") in scope.get("headers", [])
-        token = image_fixture_enabled.set(enabled)
+        headers = dict(scope.get("headers", []))
+        fixture = None
+        if headers.get(b"x-alcuin-workspace", b"").decode("latin-1") in cross_provider_workspaces:
+            fixture = "cross-provider"
+        elif headers.get(b"x-e2e-image-provider") == b"fixture":
+            fixture = "image"
+        token = provider_fixture.set(fixture)
         try:
             await self.application(scope, receive, send)
         finally:
-            image_fixture_enabled.reset(token)
+            provider_fixture.reset(token)
 
 
-app.add_middleware(ImageProviderFixture)
+app.add_middleware(BrowserProviderFixture)

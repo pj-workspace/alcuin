@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 from contextlib import aclosing, suppress
 from uuid import uuid4
 
@@ -22,17 +23,12 @@ from alcuin_storage import ControlPlaneRepository
 
 from .config import Settings
 from .runtime import OpenAICompatibleRuntime, RuntimeRequest
-from .security import redact_text
+from .security import contains_credentials, public_query_contains_credentials, thread_title_secrets
 from .tools import ToolExecutor
 
 
 TITLE_TIMEOUT_SECONDS = 12
-_SENSITIVE = re.compile(
-    r"secret://|(?:sk|pk)-[A-Za-z0-9_-]{8,}|\bBearer\s+\S+|"
-    r"\b(?:password|passwd|token|api[_ -]?key|secret)\s*(?:[:=]|\bis\b)|"
-    r"(?:密码|口令|密钥|令牌)\s*(?:[:：=]|是|为)|-----BEGIN .*PRIVATE KEY",
-    re.IGNORECASE,
-)
+_GREETING = re.compile(r"(?:你好啊?|您好|在吗|hi|hey|hello)[\s.!?。！？…~～]*", re.IGNORECASE)
 _PROTOCOL = (
     "Generate a short descriptive conversation title in the user's language: 6–16 Chinese characters "
     "or 3–7 English words, at most 48 characters. "
@@ -43,7 +39,10 @@ _PROTOCOL = (
 
 def fallback_title(seed: str) -> str:
     """A readable excerpt, without claiming that a model produced a summary."""
-    phrase = re.split(r"[，。！？\n]", seed, maxsplit=1)[0].strip()
+    clauses = re.split(r"[，。！？\n]", seed, maxsplit=1)
+    phrase = clauses[0].strip()
+    if len(clauses) == 2 and _GREETING.fullmatch(phrase) and clauses[1].strip():
+        phrase = re.split(r"[，。！？\n]", clauses[1].strip(), maxsplit=1)[0].strip() or phrase
     phrase = re.sub(r"^请(?:你)?(?:帮我|帮忙)?(?:为)?(?:一个)?", "", phrase).strip()
     subject = re.split(
         r"(?:准备|制作|生成|编写|设计|整理|提供)(?:一份|一个|一套|一些|简短)",
@@ -73,10 +72,7 @@ class ThreadTitleService:
     ) -> None:
         self.repository = repository
         self.settings = settings
-        self.sensitive_values = sensitive_values or (
-            settings.openai_api_key,
-            settings.deepseek_api_key,
-        )
+        self.sensitive_values = (*sensitive_values, *thread_title_secrets(settings))
         self.runtime = OpenAICompatibleRuntime(
             settings.model_copy(update={"context_reserved_output_tokens": 256}),
             transport=transport,
@@ -84,13 +80,52 @@ class ThreadTitleService:
         )
         self.workers: set[asyncio.Task] = set()
 
-    def _safe_text(self, text: str) -> str | None:
-        if _SENSITIVE.search(text) or redact_text(text, self.sensitive_values) != text:
+    def _safe_text(self, text: str, extra_secrets: tuple[str | None, ...] = ()) -> str | None:
+        if contains_credentials(text, (*self.sensitive_values, *extra_secrets)):
             return None
         normalized = " ".join(text.split()).strip()
         if not normalized or normalized.startswith("Requested tool action:"):
             return None
         return normalized[:1200]
+
+    def public_thread(self, thread: dict) -> dict:
+        origin = thread.get("branch_origin")
+        if origin and (title := origin.get("thread_title")):
+            unsafe = (
+                len(title) > 120 or not title.strip() or title.startswith("Requested tool action:")
+                or any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in title)
+                or contains_credentials(title, self.sensitive_values)
+                or public_query_contains_credentials(title, self.settings)
+            )
+            if unsafe:
+                origin["thread_title"] = None
+        return thread
+
+    def add_display_titles(self, workspace_id: str, threads: list[dict]) -> None:
+        for thread in threads:
+            self.public_thread(thread)
+        pending = {
+            thread["id"]: thread for thread in threads
+            if thread.get("title_status") in {"pending", "generating"}
+        }
+        if not pending:
+            return
+        secrets = thread_title_secrets(self.settings)
+        greetings: dict[str, str] = {}
+        for candidate in self.repository.history_title_candidates(workspace_id, list(pending)):
+            thread = pending[candidate["thread_id"]]
+            if "display_title" in thread:
+                continue
+            seed = self._safe_text(candidate["text"], secrets)
+            if seed:
+                title = fallback_title(seed)
+                if self._safe_text(title, secrets):
+                    if _GREETING.fullmatch(seed):
+                        greetings.setdefault(thread["id"], title)
+                    else:
+                        thread["display_title"] = title
+        for thread_id, greeting in greetings.items():
+            pending[thread_id].setdefault("display_title", greeting)
 
     def ensure(self, workspace_id: str, thread_id: str) -> dict:
         thread = self.repository.get_thread(workspace_id, thread_id)
@@ -105,6 +140,7 @@ class ThreadTitleService:
                     workspace_id, thread_id
                 )
                 if (safe := self._safe_text(str(item.get("text") or "")))
+                and not _GREETING.fullmatch(safe)
             ),
             None,
         )

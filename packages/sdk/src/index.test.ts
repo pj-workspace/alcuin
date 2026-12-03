@@ -9,6 +9,80 @@ import {
   taskEventFromCanonicalFrame,
 } from "./index.ts";
 
+test("ordinary chat sends a predecessor only for an explicit follow-up", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "accepted" }, { status: 202 });
+    },
+  });
+  await client.createRun("thread", "First question");
+  await client.createRun("thread", "New direction", [], { followupToRunId: "previous" });
+  await client.createRun("thread", "Revised question", [], { revisesRunId: "origin" });
+  assert.equal("revises_run_id" in bodies[0]!, false);
+  assert.deepEqual(bodies[2], { input: "Revised question", attachment_ids: [], revises_run_id: "origin" });
+  assert.equal("followup_to_run_id" in bodies[0]!, false);
+  assert.equal(bodies[1]!.followup_to_run_id, "previous");
+});
+
+test("branching sends a reply boundary and stable request ID and reads scoped transcript pages", async () => {
+  const requests: { path: string; method: string; body?: unknown }[] = [];
+  const { signal } = new AbortController();
+  const client = createAlcuinClient({ baseUrl: "https://example.test", workspaceId: "ws_1", fetch: async (url, init) => {
+    assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_1");
+    assert.equal(init?.signal, signal);
+    assert.equal(init?.cache, "no-store");
+    requests.push({ path: String(url).slice("https://example.test".length), method: init?.method ?? "GET",
+      ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+    return Response.json(init?.method === "POST" ? { id: "branch" } : []);
+  } });
+  const selection = { run_id: "run_a", request_id: "retry-key", text: "client-supplied content" };
+  assert.equal((await client.branchThread("source/1", selection, signal)).id, "branch");
+  await client.branchThread("source/1", selection, signal);
+  await client.getBranchHistory("branch", { after: 3, limit: 10 }, signal);
+  const create = { path: "/v1/threads/source%2F1/branches", method: "POST", body: { run_id: "run_a", request_id: "retry-key" } };
+  assert.deepEqual(requests, [create, create, { path: "/v1/threads/branch/branch-history?after=3&limit=10", method: "GET" }]);
+});
+
+test("getRun reads events after the supplied sequence and rejects invalid cursors", async () => {
+  const calls: string[] = [];
+  const { signal } = new AbortController();
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      assert.equal(init?.signal, signal);
+      calls.push(String(url));
+      return Response.json({ events: [] });
+    },
+  });
+  assert.deepEqual((await client.getRun("run/1", signal, 7)).events, []);
+  await client.getRun("run/1", signal, 0);
+  await client.getRun("run/1", signal);
+  for (const invalid of [-1, 1.5, NaN]) {
+    await assert.rejects(client.getRun("run/1", signal, invalid), RangeError);
+  }
+  assert.deepEqual(calls, ["?after=7", "?after=0", ""].map(query => `https://agents.example.test/v1/runs/run%2F1${query}`));
+});
+
+test("listPendingRequests reads the current workspace index without caching", async () => {
+  const { signal } = new AbortController();
+  const index = { total: 1, items: [{ thread_id: "thread_1", run_id: "run_1", kind: "question",
+    request_id: "inp_1", requested_at: "2026-12-03T00:00:00Z" }] };
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/pending-requests");
+      assert.equal(init?.method ?? "GET", "GET");
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
+      return Response.json(index);
+    },
+  });
+  assert.deepEqual(await client.listPendingRequests(signal), index);
+});
+
 test("listRuns reads workspace records and forwards cancellation", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const runs = [{ id: "run_1", thread_id: "thread_1", status: "completed" }];
@@ -28,6 +102,35 @@ test("listRuns reads workspace records and forwards cancellation", async () => {
   assert.equal(calls[2].url, "https://agents.example.test/v1/runs?needs_attention=true&before=run%2F%3F%23");
   assert.equal(calls[2].init?.signal, controller.signal);
   assert.equal(new Headers(calls[2].init?.headers).get("X-Alcuin-Workspace"), "ws_records");
+});
+
+test("citation preview and follow-up send only scoped event pointers in selection order", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_archive", fetch: async (url, init) => {
+    calls.push({ url: String(url), init });
+    return Response.json({});
+  } });
+  const pointer = { run_id: "run-1", event_id: "evt-1" };
+  const second = { ...pointer, event_id: "evt-2" };
+  const forged = { ...pointer, snippet: "client text", locator: "https://client.invalid" };
+  const controller = new AbortController();
+  await client.previewCitation("thread/1", forged, controller.signal);
+  await client.createRun("thread/1", "Compare these", [], { citationReferences: [second, forged] });
+  assert.equal(calls[0]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-preview");
+  assert.equal(calls[0]!.init?.signal, controller.signal);
+  await client.citationOrigin("thread/1", forged, controller.signal);
+  assert.equal(calls[2]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-origin");
+  assert.equal(calls[2]!.init?.signal, controller.signal);
+  assert.equal(calls[2]!.init?.cache, "no-store");
+  assert.deepEqual(JSON.parse(String(calls[2]!.init?.body)), pointer);
+  await client.citationPassage("thread/1", forged, controller.signal);
+  assert.equal(calls[3]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-passage");
+  assert.equal(calls[3]!.init?.signal, controller.signal);
+  assert.equal(calls[3]!.init?.cache, "no-store");
+  assert.deepEqual(JSON.parse(String(calls[3]!.init?.body)), pointer);
+  for (const call of calls) assert.equal(new Headers(call.init?.headers).get("X-Alcuin-Workspace"), "ws_archive");
+  assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), pointer);
+  assert.deepEqual(JSON.parse(String(calls[1]!.init?.body)), { input: "Compare these", attachment_ids: [], citation_references: [second, pointer] });
 });
 
 test("rewrite preview and receipt read fresh run-scoped data; apply sends an empty POST", async () => {
@@ -81,26 +184,6 @@ test("cancelRun requests server cancellation with workspace scope and returns th
   const controller = new AbortController();
   await client.getRun("run1", controller.signal);
   assert.equal(calls[1].init?.signal, controller.signal);
-});
-
-test("getRun reads events after the supplied sequence and rejects invalid cursors", async () => {
-  const calls: string[] = [];
-  const { signal } = new AbortController();
-  const client = createAlcuinClient({
-    baseUrl: "https://agents.example.test", workspaceId: "ws_review",
-    fetch: async (url, init) => {
-      assert.equal(init?.signal, signal);
-      calls.push(String(url));
-      return Response.json({ events: [] });
-    },
-  });
-  assert.deepEqual((await client.getRun("run/1", signal, 7)).events, []);
-  await client.getRun("run/1", signal, 0);
-  await client.getRun("run/1", signal);
-  for (const invalid of [-1, 1.5, NaN]) {
-    await assert.rejects(client.getRun("run/1", signal, invalid), RangeError);
-  }
-  assert.deepEqual(calls, ["?after=7", "?after=0", ""].map(query => `https://agents.example.test/v1/runs/run%2F1${query}`));
 });
 
 test("compact cancellation frames preserve intent and the actual terminal receipt", () => {
@@ -170,6 +253,14 @@ test("thread naming is explicit, scoped, abortable, and never starts a Run", asy
     assert.equal(new Headers(call.init?.headers).get("X-Alcuin-Workspace"), "ws_titles");
     assert.equal(call.init?.body, undefined);
   }
+  const original = "Release plan";
+  assert.equal((await client.renameThread("thread/1", thread.title, original, controller.signal)).title, thread.title);
+  const rename = calls.at(-1)!;
+  assert.equal(rename.url, "https://agents.example.test/v1/threads/thread%2F1/title");
+  assert.equal(rename.init?.method, "PATCH");
+  assert.deepEqual(JSON.parse(String(rename.init?.body)), { title: thread.title, expected_title: original });
+  assert.equal(rename.init?.signal, controller.signal);
+  assert.equal(new Headers(rename.init?.headers).get("X-Alcuin-Workspace"), "ws_titles");
 });
 
 test("task proposals preserve workspace, model controls and abort without executing a Task", async () => {
@@ -270,35 +361,6 @@ function sseResponse(...frames: string[]) {
   }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
-test("citation preview and follow-up send only scoped event pointers in selection order", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
-  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_archive", fetch: async (url, init) => {
-    calls.push({ url: String(url), init });
-    return Response.json({});
-  } });
-  const pointer = { run_id: "run-1", event_id: "evt-1" };
-  const second = { ...pointer, event_id: "evt-2" };
-  const forged = { ...pointer, snippet: "client text", locator: "https://client.invalid" };
-  const controller = new AbortController();
-  await client.previewCitation("thread/1", forged, controller.signal);
-  await client.createRun("thread/1", "Compare these", [], { citationReferences: [second, forged] });
-  assert.equal(calls[0]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-preview");
-  assert.equal(calls[0]!.init?.signal, controller.signal);
-  await client.citationOrigin("thread/1", forged, controller.signal);
-  assert.equal(calls[2]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-origin");
-  assert.equal(calls[2]!.init?.signal, controller.signal);
-  assert.equal(calls[2]!.init?.cache, "no-store");
-  assert.deepEqual(JSON.parse(String(calls[2]!.init?.body)), pointer);
-  await client.citationPassage("thread/1", forged, controller.signal);
-  assert.equal(calls[3]!.url, "https://agents.example.test/v1/threads/thread%2F1/citation-passage");
-  assert.equal(calls[3]!.init?.signal, controller.signal);
-  assert.equal(calls[3]!.init?.cache, "no-store");
-  assert.deepEqual(JSON.parse(String(calls[3]!.init?.body)), pointer);
-  for (const call of calls) assert.equal(new Headers(call.init?.headers).get("X-Alcuin-Workspace"), "ws_archive");
-  assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), pointer);
-  assert.deepEqual(JSON.parse(String(calls[1]!.init?.body)), { input: "Compare these", attachment_ids: [], citation_references: [second, pointer] });
-});
-
 test("reading a document passage sends only the saved citation identity and keeps it out of caches", async () => {
   const pointer = { run_id: "run_a", event_id: "event_a", snippet: "client-side text" };
   const passage = { before: "Before. ", excerpt: "A saved sentence.", after: " After." };
@@ -387,6 +449,7 @@ test("client loads provider profiles and scopes model controls to one Run", asyn
 
   const providers = await client.listProviders();
   await client.createRun("thr_test", "Investigate", [], {
+    providerOverride: "deepseek",
     modelOverride: "deepseek-v4-pro",
     reasoningEffort: "medium",
   });
@@ -406,6 +469,7 @@ test("client loads provider profiles and scopes model controls to one Run", asyn
       body: {
         input: "Investigate",
         attachment_ids: [],
+        provider_override: "deepseek",
         model_override: "deepseek-v4-pro",
         reasoning_effort: "medium",
       },
@@ -824,6 +888,8 @@ test("client can pin a new Thread to an explicit Agent version", async () => {
 
   await client.createThread("agt_test", { record_id: "rec_1" }, "agv_test_v1");
   await client.createThread("agt_test");
+  await client.createThread();
+  await client.createThread(undefined, { record_id: "rec_2" });
 
   assert.deepEqual(bodies, [
     {
@@ -835,6 +901,8 @@ test("client can pin a new Thread to an explicit Agent version", async () => {
       agent_id: "agt_test",
       context: {},
     },
+    { context: {} },
+    { context: { record_id: "rec_2" } },
   ]);
 });
 
@@ -862,6 +930,24 @@ test("canonical run stream preserves forward-compatible event names", async () =
     url: "https://agents.example.test/v1/runs/run_test/events",
     cursor: "4",
   }]);
+});
+
+test("a caller managing Run recovery can observe availability and opt out of transport retries", async () => {
+  const calls: string[] = [];
+  const controller = new AbortController();
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_test",
+    fetch: async (_input, init) => {
+      assert.equal(init?.signal, controller.signal);
+      assert.equal(new Headers(init?.headers).get("Last-Event-ID"), "5");
+      calls.push("fetch");
+      return sseResponse();
+    },
+  });
+  await assert.rejects(client.streamRun("run_test", () => assert.fail(), 5, controller.signal, {
+    maxReconnects: 0, onOpen: () => { calls.push("open"); },
+  }), /ended before a terminal event/);
+  assert.deepEqual(calls, ["fetch", "open"]);
 });
 
 test("canonical frame validation keeps unknown events and rejects malformed envelopes", () => {
@@ -897,6 +983,13 @@ test("explicit chat stream remains available for compatibility", async () => {
 
   assert.equal(requestedUrl, "https://agents.example.test/v1/runs/run_test/events?protocol=chat");
   assert.deepEqual(events, ["message.delta", "run.completed"]);
+});
+
+test("chat completion provenance preserves only recorded public modes", () => {
+  for (const mode of ["provider", "local_preview", "tool_receipt", "unrecognized", undefined]) {
+    const event = executionEventFromChatFrame({ type: "done", mode });
+    assert.deepEqual(event?.payload, { status: "completed", ...(mode && mode !== "unrecognized" ? { mode } : {}) });
+  }
 });
 
 test("chat frames map back to canonical execution events", () => {
@@ -1061,13 +1154,13 @@ test("message search sends literal text in a private workspace-scoped request", 
   const signal = new AbortController().signal;
   const query = "交接 + 100% #draft?";
   const hit = { created_at: "2026-12-02T05:00:00Z", thread_id: "thr", thread_title: "Meeting", run_id: "run", role: "user", start: 0, end: Array.from(query).length, excerpt: query };
-  let selecting = false;
+  let expectedBody: Record<string, unknown> = { query };
   const client = createAlcuinClient({
     baseUrl: "https://agents.example.test", workspaceId: "ws_find",
     fetch: async (url, init) => {
       assert.equal(String(url), "https://agents.example.test/v1/search/messages");
       assert.equal(init?.method, "POST");
-      assert.deepEqual(JSON.parse(String(init?.body)), selecting ? { query, quotable_only: true } : { query });
+      assert.deepEqual(JSON.parse(String(init?.body)), expectedBody);
       assert.equal(init?.signal, signal);
       assert.equal(init?.cache, "no-store");
       assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "ws_find");
@@ -1075,8 +1168,12 @@ test("message search sends literal text in a private workspace-scoped request", 
     },
   });
   assert.deepEqual(await client.searchMessages(query, signal), [hit]);
-  selecting = true;
+  expectedBody = { query, quotable_only: true };
   assert.deepEqual(await client.searchMessages(query, signal, { quotableOnly: true }), [hit]);
+  expectedBody = { query, thread_id: "thr", quotable_only: true };
+  assert.deepEqual(await client.searchMessages(query, signal, { threadId: "thr", quotableOnly: true }), [hit]);
+  expectedBody = { query, thread_id: "" };
+  await client.searchMessages(query, signal, { threadId: "" });
 });
 
 test("message preview and createRun send only ordered source pointers", async () => {
@@ -1127,4 +1224,69 @@ test("reviewing a draft quote reads only an operator-scoped window by pointer", 
     },
   });
   assert.deepEqual(await client.getMessageReferenceContext(reference, signal), context);
+});
+
+test("a public lookup sends only explicitly supplied search terms and is scoped to one run", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "accepted" }, { status: 202 });
+    },
+  });
+  await client.createRun("thread", "Compare with my private notes", [], { webQuery: "reading room hours" });
+  await client.createRun("thread", "Summarize the conclusion");
+  assert.equal(bodies[0]?.web_query, "reading room hours");
+  assert.equal(bodies[0]?.input, "Compare with my private notes");
+  assert.equal(Object.hasOwn(bodies[1]!, "web_query"), false);
+});
+
+test("compact chat reconstructs the bounded operator web lookup receipt", () => {
+  for (const [outcome, status, count] of [
+    ["results", "succeeded", 3], ["empty", "succeeded", 0],
+    ["unavailable", "failed", 0], ["cancelled", "cancelled", 0],
+  ]) {
+    const frame = {
+      type: "tool-result", name: "web.search", source: "user_web_query", call_id: "call",
+      outcome, result_count: count, degraded: false, outputPreview: "private summary", arguments: "private query",
+    };
+    assert.deepEqual(executionEventFromChatFrame(frame)?.payload, {
+      tool: "web.search", source: "user_web_query", call_id: "call", status, outcome, result_count: count, degraded: false,
+    });
+    assert.equal(executionEventFromChatFrame({ ...frame, result_count: "private detail" }), null);
+    assert.equal(executionEventFromChatFrame({ ...frame, degraded: {} }), null);
+  }
+  const ordinary = executionEventFromChatFrame({ type: "tool-result", name: "web.search", status: "success", outputPreview: "summary" });
+  assert.deepEqual(ordinary?.payload, { tool: "web.search", status: "succeeded", result_summary: "summary" });
+});
+
+test("reply downloads preserve bytes and handle UTF-8 filenames without accepting paths", async () => {
+  const { signal } = new AbortController();
+  let header = `attachment; filename="reply.md"; filename*=UTF-8''${encodeURIComponent("项目小结.md")}`;
+  const client = createAlcuinClient({
+    baseUrl: "https://alcuin.test", workspaceId: "ws1",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/threads/thread%2F1/runs/run%231/reply/download?format=md&locale=zh");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws1");
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      return new Response("exported reply", { headers: { "Content-Disposition": header } });
+    },
+  });
+  const download = () => client.downloadReply("thread/1", "run#1", "md", "zh", signal);
+  const result = await download();
+  assert.equal(result.filename, "项目小结.md");
+  assert.equal(await result.blob.text(), "exported reply");
+  for (header of ["", "attachment; filename*=UTF-8''..%2Ffoo.md", 'attachment; filename="script.html"', "attachment; filename*=UTF-8''bad%ZZ.md"]) {
+    assert.equal((await download()).filename, "Alcuin 回复.md");
+  }
+});
+
+test("unavailable saved replies surface the API error without offering an error document", async () => {
+  const client = createAlcuinClient({
+    baseUrl: "https://alcuin.test", workspaceId: "ws1",
+    fetch: async () => Response.json({ detail: "Reply is not ready" }, { status: 409 }),
+  });
+  await assert.rejects(client.downloadReply("t", "r", "docx", "en"), e => e instanceof AlcuinApiError && e.status === 409);
 });
