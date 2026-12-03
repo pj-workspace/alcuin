@@ -2,6 +2,7 @@ export type TranscriptLine = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  tookOverReply?: true;
   status: "partial" | "completed" | "interrupted";
 };
 
@@ -17,10 +18,11 @@ export type RealtimeEvents = {
   generating: string | null;
   playing: string | null;
   playbackMuted: boolean;
+  speechInterruptedReply: boolean;
   activity: "listening" | "speaking";
 };
 export function initialRealtimeEvents(): RealtimeEvents {
-  return { items: new Map(), order: [], seen: new Set(), canceled: new Set(), played: new Set(), speakingItem: null, endedSpeech: new Set(), generating: null, playing: null, playbackMuted: false, activity: "listening" };
+  return { items: new Map(), order: [], seen: new Set(), canceled: new Set(), played: new Set(), speakingItem: null, endedSpeech: new Set(), generating: null, playing: null, playbackMuted: false, speechInterruptedReply: false, activity: "listening" };
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -32,7 +34,9 @@ export function visibleTranscript(state: RealtimeEvents): TranscriptLine[] {
     const item = state.items.get(id);
     if (!item?.text || item.status === "interrupted") return [];
     const buffered = item.role === "assistant" && (!item.response || !state.played.has(item.response));
-    return [{ id, role: item.role, text: item.text, status: buffered ? "partial" : item.status }];
+    const line: TranscriptLine = { id, role: item.role, text: item.text, status: buffered ? "partial" : item.status };
+    if (item.tookOverReply) line.tookOverReply = true;
+    return [line];
   });
 }
 
@@ -48,7 +52,7 @@ export function finishRealtimeEvents(state: RealtimeEvents): RealtimeEvents {
   return { ...state, items, speakingItem: null, generating: null, playing: null, playbackMuted: false, activity: "listening" };
 }
 
-export function receiveRealtimeEvent(state: RealtimeEvents, payload: unknown): RealtimeEvents {
+export function receiveRealtimeEvent(state: RealtimeEvents, payload: unknown, micEnabled = true): RealtimeEvents {
   const event = record(payload);
   if (typeof event.type !== "string") return state;
   const item = record(event.item);
@@ -69,7 +73,7 @@ export function receiveRealtimeEvent(state: RealtimeEvents, payload: unknown): R
     const id = event.item_id;
     const previous = next.items.get(id);
     next.items = new Map(next.items).set(id, { ...previous, id, role: "assistant", status: "interrupted", text: "" });
-    return next;
+    return previous?.response ? cancelResponse(next, previous.response) : next;
   }
   const speechId = event.item_id;
   if (typeof speechId === "string" && (type === "input_audio_buffer.speech_stopped" || type === "conversation.item.input_audio_transcription.completed")) {
@@ -78,12 +82,24 @@ export function receiveRealtimeEvent(state: RealtimeEvents, payload: unknown): R
   }
   if (type === "input_audio_buffer.speech_stopped") return next;
   if (type === "input_audio_buffer.speech_started") {
-    if (typeof speechId === "string") {
-      if (next.endedSpeech.has(speechId)) return next;
-      if (next.speakingItem && next.speakingItem !== speechId) next.endedSpeech = new Set(next.endedSpeech).add(next.speakingItem);
-      next.speakingItem = speechId;
+    if (typeof speechId !== "string") {
+      if (micEnabled && !next.generating && !next.playing) next.activity = "listening";
+      return next;
     }
+    if (next.endedSpeech.has(speechId) || next.speakingItem === speechId) return next;
+    if (!micEnabled) {
+      next.endedSpeech = new Set(next.endedSpeech).add(speechId);
+      return next;
+    }
+    if (next.speakingItem) next.endedSpeech = new Set(next.endedSpeech).add(next.speakingItem);
+    next.speakingItem = speechId;
     next.activity = "listening";
+    // Server VAD handles cancellation and clearing. Silence local output now.
+    if (next.generating || next.playing) {
+      const utterance: Item = next.items.get(speechId) ?? { id: speechId, role: "user", status: "partial", text: "" };
+      next.items = new Map(next.items).set(speechId, { ...utterance, tookOverReply: true });
+      return { ...silenceActiveReply(next), speechInterruptedReply: true };
+    }
     return next;
   }
   if (responseEvent || bufferEvent) {
@@ -163,17 +179,17 @@ function cancelResponse(state: RealtimeEvents, id: string): RealtimeEvents {
   };
 }
 
+function silenceActiveReply(state: RealtimeEvents): RealtimeEvents {
+  let next = state;
+  if (state.generating) next = cancelResponse(next, state.generating);
+  if (state.playing && state.playing !== state.generating) next = cancelResponse(next, state.playing);
+  return { ...next, playbackMuted: true };
+}
+
 export function interruptRealtimeEvents(state: RealtimeEvents) {
   const commands: { type: "response.cancel" | "output_audio_buffer.clear"; response_id?: string }[] = [];
-  let next = state;
-  if (state.generating) {
-    commands.push({ type: "response.cancel", response_id: state.generating });
-    next = cancelResponse(next, state.generating);
-  }
-  if (state.playing || state.generating) {
-    commands.push({ type: "output_audio_buffer.clear" });
-    if (state.playing && state.playing !== state.generating) next = cancelResponse(next, state.playing);
-  }
-  if (commands.length) next = { ...next, playbackMuted: true };
-  return { state: next, commands };
+  if (!state.playing && !state.generating) return { state, commands };
+  if (state.generating) commands.push({ type: "response.cancel", response_id: state.generating });
+  commands.push({ type: "output_audio_buffer.clear" });
+  return { state: silenceActiveReply(state), commands };
 }

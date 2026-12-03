@@ -38,3 +38,26 @@ test("a reviewed source and draft share only the chosen wording and identify who
   }
   assert.equal(excerpt.turns[0].text, "Old private spelling");
 });
+
+test("only a selected takeover adds a speaker annotation to the draft and source", async () => {
+  const excerpt: VoiceExcerpt = {
+    startedAt: "2026-12-02T01:00:00Z", model: "voice-test",
+    turns: [
+      { position: 1, role: "user", text: "Hello" },
+      { position: 3, role: "user", text: "Wait", correction: "One moment", tookOverReply: true },
+    ],
+  };
+  for (const locale of ["en", "zh"] as const) {
+    const speaker = locale === "zh" ? "你" : "You";
+    const marker = locale === "zh" ? "接话" : "Interrupted a reply";
+    const corrected = locale === "zh" ? "已由你校对" : "Edited by you";
+    const separator = locale === "zh" ? "：" : ": ";
+    const annotated = [speaker, marker, corrected].join(" · ");
+    const file = await voiceExcerptFile(excerpt, locale).text();
+    assert.ok(file.endsWith(`1. ${speaker}\n  Hello\n\n3. ${annotated}\n  One moment\n`));
+    assert.equal(voiceDraftText(excerpt.turns, locale), `${speaker}${separator}Hello\n${annotated}${separator}One moment`);
+    const selected = excerpt.turns.slice(0, 1);
+    assert.equal(voiceDraftText(selected, locale), speaker + separator + "Hello");
+    assert.ok(!(await voiceExcerptFile({ ...excerpt, turns: selected }, locale).text()).includes(marker));
+  }
+});

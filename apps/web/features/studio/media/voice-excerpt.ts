@@ -3,7 +3,7 @@ import type { Locale } from "@/shared/lib/i18n";
 export type VoiceExcerpt = {
   startedAt: string;
   model: string;
-  turns: Array<{ position: number; role: "user" | "assistant"; text: string; correction?: string }>;
+  turns: Array<{ position: number; role: "user" | "assistant"; text: string; correction?: string; tookOverReply?: true }>;
 };
 
 export type VoiceCallReview = VoiceExcerpt & {
@@ -29,8 +29,13 @@ export function effectiveVoiceText(turn: VoiceTurn): string {
   return turn.correction ?? turn.text;
 }
 
+export function takeoverLabel(locale: Locale) {
+  return locale === "zh" ? "接话" : "Interrupted a reply";
+}
+
 function reviewedSpeaker(turn: VoiceTurn, locale: Locale): string {
-  const speaker = turn.role === "user" ? (locale === "zh" ? "你" : "You") : (locale === "zh" ? "助手" : "Assistant");
+  let speaker = turn.role === "user" ? (locale === "zh" ? "你" : "You") : (locale === "zh" ? "助手" : "Assistant");
+  if (turn.role === "user" && turn.tookOverReply) speaker += " · " + takeoverLabel(locale);
   if (turn.correction === undefined || turn.correction === turn.text) return speaker;
   return speaker + (locale === "zh" ? " · 已由你校对" : " · Edited by you");
 }

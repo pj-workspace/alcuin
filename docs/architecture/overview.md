@@ -383,6 +383,8 @@ Audio travels on the WebRTC track. The data channel carries transcription, turn 
 
 Completed turns remain available for review within the conversation in the current tab. An interrupted reply is excluded. The user can append checked turns to the composer or upload a labeled text excerpt as a regular attachment. An attachment is bound to the thread when its message is sent.
 
+Studio uses the existing microphone track for optional local level feedback. While listening, the orb samples the visible call at up to 30 Hz. Muting the microphone, assistant output, disconnection, a hidden tab, or reduced motion stops the meter. On a fresh server speech-start event for an enabled microphone during an active reply, the browser silences that reply locally. Server VAD handles cancellation and truncation. The transcript associates the interruption with the user item ID. A selected, completed turn retains that attribution in review, draft text and source exports. [OpenAI Realtime conversations](https://developers.openai.com/api/docs/guides/realtime-conversations)
+
 Studio tracks each highlight by live turn ID as partial text becomes final. Only completed user turns and assistant turns with completed playback are eligible for review. Closing the panel keeps eligible highlights, corrections and the current checkbox selection together in page memory for that call in its workspace, agent and thread. Reopening the review restores these independently, so editing a highlight preserves manual checkbox choices until the operator chooses **Select highlights**. Attaching a source uploads the checked turns with their effective wording and call metadata. Highlight state stays in the browser.
 
 ## Remaining Decisions

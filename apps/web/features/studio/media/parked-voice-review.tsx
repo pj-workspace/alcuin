@@ -5,7 +5,7 @@ import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react"
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { VoiceTurnEditor } from "./voice-turn-editor";
-import { voiceDraftText, interruptedReplyNote, type ParkedVoiceTranscript, type VoiceExcerpt } from "./voice-excerpt";
+import { voiceDraftText, interruptedReplyNote, takeoverLabel, type ParkedVoiceTranscript, type VoiceExcerpt } from "./voice-excerpt";
 import styles from "./parked-voice-review.module.css";
 
 type ReviewProps = {
@@ -127,6 +127,7 @@ export function ParkedVoiceReview({ reviews, onSelection, onCorrection, onToggle
                 ? review.excludedPositions.filter((position) => position !== turn.position)
                 : [...review.excludedPositions, turn.position])} />
             <strong>{turn.position}. {speaker(turn.role)}</strong>
+            {turn.role === "user" && turn.tookOverReply && <small data-took-over-reply="">{takeoverLabel(locale)}</small>}
           </label>
             <button type="button" className={styles.highlight} aria-pressed={highlights.has(turn.position)}
               aria-label={zh ? `标记第 ${turn.position} 条发言为重点` : `Highlight turn ${turn.position}`}

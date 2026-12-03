@@ -6,9 +6,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { AgentPresenceOrb } from "../agent-presence-orb";
+import { observeMicrophoneLevel } from "./microphone-level";
 import { useRealtimeVoice } from "./realtime-voice";
 import { VoiceTurnEditor } from "./voice-turn-editor";
-import { effectiveVoiceText, voiceDraftText, interruptedReplyNote, type VoiceCallReview, type VoiceExcerpt } from "./voice-excerpt";
+import { effectiveVoiceText, voiceDraftText, interruptedReplyNote, takeoverLabel, type VoiceCallReview, type VoiceExcerpt } from "./voice-excerpt";
 import styles from "./live-voice-panel.module.css";
 
 const copy = {
@@ -42,7 +43,11 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const { locale } = useI18n();
   const words = copy[locale];
   const audioRef = useRef<HTMLAudioElement>(null);
-  const { status: callStatus, session, activity, transcript: turns, completedTranscript, muted, error, userSpeaking, canInterrupt, interrupt, start: connect, end: disconnect, toggleMute } = useRealtimeVoice(audioRef);
+  const {
+    status: callStatus, session, activity, transcript: turns, completedTranscript, muted, error,
+    userSpeaking, canInterrupt, getMicrophoneStream, speechInterruptedReply, interrupt,
+    start: connect, end: disconnect, toggleMute,
+  } = useRealtimeVoice(audioRef);
   const [preparing, setPreparing] = useState(false);
   const [prepareFailed, setPrepareFailed] = useState(false);
   const [highlights, setHighlights] = useState<Set<string>>(() => new Set());
@@ -50,7 +55,9 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const [corrections, setCorrections] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [editing, setEditing] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
-  const [interruptedReply, setInterruptedReply] = useState(false);
+  const [manualInterruption, setInterruptedReply] = useState(false);
+  const interruptedReply = manualInterruption || speechInterruptedReply;
+  const microphoneRing = useRef<HTMLSpanElement>(null);
   const pendingStart = useRef<AbortController | null>(null);
   const parked = useRef<typeof session>(null);
   const closing = useRef(false);
@@ -60,18 +67,27 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
   const dialog = useRef<HTMLDialogElement>(null);
   const log = useRef<HTMLOListElement>(null);
   const follow = useRef(true);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
   const recovering = callStatus === "reconnecting";
   const active = callStatus === "connected" || recovering;
   const connecting = preparing || callStatus === "connecting";
   const finished = !connecting && (callStatus === "ended" || callStatus === "error");
   const transcript = turns.filter((turn) => turn.text.trim() && (!finished || turn.status === "completed"));
+  const reviewing = finished && transcript.length > 0;
   const reviewTurn = (turn: (typeof turns)[number], index: number) => ({
+    ...(turn.tookOverReply ? { tookOverReply: turn.tookOverReply } : {}),
     position: index + 1, role: turn.role, text: turn.text, correction: corrections.get(turn.id),
   });
   const isExcluded = (id: string) => manualExclusions?.has(id) ?? (highlights.size > 0 && !highlights.has(id));
   const selected = transcript.flatMap((turn, index) => isExcluded(turn.id) ? [] : [reviewTurn(turn, index)]);
   const visibleHighlights = transcript.filter(turn => highlights.has(turn.id)).length;
   const replying = callStatus === "connected" && !userSpeaking && (activity === "speaking" || canInterrupt);
+  const monitorInput = callStatus === "connected" && !muted && !replying;
+  useEffect(() => {
+    if (!monitorInput || !microphoneRing.current) return;
+    const stream = getMicrophoneStream();
+    if (stream) return observeMicrophoneLevel(stream, microphoneRing.current);
+  }, [monitorInput, getMicrophoneStream]);
   const activityLabel = userSpeaking ? words.userSpeaking : activity === "speaking" ? words.speaking :
     canInterrupt ? words.preparingReply : muted ? words.muted : words.listening;
   const orbState = connecting || recovering ? "connecting" : userSpeaking ? "listening" : active && activity === "speaking" ? "composing" : canInterrupt ? "solving" : "breathing";
@@ -97,12 +113,22 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
       clearTimeout(exitTimer.current);
       if (!closing.current) parkOnUnmount.current();
       element?.close();
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      if (!closing.current && previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
   useEffect(() => {
-    if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [turns]);
+    if (!finished && follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [turns, finished]);
+
+  useLayoutEffect(() => {
+    if (!reviewing || closing.current || !log.current) return;
+    reviewHeading.current?.focus({ preventScroll: true });
+    const list = log.current;
+    const firstHighlight = list.querySelector<HTMLElement>("[data-highlighted]");
+    list.scrollTop = firstHighlight
+      ? list.scrollTop + firstHighlight.getBoundingClientRect().top - list.getBoundingClientRect().top
+      : 0;
+  }, [reviewing]);
 
   async function start() {
     if (pendingStart.current || closing.current) return;
@@ -160,12 +186,17 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
     end();
     const parkedOnClose = !consumed && park();
     const element = dialog.current;
-    if (consumed || !element || !window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    // Release native modal focus before the composer or parked review takes it.
+    const finishClose = () => {
+      element?.close();
       onClose(parkedOnClose);
+    };
+    if (consumed || !element || !window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+      finishClose();
       return;
     }
     element.dataset.closing = "true";
-    exitTimer.current = setTimeout(() => onClose(parkedOnClose), 160);
+    exitTimer.current = setTimeout(finishClose, 160);
   }
 
   return createPortal(<dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
@@ -183,8 +214,11 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
       <span hidden id={id + "-close-hint"}>{words.closeHint}</span>
       <div className={styles.body}>
         <div className={styles.stage} data-review={finished && transcript.length > 0}>
-          <AgentPresenceOrb state={orbState}
-            active={connecting || recovering || (active && (!muted || replying))} size={finished && transcript.length > 0 ? 30 : 72} />
+          <div className={styles.orbFrame}>
+            <span ref={microphoneRing} data-microphone-level="" className={styles.microphoneRing} aria-hidden="true" />
+            <AgentPresenceOrb state={orbState}
+              active={connecting || recovering || (active && (!muted || replying))} size={finished && transcript.length > 0 ? 30 : 72} />
+          </div>
           <div role="status" aria-atomic="true" className={styles.status}>
             <strong key={status}>{status}</strong>
             {(replying || recovering) && muted && <span className={styles.muted}><MicOff size={12} aria-hidden/>{words.muted}</span>}
@@ -195,7 +229,7 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
         {error && <p role="alert" className={styles.note}>{words[error]}</p>}
         {(active || finished) && <section className={styles.transcript}>
           <div className={styles.transcriptHeading}>
-            <h3>{finished && transcript.length ? (locale === "zh" ? "选择要保留的发言" : "Choose what to keep") : words.transcript}</h3>
+            <h3 ref={reviewHeading} tabIndex={reviewing ? -1 : undefined}>{reviewing ? (locale === "zh" ? "选择要保留的发言" : "Choose what to keep") : words.transcript}</h3>
             {active && transcript.length > 0 && <span className={styles.markHint} data-marked={visibleHighlights > 0} aria-live="polite" aria-atomic="true">
               {visibleHighlights
                 ? (locale === "zh" ? `已标 ${visibleHighlights} 条重点` : `${visibleHighlights} highlighted`)
@@ -218,7 +252,7 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
             }}>{words.clear}</button>
           </div>}
           {transcript.length ? <ol ref={log} data-review={finished} onScroll={() => { const el = log.current; if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
-            {transcript.map((turn, index) => <li key={turn.id} data-speaker={turn.role}>{finished && <input
+            {transcript.map((turn, index) => <li key={turn.id} data-speaker={turn.role} data-highlighted={highlights.has(turn.id) || undefined}>{finished && <input
               id={id + "-check-" + index} type="checkbox" disabled={editing !== null} checked={!isExcluded(turn.id)} aria-label={words[turn.role] + (locale === "zh" ? "：" : ": ") + effectiveVoiceText(reviewTurn(turn, index))}
               onChange={() => {
                 setAttachError(null);
@@ -228,6 +262,7 @@ export function LiveVoicePanel({ ensureThread, onClose, onAddTranscript, onAttac
                   return next;
                 });
               }} />}<div id={id + "-turn-" + index}><strong>{words[turn.role]}</strong>
+              {turn.role === "user" && turn.tookOverReply && <small data-took-over-reply="">{takeoverLabel(locale)}</small>}
               {finished && highlights.has(turn.id) && <span className={styles.marked} role="img" aria-label={words.highlighted}><Bookmark size={13} fill="currentColor" aria-hidden /></span>}
               {turn.status !== "completed" && <small>{turn.status === "interrupted" ? words.interrupted : finished ? words.interrupted : words.partial}</small>}{finished ? <VoiceTurnEditor
                 turn={reviewTurn(turn, index)} locale={locale} selectionInputId={id + "-check-" + index}

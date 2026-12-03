@@ -146,6 +146,8 @@ In the answer, select a citation to read the excerpt, its speaker and its origin
 
 In **Studio → Chat**, open the waveform beside **Send** and choose **Start call**. The call uses this agent’s instructions and recent conversation. Speak over a reply or choose **Interrupt reply** to take a turn. You can mute or hang up at any point, including while the connection recovers.
 
+The ring around the orb responds to your microphone level while Studio listens. When you speak over a reply, Studio marks your turn **Interrupted a reply** in the transcript. Selecting that turn keeps its label in your draft or source attachment.
+
 During a call, choose **Highlight turn** beside either speaker, even while the words are still appearing. After hang-up, Studio checks the completed highlights for you. If the only highlighted reply was interrupted, the review opens with nothing checked. A call without highlights starts with every completed turn checked. You can change individual checkboxes or choose **Select highlights** to return to your marked turns.
 
 If a name or time was misheard, choose **Edit transcript** on that turn. You can compare your edit with the original transcription, save it, or restore the original. Closing the panel releases the microphone. To pick up where you left off, open **Review voice transcript** in the same conversation and tab before refreshing.
