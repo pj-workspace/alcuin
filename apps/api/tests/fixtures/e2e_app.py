@@ -100,12 +100,20 @@ class MemoryKnowledgeIndex:
         return None
 
 
-class BrowserProviderTransport(httpx.AsyncHTTPTransport):
+class BrowserProviderTransport(httpx.AsyncBaseTransport):
     """Keep the records fixture local and stand in for the paid image provider."""
+
+    def __init__(self) -> None:
+        # Provider clients may close independently while another response is streaming.
+        # The ASGI lifespan owns the underlying local HTTP pool.
+        self.local_transport = httpx.AsyncHTTPTransport()
+
+    async def shutdown(self) -> None:
+        await self.local_transport.aclose()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.host in {"localhost", "127.0.0.1", "::1"}:
-            return await super().handle_async_request(request)
+            return await self.local_transport.handle_async_request(request)
         if request.method == "POST" and str(request.url) == "https://api.openai.com/v1/images/generations":
             jpeg = Path(__file__).with_name("blue-cup.jpg").read_bytes()
             return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(jpeg).decode("ascii")}]})
@@ -173,10 +181,11 @@ with store.connection:
     store.connection.execute("UPDATE agents SET is_chat_default = FALSE WHERE workspace_id = ? AND is_chat_default", ("ws_demo",))
     store.connection.execute("UPDATE agents SET is_chat_default = TRUE WHERE workspace_id = ? AND id = ?", ("ws_demo", "agt_operations"))
 knowledge_service = KnowledgeService(store, MemoryKnowledgeIndex())
+provider_transport = BrowserProviderTransport()
 app = create_app(
     settings,
     store=store,
-    provider_transport=BrowserProviderTransport(),
+    provider_transport=provider_transport,
     knowledge_service=knowledge_service,
     builtin_adapters={"operations-demo": operations_demo_adapter},
 )
@@ -187,6 +196,12 @@ class BrowserProviderFixture:
         self.application = application
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            try:
+                await self.application(scope, receive, send)
+            finally:
+                await provider_transport.shutdown()
+            return
         headers = dict(scope.get("headers", []))
         fixture = None
         if headers.get(b"x-alcuin-workspace", b"").decode("latin-1") in cross_provider_workspaces:

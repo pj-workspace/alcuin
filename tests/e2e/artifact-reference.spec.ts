@@ -686,8 +686,10 @@ for (const locale of ["en", "zh"] as const) {
         await expect(reference).toContainText(artifact.title);
       }
       const filename = zh ? "访谈笔记.txt" : "comparison-notes.txt";
+      const fileInput = page.locator('.composer input[type="file"][multiple]');
+      await expect(fileInput).toBeEnabled();
       const uploaded = page.waitForResponse((response) => response.url().endsWith("/v1/attachments") && response.request().method() === "POST");
-      await page.locator('.composer input[type="file"][multiple]').setInputFiles({
+      await fileInput.setInputFiles({
         name: filename, mimeType: "text/plain", buffer: Buffer.from("Material for comparison."),
       });
       const upload = await uploaded;
