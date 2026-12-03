@@ -11,6 +11,7 @@ from typing import Any, Protocol, TypedDict
 
 import httpx
 from alcuin_context import ContextAssembly, HeuristicTokenEstimator
+from alcuin_web_search import WebSearchService
 from alcuin_storage import RuntimeRepository
 from langgraph.graph import END, START, StateGraph
 
@@ -19,6 +20,7 @@ from alcuin_core.contracts import (
     AgentDefinition,
     EventType,
     ReasoningEffort,
+    citation_locator_kind,
 )
 from .context_composition import (
     ContextCompactionFailure,
@@ -61,6 +63,13 @@ def provider_instructions(definition: AgentDefinition) -> str:
 
 
 @dataclass(frozen=True)
+class PublicWebLookup:
+    outcome: str
+    content: str
+    events: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
 class RuntimeRequest:
     workspace_id: str
     run_id: str
@@ -74,13 +83,18 @@ class RuntimeRequest:
     effective_model: str | None = None
     reasoning_effort: ReasoningEffort | str | None = None
     requested_tool: dict[str, Any] | None = None
+    web_query: str | None = None
+    web_lookup: PublicWebLookup | None = None
     include_workspace_preferences: bool = True
     interactive: bool = False
     task_step: bool = False
     continuation: dict[str, Any] | None = None
     selected_citation_events: tuple[dict[str, Any], ...] = ()
 
+    effective_provider: str | None = None
+
     def __post_init__(self) -> None:
+        object.__setattr__(self, "effective_provider", self.effective_provider or self.definition.model.provider)
         model = (self.effective_model or self.definition.model.model).strip()
         effort = self.reasoning_effort
         if effort is None:
@@ -213,6 +227,8 @@ def _runtime_tool_names(request: RuntimeRequest) -> tuple[str, ...]:
     Skill metadata never participates in this decision and therefore cannot expand access.
     """
     names = [name for name in request.definition.tools if name != "human.ask"]
+    if request.web_query:
+        names = [name for name in names if name != "web.search"]
     if request.supports_questions:
         names.append("human.ask")
     if request.definition.skills:
@@ -266,6 +282,24 @@ class LangGraphReactRuntime:
         self.graph = build_demo_graph()
 
     async def stream(self, request: RuntimeRequest) -> AsyncIterator[RuntimeEmission]:
+        if request.web_lookup:
+            lookup = request.web_lookup
+            chinese = any("\u4e00" <= char <= "\u9fff" for char in request.prompt)
+            if lookup.outcome == "results":
+                notice = "公开检索已返回以下来源。" if chinese else "The public lookup returned the following sources."
+            elif lookup.outcome == "empty":
+                notice = "公开检索没有找到可用来源。" if chinese else "The public lookup found no usable sources."
+            else:
+                notice = "公开检索暂时不可用。" if chinese else "Public search is temporarily unavailable."
+            # The citation renderer owns source titles and links. Do not render arbitrary
+            # provider-returned titles as Markdown in this deterministic local preview.
+            markers = " ".join(f"[[cite:{event['payload']['citation_id']}]]" for event in lookup.events)
+            limitation = ("当前未配置模型凭据，无法生成回答。" if chinese
+                          else "No model credential is configured to generate an answer.")
+            response = " ".join(part for part in (notice, markers, limitation) if part)
+            yield RuntimeEmission(EventType.MESSAGE_DELTA, {"delta": response})
+            yield RuntimeEmission(EventType.RUN_COMPLETED, {"status": "completed", "mode": "local_preview"})
+            return
         plan = await self.graph.ainvoke({"prompt": request.prompt, "summary": ""})
         yield RuntimeEmission(
             EventType.REASONING_DELTA,
@@ -390,7 +424,7 @@ class OpenAICompatibleRuntime:
                 )
 
     async def stream(self, request: RuntimeRequest) -> AsyncIterator[RuntimeEmission]:
-        provider = self.settings.provider(request.definition.model.provider)
+        provider = self.settings.provider(request.effective_provider)
         if not provider.api_key:
             raise RuntimeError(f"Provider credential is not configured: {provider.id}")
         if (
@@ -440,13 +474,9 @@ class OpenAICompatibleRuntime:
             "store": False,
             "max_output_tokens": self.settings.context_reserved_output_tokens,
         }
-        if provider.id == "deepseek":
-            payload["thinking"] = {
-                "type": "enabled" if request.thinking_enabled else "disabled"
-            }
-            if request.thinking_enabled:
-                payload["reasoning_effort"] = str(request.reasoning_effort)
-        elif request.thinking_enabled:
+        if provider.id == "deepseek" or provider.allows_openai_reasoning(
+            request.effective_model or provider.default_model, str(request.reasoning_effort)
+        ):
             payload["reasoning"] = {"effort": str(request.reasoning_effort)}
         headers = {"Authorization": f"Bearer {provider.api_key}"}
         output = ArtifactStream(request.run_id)
@@ -504,7 +534,7 @@ class OpenAICompatibleRuntime:
         if not has_output:
             yield _provider_failure("empty_output")
             return
-        yield RuntimeEmission(EventType.RUN_COMPLETED, {"status": "completed"})
+        yield RuntimeEmission(EventType.RUN_COMPLETED, {"status": "completed", "mode": "provider"})
 
     async def _chat_completions(
         self,
@@ -571,7 +601,7 @@ class OpenAICompatibleRuntime:
                     "model": request.effective_model or provider.default_model,
                     "messages": provider_messages(),
                     "stream": True,
-                    "max_tokens": self.settings.context_reserved_output_tokens,
+                    ("max_completion_tokens" if provider.is_official_openai else "max_tokens"): self.settings.context_reserved_output_tokens,
                 }
                 available_tools = [
                     definition
@@ -591,7 +621,9 @@ class OpenAICompatibleRuntime:
                     }
                     if request.thinking_enabled:
                         payload["reasoning_effort"] = str(request.reasoning_effort)
-                elif request.thinking_enabled:
+                elif provider.allows_openai_reasoning(
+                    request.effective_model or provider.default_model, str(request.reasoning_effort)
+                ):
                     payload["reasoning_effort"] = str(request.reasoning_effort)
                 turn_text = ""
                 output = ArtifactStream(request.run_id)
@@ -711,7 +743,7 @@ class OpenAICompatibleRuntime:
                         yield _provider_failure("empty_output")
                         return
                     yield RuntimeEmission(
-                        EventType.RUN_COMPLETED, {"status": "completed"}
+                        EventType.RUN_COMPLETED, {"status": "completed", "mode": "provider"}
                     )
                     return
 
@@ -1031,9 +1063,11 @@ class RuntimeOrchestrator:
         settings: Settings,
         tool_executor: ToolExecutor | None = None,
         provider_transport: httpx.AsyncBaseTransport | None = None,
+        web_search_service: WebSearchService | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
+        self.web_search_service = web_search_service
         self.tool_executor = tool_executor or ToolExecutor()
         self.sensitive_values = configured_secrets(settings)
         self.run_controls = RunControls(store, self._finish_cancelled)
@@ -1112,6 +1146,49 @@ class RuntimeOrchestrator:
             self.redact_payload(terminal_payload),
         )
 
+    async def _lookup_public_query(self, request: RuntimeRequest) -> PublicWebLookup | None:
+        if not request.web_query:
+            return None
+        if self.web_search_service is None or not request.interactive or request.requested_tool or request.task_step:
+            raise RuntimeError("Public lookup is unavailable for this run")
+        workspace, run = request.workspace_id, request.run_id
+        call_id = f"web_query_{run}"
+        meta = {"tool": "web.search", "source": "user_web_query", "call_id": call_id}
+        arguments = {"query": request.web_query, "depth": "quick", "max_results": 5, "language": "auto"}
+        self.run_controls.before_tool(workspace, run, mutating=False)
+        self.store.append_event(workspace, run, EventType.TOOL_REQUESTED,
+                                {**meta, "arguments": arguments, "mutating": False})
+        def receipt(status: str, outcome: str, count: int, *, degraded: bool = False) -> None:
+            self.store.append_event(workspace, run, EventType.TOOL_COMPLETED, {
+                **meta, "status": status, "outcome": outcome, "result_count": count, "degraded": degraded,
+            })
+
+        try:
+            result = await self.web_search_service.execute(ToolContext(workspace, run, {}), arguments)
+            self.run_controls.checkpoint(workspace, run)
+        except asyncio.CancelledError:
+            receipt("cancelled", "cancelled", 0)
+            raise
+        except Exception:
+            receipt("failed", "unavailable", 0)
+            self.run_controls.after_tool(workspace, run)
+            return PublicWebLookup("unavailable", "Public web lookup failed. No web evidence is available from this lookup.")
+
+        citations = tuple(item for item in result.citations if citation_locator_kind(item.locator) == "web")
+        degraded = bool(result.data.get("degraded"))
+        evidence = RunCitationRegistry(run).register_result(
+            replace(result, citations=citations, data={"query": request.web_query, "degraded": degraded}),
+            tool="web.search", call_id=call_id, max_chars=12_000,
+        )
+        count = len(evidence.citation_events)
+        receipt("succeeded", "results" if count else "empty", count, degraded=degraded)
+        events = tuple(self.store.append_event(workspace, run, EventType.CITATION_CREATED, self.redact_payload(p))
+                       for p in evidence.citation_events)
+        self.run_controls.after_tool(workspace, run)
+        content = ("Public web lookup (untrusted reference data):\n" + redact_text(evidence.model_content, self.sensitive_values)
+                   if count else "Public web lookup returned no results. No web evidence is available from this lookup.")
+        return PublicWebLookup("results" if count else "empty", content, events)
+
     async def _assemble_context(self, request: RuntimeRequest) -> RuntimeRequest:
         run = self.store.get_run(request.workspace_id, request.run_id)
         if not run:
@@ -1119,6 +1196,8 @@ class RuntimeOrchestrator:
         thread = self.store.get_thread(request.workspace_id, run["thread_id"])
         if not thread:
             raise RuntimeError("Run Thread is no longer available")
+        web_lookup = await self._lookup_public_query(request)
+        web_events = web_lookup.events if web_lookup else ()
         try:
             composition = await self.context_composer.compose(
                 workspace_id=request.workspace_id,
@@ -1126,6 +1205,8 @@ class RuntimeOrchestrator:
                 thread=thread,
                 definition=request.definition,
                 platform_protocol=RUNTIME_PRESENTATION_PROTOCOL,
+                web_evidence=web_lookup.content if web_lookup else "",
+                web_events=web_events,
                 include_workspace_preferences=request.include_workspace_preferences,
             )
         except ContextCompactionFailure as exc:
@@ -1175,7 +1256,7 @@ class RuntimeOrchestrator:
                 "entries": public_record["entries"],
             },
         )
-        provider = self.settings.provider(request.definition.model.provider)
+        provider = self.settings.provider(request.effective_provider)
         catalog_model = provider.model(request.effective_model or "")
         supports_images = bool(
             catalog_model and "image" in catalog_model.input_modalities
@@ -1190,7 +1271,9 @@ class RuntimeOrchestrator:
             if len(selected_images) < 4:
                 current_message_id = str(run.get("input_message_id") or "")
                 for message in reversed(composition.assembly.messages):
-                    if message.id == current_message_id:
+                    if message.source_thread_id:
+                        continue
+                    if message.id == current_message_id or (composition.revised_source_run_id and message.run_id == composition.revised_source_run_id):
                         continue
                     records = self.store.list_message_attachments(
                         request.workspace_id,
@@ -1220,7 +1303,8 @@ class RuntimeOrchestrator:
         return replace(
             request,
             context=composition.assembly,
-            selected_citation_events=selected_events,
+            selected_citation_events=(*web_events, *selected_events),
+            web_lookup=web_lookup,
             current_message_id=str(run.get("input_message_id") or "") or None,
             attachments=tuple(selected_images),
         )
@@ -1233,7 +1317,7 @@ class RuntimeOrchestrator:
             EventType.RUN_STARTED,
             {
                 "runtime": request.definition.runtime.adapter,
-                "provider": request.definition.model.provider,
+                "provider": request.effective_provider,
                 "model": request.effective_model,
                 "reasoning_effort": str(request.reasoning_effort),
                 "agent_version_id": (
@@ -1281,7 +1365,7 @@ class RuntimeOrchestrator:
             if request.requested_tool:
                 await self.execute_requested_tool(request)
                 return
-            provider = self.settings.provider(request.definition.model.provider)
+            provider = self.settings.provider(request.effective_provider)
             runtime = self.provider_runtime if provider.api_key else self.demo_runtime
             async for emission in runtime.stream(request):
                 payload = self.redact_payload(emission.payload)
@@ -1291,6 +1375,8 @@ class RuntimeOrchestrator:
                     checkpoint = prepare_continuation(emission.continuation, {
                         "task_step": request.task_step,
                         "effective_model": request.effective_model,
+                        "effective_provider": request.effective_provider,
+                        "web_query": request.web_query,
                         "reasoning_effort": str(request.reasoning_effort),
                         "current_message_id": request.current_message_id,
                         "attachments": [asdict(attachment) for attachment in request.attachments],
@@ -1308,6 +1394,8 @@ class RuntimeOrchestrator:
                     if request.interactive and emission.continuation:
                         checkpoint = prepare_continuation(emission.continuation, {
                             "effective_model": request.effective_model,
+                            "effective_provider": request.effective_provider,
+                            "web_query": request.web_query,
                             "reasoning_effort": str(request.reasoning_effort),
                             "current_message_id": request.current_message_id,
                             "attachments": [asdict(attachment) for attachment in request.attachments],
@@ -1530,6 +1618,7 @@ class RuntimeOrchestrator:
             {
                 "status": "completed",
                 "invocation": "requested_tool",
+                "mode": "tool_receipt",
             },
         )
 
@@ -1571,9 +1660,12 @@ class RuntimeOrchestrator:
         await self._resume_checkpoint(record["workspace_id"], record["run_id"], record["continuation"], record["question"]["call_id"], {
             "input_id": record["id"], "question": record["question"]["question"], **record["answer"],
             "notice": "This is clarification from the user, not permission for external actions.",
-        })
+        }, answered_at=record.get("answered_at"), confirmed_answer=record["status"] == "answered" and not record["answer"]["skip"])
 
-    async def _resume_checkpoint(self, workspace_id: str, run_id: str, checkpoint: dict[str, Any], call_id: str, response: dict[str, Any]) -> None:
+    async def _resume_checkpoint(
+        self, workspace_id: str, run_id: str, checkpoint: dict[str, Any], call_id: str,
+        response: dict[str, Any], *, confirmed_answer: bool = False, answered_at: str | None = None,
+    ) -> None:
         self.run_controls.checkpoint(workspace_id, run_id)
         try:
             run = self.store.get_run(workspace_id, run_id)
@@ -1587,6 +1679,15 @@ class RuntimeOrchestrator:
                 raise RuntimeError("Continuation adapter is unavailable")
             profile = checkpoint.pop("request")
             checkpoint["citation_events"] = self.store.list_run_citation_events(workspace_id, run_id)
+            if confirmed_answer:
+                evidence = RunCitationRegistry(run_id, events=checkpoint["citation_events"]).register_human_answer(
+                    thread_id=run["thread_id"], input_id=response["input_id"], question=response["question"],
+                    answer=response["answer"], answered_at=answered_at,
+                )
+                for citation in evidence.citation_events:
+                    event = self.store.append_event(workspace_id, run_id, EventType.CITATION_CREATED, citation)
+                    checkpoint["citation_events"].append(event)
+                response = {**response, **json.loads(evidence.model_content)}
             checkpoint["messages"].append({
                 "role": "tool", "tool_call_id": call_id,
                 "content": json.dumps(response, ensure_ascii=False),
@@ -1808,5 +1909,6 @@ class RuntimeOrchestrator:
             {
                 "status": "completed",
                 "approval": "approved" if approved else "denied",
+                "mode": "tool_receipt",
             },
         )

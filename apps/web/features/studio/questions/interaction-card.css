@@ -1,0 +1,197 @@
+/* Shared by the two kinds of human response shown inside an assistant turn. */
+.interaction-card:is(.agent-question, .action-confirmation) {
+  --request-accent: var(--muted);
+  --request-tint: var(--panel);
+  border-radius: 14px;
+  background: var(--surface-strong);
+}
+
+.interaction-card.agent-question[data-state="pending"] {
+  --request-accent: var(--ultramarine);
+  --request-tint: var(--ultramarine-soft);
+}
+
+.interaction-card.action-confirmation[data-state="pending"] {
+  --request-accent: var(--warning);
+  --request-tint: var(--warning-soft);
+  border-color: var(--line);
+}
+
+.interaction-card:is([data-state="answered"], [data-state="succeeded"]) {
+  --request-accent: var(--success);
+  --request-tint: var(--success-soft);
+}
+
+.interaction-card[data-state="failed"] {
+  --request-accent: var(--danger);
+}
+
+.interaction-card .interaction-heading {
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--muted);
+}
+
+.interaction-card .interaction-heading > svg {
+  box-sizing: content-box;
+  flex: none;
+  margin: 0;
+  padding: 5px;
+  border-radius: 8px;
+  background: var(--request-tint);
+  color: var(--request-accent);
+}
+
+.interaction-card .interaction-heading h3,
+.interaction-card .interaction-heading strong {
+  display: block;
+  margin-block-start: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 550;
+}
+
+.interaction-card .agent-question-prompt,
+.interaction-card .interaction-heading .action-confirmation-title {
+  margin-block: 8px;
+  font-size: 15px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.interaction-card .agent-question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.interaction-card .agent-question-options label {
+  max-width: 100%;
+  min-width: 0;
+  gap: 7px;
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: var(--surface);
+}
+
+.interaction-card .agent-question-options input {
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.interaction-card .agent-question-options:disabled input { cursor: default; }
+
+.question-edit-answer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.question-edit-answer:hover { color: var(--ink); }
+
+.interaction-choice-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+}
+
+.interaction-card .agent-question-options [data-selected="true"] {
+  background: var(--ultramarine-soft);
+}
+
+.interaction-card [data-selected="true"] .interaction-choice-mark {
+  border-color: var(--ultramarine);
+  background: var(--ultramarine);
+  color: var(--surface-strong);
+}
+
+.interaction-card .action-fields {
+  background: var(--panel);
+  border-radius: 8px;
+  padding-inline: 10px;
+}
+
+.interaction-card .action-fields > div:first-child { border-top: 0; }
+
+.interaction-card .action-confirmation-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.interaction-card .action-confirmation-actions {
+  margin-block-start: 0;
+  margin-inline-start: auto;
+}
+
+.interaction-card .action-reason-editor,
+.interaction-card .action-confirmation-error { flex-basis: 100%; }
+
+.interaction-card .agent-question-receipt,
+.interaction-card .action-decision-note {
+  margin: 9px 0 0;
+  padding: 2px 12px;
+  border: 0;
+  border-inline-start: 2px solid var(--request-accent);
+  border-radius: 0;
+  background: transparent;
+}
+
+.interaction-card:not([data-state="pending"]) {
+  background: transparent;
+  border-color: var(--line);
+}
+
+.interaction-card :is(button, textarea, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--ultramarine);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .interaction-card .agent-question-options label,
+  .interaction-card .question-edit-answer,
+  .interaction-card .action-details-toggle { min-height: 44px; }
+  .interaction-card .interaction-heading time { white-space: normal; }
+  .interaction-card textarea { font-size: 16px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .interaction-card:is(.agent-question, .action-confirmation) {
+    animation: interaction-card-appear 160ms ease-out;
+  }
+
+  .interaction-card .agent-question-receipt,
+  .interaction-card .action-decision-note { animation: interaction-card-appear 160ms ease-out; }
+
+  @keyframes interaction-card-appear {
+    from { opacity: .65; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .interaction-card:is(.agent-question, .action-confirmation),
+  .interaction-card .action-saving { animation: none; }
+
+  .interaction-card .action-details-motion,
+  .interaction-card .action-details-toggle svg,
+  .interaction-card .agent-question-options label { transition: none; }
+}

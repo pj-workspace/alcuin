@@ -33,9 +33,8 @@
 @media (max-width: 700px) {
   .composer.awaiting-answer { display: flex; flex-wrap: wrap; align-items: center; }
   .composer.awaiting-answer > * { min-width: 0; flex-basis: 100%; }
-  .composer.awaiting-answer > textarea {
-    order: 1;
-    flex: 1;
+  .composer.awaiting-answer > .composer-writing-field { order: 1; flex: 1; }
+  .composer.awaiting-answer .composer-writing-field > textarea {
     min-height: 46px;
     max-height: 5em;
     padding: 10px 6px 10px 14px;
@@ -43,8 +42,6 @@
   .composer.awaiting-answer .composer-footer { order: 2; flex: none; padding: 2px 6px; }
   .composer.awaiting-answer .composer-tool:disabled,
   .composer.awaiting-answer .composer-mode-switch,
-  .composer.awaiting-answer .mobile-settings-trigger > span { display: none; }
-  .composer.awaiting-answer .mobile-settings-trigger { width: 44px; }
   .agent-question textarea { font-size: 16px; }
   .question-entry { margin-inline: 7px; padding-block: 0; }
   .question-entry button { min-height: 44px; }

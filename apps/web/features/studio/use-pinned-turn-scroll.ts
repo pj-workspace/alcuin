@@ -18,6 +18,7 @@ type PinnedTurnScroll = {
   endRef: RefObject<HTMLElement | null>;
   scrollRef: RefObject<HTMLDivElement | null>;
   readingOriginRef: RefObject<boolean>;
+  followingRef: RefObject<boolean>;
   spacerPx: number;
   canJumpToLatest: boolean;
   jumpToLatest: () => void;
@@ -38,10 +39,27 @@ export function latestContentDistance(scrollHeight: number, spacer: number, scro
   return Math.max(0, scrollHeight - spacer - scrollTop - viewportHeight);
 }
 
+/** Only a deliberate downward action at the tail releases a held reading position. */
+export function followAfterScroll(following: boolean, holding: boolean, delta: number, distance: number): boolean {
+  if (holding) return false;
+  if (delta < -2 && distance > NEAR_BOTTOM_PX) return false;
+  return following || (delta > 0 && distance <= NEAR_BOTTOM_PX);
+}
+
+function isNestedScrollTarget(target: EventTarget | null, container: HTMLElement): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog, [role="dialog"], [role="combobox"]')) return true;
+  for (let el: Element | null = target; el && el !== container; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) return true;
+  }
+  return false;
+}
+
 /** Pins the latest user turn near the viewport top and soft-follows long streams. */
 export function usePinnedTurnScroll(
   turnKey: string,
   streamVersion: number,
+  timelineMounted: boolean,
 ): PinnedTurnScroll {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
@@ -50,6 +68,7 @@ export function usePinnedTurnScroll(
   const autoFollowRef = useRef(true);
   const readingOriginRef = useRef(false);
   const upwardIntentRef = useRef(false);
+  const smoothPinRef = useRef(false);
   const reducedMotionRef = useRef(false);
   const previousScrollTopRef = useRef(0);
   const spacerValueRef = useRef(0);
@@ -90,7 +109,7 @@ export function usePinnedTurnScroll(
     setCanJumpToLatest(!autoFollowRef.current && distance > NEAR_BOTTOM_PX);
     updateSpacer(pinnedTurnSpacerPx(visibleHeight, turnHeight));
 
-    if (!readingOriginRef.current && (mode === "pin" || (mode === "follow" && autoFollowRef.current))) {
+    if (!readingOriginRef.current && autoFollowRef.current) {
       let target = turnHeight + TOP_PAD_PX <= visibleHeight
         ? Math.max(0, anchorTop - TOP_PAD_PX)
         : Math.max(0, endBottom - visibleHeight);
@@ -103,9 +122,10 @@ export function usePinnedTurnScroll(
           target = Math.min(target, Math.max(0, requestTop - 12));
         }
       }
+      smoothPinRef.current = mode === "pin" && !reducedMotionRef.current;
       container.scrollTo({
         top: target,
-        behavior: mode === "pin" && !reducedMotionRef.current ? "smooth" : "auto",
+        behavior: smoothPinRef.current ? "smooth" : "auto",
       });
       // `scrollTo({ behavior: "smooth" })` does not reach the target immediately.
       // Tracking the future target makes its intermediate frames look like a user
@@ -127,7 +147,13 @@ export function usePinnedTurnScroll(
     schedulerRef.current?.cancel();
     upwardIntentRef.current = true;
     autoFollowRef.current = false;
-  }, []);
+    const container = scrollRef.current;
+    if (smoothPinRef.current && container) {
+      container.scrollTo({ top: container.scrollTop, behavior: "instant" });
+      smoothPinRef.current = false;
+    }
+    scheduleMeasure("follow");
+  }, [scheduleMeasure]);
 
   const jumpToLatest = useCallback(() => {
     upwardIntentRef.current = false;
@@ -140,9 +166,10 @@ export function usePinnedTurnScroll(
 
   useLayoutEffect(() => () => {
     schedulerRef.current?.cancel();
-  }, [turnKey]);
+  }, [turnKey, timelineMounted]);
 
   useLayoutEffect(() => {
+    if (!timelineMounted) return;
     const isNewTurn = activeTurnRef.current !== turnKey;
     if (isNewTurn) {
       activeTurnRef.current = turnKey;
@@ -153,7 +180,7 @@ export function usePinnedTurnScroll(
       return;
     }
     scheduleMeasure("follow");
-  }, [scheduleMeasure, streamVersion, turnKey]);
+  }, [scheduleMeasure, streamVersion, turnKey, timelineMounted]);
 
   useLayoutEffect(() => {
     const container = scrollRef.current;
@@ -166,40 +193,61 @@ export function usePinnedTurnScroll(
       const top = container.scrollTop;
       if (readingOriginRef.current) { previousScrollTopRef.current = top; return; }
       const distance = latestContentDistance(container.scrollHeight, spacerValueRef.current, top, container.clientHeight);
-      const movedUp = top < previousScrollTopRef.current - 2;
-      if (movedUp && distance > NEAR_BOTTOM_PX) autoFollowRef.current = false;
-      else if (distance <= NEAR_BOTTOM_PX && !upwardIntentRef.current) autoFollowRef.current = true;
+      autoFollowRef.current = followAfterScroll(autoFollowRef.current, upwardIntentRef.current, top - previousScrollTopRef.current, distance);
       setCanJumpToLatest(!autoFollowRef.current && distance > NEAR_BOTTOM_PX);
       previousScrollTopRef.current = top;
     };
     // Wheel/touch/key intent arrives before the browser's scroll event. Stop
     // an already scheduled stream-follow frame from overwriting that input.
     const onDirection = (upward: boolean) => {
-      upwardIntentRef.current = upward;
-      if (upward) autoFollowRef.current = false;
+      if (upward) {
+        if (!upwardIntentRef.current) holdPosition();
+      } else {
+        upwardIntentRef.current = false;
+        const distance = latestContentDistance(container.scrollHeight, spacerValueRef.current, container.scrollTop, container.clientHeight);
+        if (!autoFollowRef.current && distance <= NEAR_BOTTOM_PX) {
+          autoFollowRef.current = true;
+          scheduleMeasure("follow");
+        }
+      }
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY !== 0) onDirection(event.deltaY < 0);
+      if (event.deltaY !== 0 && !event.ctrlKey && !isNestedScrollTarget(event.target, container)) onDirection(event.deltaY < 0);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select"))) return;
+      if (event.defaultPrevented || isNestedScrollTarget(event.target, container)) return;
       if (["ArrowUp", "PageUp", "Home"].includes(event.key)) onDirection(true);
       else if (["ArrowDown", "PageDown", "End"].includes(event.key)) onDirection(false);
     };
     let touchY: number | null = null;
-    const onTouchStart = (event: TouchEvent) => { touchY = event.touches[0]?.clientY ?? null; };
+    const onTouchStart = (event: TouchEvent) => { touchY = event.touches.length === 1 && !isNestedScrollTarget(event.target, container) ? event.touches[0].clientY : null; };
     const onTouchMove = (event: TouchEvent) => {
       const next = event.touches[0]?.clientY;
-      if (next !== undefined && touchY !== null && Math.abs(next - touchY) > 2) onDirection(next > touchY);
-      touchY = next ?? null;
+      if (event.touches.length !== 1) { touchY = null; return; }
+      if (next === undefined || touchY === null || Math.abs(next - touchY) <= 2) return;
+      onDirection(next > touchY);
+      touchY = next;
     };
+    const onSelection = () => {
+      const selection = document.getSelection();
+      const node = selection?.anchorNode;
+      const anchor = node instanceof Element ? node : node?.parentElement;
+      if (!upwardIntentRef.current && selection && !selection.isCollapsed && container.contains(anchor ?? null) && anchor?.closest(".markdown-content")) holdPosition();
+    };
+    const onReadingControl = (event: Event) => {
+      const control = event.target instanceof Element && event.target.closest("summary, .citation-inline, .citation-sources-toggle, .citation-source-row, .brainstorm-toggle");
+      if (control && control.closest(".conversation-turn") && !upwardIntentRef.current) holdPosition();
+    };
+    document.addEventListener("selectionchange", onSelection);
+    container.addEventListener("click", onReadingControl, true);
     container.addEventListener("scroll", onScroll, { passive: true });
     container.addEventListener("wheel", onWheel, { passive: true });
     container.addEventListener("keydown", onKeyDown);
     container.addEventListener("touchstart", onTouchStart, { passive: true });
     container.addEventListener("touchmove", onTouchMove, { passive: true });
     return () => {
+      document.removeEventListener("selectionchange", onSelection);
+      container.removeEventListener("click", onReadingControl, true);
       container.removeEventListener("scroll", onScroll);
       container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", onKeyDown);
@@ -207,7 +255,7 @@ export function usePinnedTurnScroll(
       container.removeEventListener("touchmove", onTouchMove);
       motion.removeEventListener("change", syncMotion);
     };
-  }, []);
+  }, [holdPosition, scheduleMeasure, timelineMounted]);
 
   useLayoutEffect(() => {
     const container = scrollRef.current;
@@ -221,11 +269,11 @@ export function usePinnedTurnScroll(
     observer.observe(anchor);
     observer.observe(end);
     return () => observer.disconnect();
-  }, [scheduleMeasure, turnKey]);
+  }, [scheduleMeasure, turnKey, timelineMounted]);
 
   useLayoutEffect(() => {
     if (autoFollowRef.current) scheduleMeasure("follow");
   }, [scheduleMeasure, spacerPx]);
 
-  return { anchorRef, endRef, scrollRef, readingOriginRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition };
+  return { anchorRef, endRef, scrollRef, readingOriginRef, followingRef: autoFollowRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition };
 }

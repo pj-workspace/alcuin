@@ -14,3 +14,12 @@ test("attachment transitions are bounded and reduced-motion disables continuous 
   assert.match(reduced, /\.composer-attachment/);
   assert.match(reduced, /\.attachment-loader \{ animation: none !important; \}/);
 });
+
+test("attachment dialogs share bounded enter and exit motion with a reduced-motion override", () => {
+  const motion = readFileSync(new URL("./attachment-dialog-motion.module.css", import.meta.url), "utf8");
+  const lifecycle = readFileSync(new URL("./use-attachment-dialog.ts", import.meta.url), "utf8");
+  assert.match(motion, /animation: enter 180ms/);
+  assert.match(motion, /animation: exit 160ms/);
+  assert.match(lifecycle, /window.setTimeout\(afterExit, 160\)/);
+  assert.match(motion, /prefers-reduced-motion: reduce[\s\S]*animation: none/);
+});

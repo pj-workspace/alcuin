@@ -1,3 +1,4 @@
+import { changeStudioPreferences } from "./studio-preferences";
 import { expect, test, type Page } from "@playwright/test";
 import type { Task, TaskCreate, TaskPlanProposal } from "../../packages/contracts/src/platform";
 import type { ArtifactResource, Thread } from "../../packages/contracts/src/index";
@@ -18,7 +19,8 @@ async function openPlanning(page: Page) {
   await page.addInitScript(() => localStorage.setItem("alcuin-locale", "en"));
   await page.goto("/studio?thread=new");
   await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toBeVisible();
-  await page.getByRole("group", { name: "Work mode" }).getByRole("button", { name: "Plan", exact: true }).click();
+  await page.getByRole("button", { name: "Add content and tools" }).click();
+  await page.getByRole("button", { name: "Plan first", exact: true }).click();
   await page.getByRole("textbox", { name: "Message input", exact: true }).fill(proposal.goal);
 }
 
@@ -38,7 +40,8 @@ async function mockTaskLifecycle(page: Page, options: { failFirstStart?: boolean
     task = {
       id: taskId, workspace_id: "ws_demo",
       thread_id: new URL(route.request().url()).pathname.split("/").at(-2)!,
-      goal: body.goal, model_override: body.model_override, reasoning_effort: body.reasoning_effort,
+      goal: body.goal, provider_override: body.provider_override,
+      model_override: body.model_override, reasoning_effort: body.reasoning_effort,
       status: "ready", revision: 1, created_at: now, updated_at: now,
       plan: { id: "plan_e2e_preview", task_id: taskId, updated_at: now, steps: (body.steps ?? []).map((step, ordinal) => ({
         ...step, description: step.description ?? "", ordinal, id: `step_${ordinal}`, task_id: taskId,
@@ -87,7 +90,7 @@ test("reviews and edits a proposal before creating a Task, then exposes working 
   await preview.getByRole("button", { name: "Confirm & run" }).click();
   await expect(preview).toBeHidden();
   expect(lifecycle.creates).toEqual([{
-    goal: proposal.goal, model_override: proposal.model, reasoning_effort: "medium",
+    goal: proposal.goal, provider_override: null, model_override: proposal.model, reasoning_effort: "medium",
     steps: [proposal.steps[1], { title: "Collect verified context", description: "Read the provided project notes." }],
   }]);
   await expect.poll(() => lifecycle.commands).toEqual(["start"]);
@@ -186,7 +189,8 @@ test("changing threads during generation discards the old proposal and unlocks p
   await expect.poll(() => delivered).toBe(true);
   await expect(page.getByRole("region", { name: "Task plan preview" })).toBeHidden();
   expect(lifecycle.creates).toHaveLength(0);
-  const planMode = page.getByRole("group", { name: "Work mode" }).getByRole("button", { name: "Plan", exact: true });
+  await page.getByRole("button", { name: "Add content and tools" }).click();
+  const planMode = page.getByRole("button", { name: "Plan first", exact: true });
   await expect(planMode).toBeEnabled();
   await planMode.click();
   await page.getByRole("textbox", { name: "Message input", exact: true }).fill("Plan in the new thread");
@@ -277,7 +281,7 @@ test("mobile dark planning remains editable with reduced motion", async ({ page 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route(proposalUrl, (route) => route.fulfill({ json: proposal }));
   await openPlanning(page);
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await changeStudioPreferences(page, "Toggle theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.getByRole("button", { name: "Generate task plan", exact: true }).click();
   const preview = page.getByRole("region", { name: "Task plan preview" });

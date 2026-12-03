@@ -29,8 +29,8 @@ test("a clarification resumes its original Task step and leaves one durable sour
     ],
   } }));
   await page.goto("/studio?thread=new");
-  await page.getByRole("group", { name: zh ? "工作模式" : "Work mode" })
-    .getByRole("button", { name: zh ? "计划" : "Plan", exact: true }).click();
+  await page.getByRole("button", { name: zh ? "添加内容与工具" : "Add content and tools" }).click();
+  await page.getByRole("button", { name: zh ? "先做计划" : "Plan first", exact: true }).click();
   await page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true }).fill(goal);
   await page.getByRole("button", { name: zh ? "生成任务计划" : "Generate task plan", exact: true }).click();
   const created = page.waitForResponse(response =>
@@ -62,22 +62,26 @@ test("a clarification resumes its original Task step and leaves one durable sour
   const canvas = page.locator(".task-canvas");
   const card = canvas.getByRole("region", { name: zh ? "需要你补充一点信息" : "A question for you", exact: true });
   await expect(card).toContainText(prompt);
-  await expect(card.getByRole("textbox")).toBeVisible();
-  await expect(page.locator(".agent-question textarea")).toHaveCount(1);
+  const addDetails = card.getByRole("button", { name: zh ? "补充说明" : "Add details" });
+  await expect(addDetails).toBeVisible();
+  await expect(card.getByRole("textbox")).toHaveCount(0);
   await canvas.getByRole("tab", { name: zh ? /证据/ : /Evidence/ }).click();
   await canvas.getByRole("button", { name: zh ? "回答步骤提问" : "Answer step question", exact: true }).click();
   await expect(card.locator(".agent-question-prompt")).toBeFocused();
-  await expect(card.getByRole("textbox")).toBeInViewport();
+  await expect(addDetails).toBeInViewport();
   if (zh) await expect(card.getByRole("button", { name: "回答并继续", exact: true })).toBeInViewport({ ratio: 0.95 });
   await expect(canvas.getByRole("heading", { name: goal, exact: true })).toBeInViewport();
   await expect(canvas.locator(".task-question-step")).toHaveText(`${zh ? "第 1 步" : "Step 1"} · ${firstTitle}`);
   if (!zh) {
     await expect(page.locator(".task-conversation-start")).toContainText(goal);
-    await expect(page.locator(".studio-welcome")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /What would you like to do|今天想做点什么/ })).toHaveCount(0);
   }
   await capture(page, testInfo, "pending-task-clarification");
   const answer = "Management. Include ownership.";
-  if (!zh) await card.getByRole("textbox").fill(answer);
+  if (!zh) {
+    await addDetails.click();
+    await card.getByRole("textbox").fill(answer);
+  }
   const submitted = page.waitForResponse(res => res.request().method() === "POST"
     && new URL(res.url()).pathname === `/v1/runs/${input.run_id}/inputs/${input.id}`);
   await card.getByRole("button", { name: zh ? "跳过，由 AI 继续" : "Answer and continue", exact: true }).click();

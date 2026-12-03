@@ -1,0 +1,36 @@
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin-bottom: 6px;
+  padding-inline: 8px;
+  color: var(--muted);
+  font: 500 13px/1.5 var(--font-ui);
+}
+.notice > svg { flex: none; }
+.notice button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  margin-inline-start: auto;
+  padding-inline: 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ultramarine);
+  font: inherit;
+}
+.notice button:hover { background: var(--panel-hover); }
+.notice button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.notice[data-history] { flex-wrap: wrap; justify-content: center; padding-block: 20px; }
+.notice[data-history] button { margin: 0; }
+@media (pointer: coarse) { .notice button { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .notice { animation: appear 160ms ease-out both; }
+  .spinner { animation: spin 1.2s linear infinite; }
+}
+@keyframes appear { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes spin { to { transform: rotate(1turn); } }

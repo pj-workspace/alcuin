@@ -1,12 +1,14 @@
 "use client";
 
-import type { MessageReferencePart, Agent, AttachmentPassageMessagePart, ArtifactReferenceMessagePart, CitationReferenceMessagePart, AttachmentResource, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
+import type { MessageReferencePart, StudioAssistant, ArtifactReferenceMessagePart, AttachmentPassageMessagePart, AttachmentResource, CitationReferenceMessagePart, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
 import type { CreateRunOptions } from "@alcuin/sdk";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
+import { followupStopState, hasUnansweredInteraction } from "@/features/studio/followup-stop-state";
+import { observeRun, type ConnectionPhase } from "@/features/studio/run-connection";
 import { stopRecoveryDelay } from "@/features/studio/stop-recovery";
-import { boundedRunSnapshot, isCurrentRunScope } from "@/features/studio/run-snapshot-guard";
+import { boundedRunSnapshot } from "@/features/studio/run-snapshot-guard";
 import {
   initialThreadSessionState,
   isCurrentSubmissionScope,
@@ -18,12 +20,12 @@ import {
 
 type SendOptions = {
   onRunAccepted?: (run: Run) => void;
-  onAccepted?: (thread: Thread) => void;
+  onAccepted?: () => void;
   runOptions?: CreateRunOptions;
+  artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
   messageReferences?: MessageReferencePart[];
   citationReferences?: CitationReferenceMessagePart[];
-  artifactReferences?: ArtifactReferenceMessagePart[];
 };
 
 type ToolRunInput = {
@@ -36,12 +38,14 @@ type ToolRunInput = {
 
 export function useThreadSession({
   agent,
+  workspaceId = agent?.workspace_id,
   threadId,
   hostContext,
   onThreadCreated,
   onRunCreated,
 }: {
-  agent?: Agent;
+  agent?: StudioAssistant;
+  workspaceId?: string;
   threadId: string | null;
   hostContext: Record<string, unknown>;
   onThreadCreated: (thread: Thread) => void;
@@ -52,10 +56,22 @@ export function useThreadSession({
   const [stopRecoveryRunId, setStopRecoveryRunId] = useState<string | null>(null);
   const stateRef = useRef(state);
   const loadGenerationRef = useRef(0);
-  const connectedRunRef = useRef<string | null>(null);
+  const hydrateRequest = useRef<AbortController | null>(null);
+  const connection = useRef<{ runId: string; observer: ReturnType<typeof observeRun> } | null>(null);
+  const [recovery, setRecovery] = useState<{ runId: string; phase: ConnectionPhase } | null>(null);
+  const clearConnection = useCallback(() => {
+    connection.current?.observer.dispose();
+    connection.current = null;
+    setRecovery(null);
+  }, []);
+  const reconnect = useCallback(() => connection.current?.observer.reconnect(), []);
+  useEffect(() => {
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [reconnect]);
   const contextRunRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
-  const scopeRef = useRef({ agentId: agent?.id, threadId });
+  const scopeRef = useRef({ workspaceId, agentId: agent?.id, threadId });
   const pendingThreadRef = useRef<{ scope: typeof scopeRef.current; promise: Promise<Thread> } | null>(null);
   const resumeRunRef = useRef<(run: Run, after: number) => void>(() => undefined);
   const eventQueueRef = useRef(new Map<string, ExecutionEvent[]>());
@@ -63,22 +79,40 @@ export function useThreadSession({
   const stoppingRunRef = useRef<string | null>(null);
   const stopRequestRef = useRef<{ controller: AbortController; timer: ReturnType<typeof setTimeout> } | null>(null);
 
-  useEffect(() => () => {
+  const followupRef = useRef<{ check: () => void; cancel: () => void } | null>(null);
+
+  useLayoutEffect(() => () => {
+    followupRef.current?.cancel();
     const request = stopRequestRef.current;
     if (request) { clearTimeout(request.timer); request.controller.abort(); }
     stopRequestRef.current = null;
     stoppingRunRef.current = null;
-  }, [agent?.id, threadId]);
+  }, [workspaceId, agent?.id, threadId]);
 
-  useEffect(() => { stateRef.current = state; }, [state]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    stateRef.current = state;
+    followupRef.current?.check();
+  }, [state]);
+  useLayoutEffect(() => {
     const previous = scopeRef.current;
     // The navigation caused by our own newly created Thread keeps its submission.
-    if (previous.agentId === agent?.id && previous.threadId === null && threadId
-      && stateRef.current.thread?.id === threadId && stateRef.current.thread.agent_id === agent?.id) {
+    if (previous.workspaceId === workspaceId && previous.agentId === agent?.id && previous.threadId === threadId) return;
+    if (previous.workspaceId === workspaceId && previous.agentId === agent?.id && previous.threadId === null && threadId
+      && stateRef.current.thread?.id === threadId && stateRef.current.thread.agent_id === agent?.id && stateRef.current.thread.workspace_id === workspaceId) {
       previous.threadId = threadId;
-    } else scopeRef.current = { agentId: agent?.id, threadId };
-  }, [agent?.id, threadId]);
+    } else {
+      scopeRef.current = { workspaceId, agentId: agent?.id, threadId };
+      hydrateRequest.current?.abort();
+      loadGenerationRef.current += 1;
+      contextRunRef.current = null;
+      clearConnection();
+      eventQueueRef.current.clear();
+      stateRef.current = initialThreadSessionState;
+      dispatch({ type: "reset" });
+      setContextAssembly(null);
+      setStopRecoveryRunId(null);
+    }
+  }, [workspaceId, agent?.id, threadId, clearConnection]);
 
   const flushEvents = useCallback(() => {
     if (frameRef.current !== null) {
@@ -116,6 +150,9 @@ export function useThreadSession({
   }, []);
 
   const hydrate = useCallback(async (requestedThreadId: string) => {
+    hydrateRequest.current?.abort();
+    const controller = new AbortController();
+    hydrateRequest.current = controller;
     const generation = ++loadGenerationRef.current;
     if (stateRef.current.thread?.id !== requestedThreadId) {
       contextRunRef.current = null;
@@ -123,13 +160,21 @@ export function useThreadSession({
     }
     dispatch({ type: "hydrate.started", threadId: requestedThreadId });
     try {
-      const detail: ThreadDetailShape = await alcuinApi.getThread(requestedThreadId);
+      const detail: ThreadDetailShape = await boundedRunSnapshot((timeout) =>
+        alcuinApi.getThread(requestedThreadId, AbortSignal.any([controller.signal, timeout])));
+      if (generation !== loadGenerationRef.current) return;
+      if (requestedThreadId !== detail.thread.id || (scopeRef.current.workspaceId && scopeRef.current.workspaceId !== detail.thread.workspace_id)
+        || (scopeRef.current.agentId && scopeRef.current.agentId !== detail.thread.agent_id)) throw new Error("Unexpected conversation receipt");
       const latestRun = [...detail.runs]
         .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))
         .at(-1);
-      const latestRunSnapshot = latestRun ? await alcuinApi.getRun(latestRun.id) : null;
-      const latestRunEvents = latestRunSnapshot?.events ?? [];
+      const snapshot = latestRun ? await boundedRunSnapshot((timeout) =>
+        alcuinApi.getRun(latestRun.id, AbortSignal.any([controller.signal, timeout]))).catch(() => null) : null;
       if (generation !== loadGenerationRef.current) return;
+      const receipt = snapshot && snapshot.id === latestRun?.id && snapshot.thread_id === detail.thread.id
+        && snapshot.workspace_id === detail.thread.workspace_id ? snapshot : null;
+      const latestRunSnapshot = receipt ?? latestRun;
+      const latestRunEvents = receipt?.events ?? [];
       const hydratedDetail = latestRunSnapshot ? {
         ...detail,
         runs: detail.runs.map((run) => run.id === latestRunSnapshot.id ? latestRunSnapshot : run),
@@ -146,10 +191,17 @@ export function useThreadSession({
         contextRunRef.current = null;
         setContextAssembly(null);
       }
-      if (latestRunSnapshot?.status === "queued" || latestRunSnapshot?.status === "running" || latestRunSnapshot?.status === "cancel_requested") {
-        const after = latestRunEvents.reduce((highest, event) => Math.max(highest, event.sequence), 0);
+      const displayed = stateRef.current.thread?.id === requestedThreadId
+        ? stateRef.current.turns.find(turn => turn.runId === latestRunSnapshot?.id) : undefined;
+      if (displayed && ["completed", "cancelled", "failed"].includes(displayed.status)) {
+        clearConnection();
+      } else if (latestRunSnapshot && (latestRunSnapshot.status === "cancel_requested" || (displayed?.status === "cancel_requested" && ["queued", "running"].includes(latestRunSnapshot.status)))) {
+        clearConnection();
+        setStopRecoveryRunId(latestRunSnapshot.id);
+      } else if (latestRunSnapshot?.status === "queued" || latestRunSnapshot?.status === "running") {
+        const after = latestRunEvents.reduce((highest, event) => event.run_id === latestRunSnapshot.id ? Math.max(highest, event.sequence) : highest, 0);
         resumeRunRef.current(latestRunSnapshot, after);
-      }
+      } else clearConnection();
     } catch (error) {
       if (generation !== loadGenerationRef.current) return;
       dispatch({
@@ -157,10 +209,11 @@ export function useThreadSession({
         message: error instanceof Error ? error.message : "Unable to load thread",
       });
     }
-  }, [loadContext]);
+  }, [clearConnection, loadContext]);
 
   useEffect(() => {
     if (!threadId) {
+      hydrateRequest.current?.abort();
       loadGenerationRef.current += 1;
       contextRunRef.current = null;
       setContextAssembly(null);
@@ -170,13 +223,16 @@ export function useThreadSession({
     }
     if (stateRef.current.thread?.id === threadId) return;
     void hydrate(threadId);
-  }, [hydrate, threadId]);
+  }, [hydrate, threadId, workspaceId, agent?.id]);
 
   useEffect(() => {
     const eventQueue = eventQueueRef.current;
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      connection.current?.observer.dispose();
+      connection.current = null;
+      hydrateRequest.current?.abort();
       loadGenerationRef.current += 1;
       contextRunRef.current = null;
       eventQueue.clear();
@@ -187,12 +243,12 @@ export function useThreadSession({
   const ensureThread = useCallback(async (): Promise<Thread> => {
     const scope = scopeRef.current;
     const existing = stateRef.current.thread;
-    if (existing && existing.agent_id === agent?.id && (!scope.threadId || scope.threadId === existing.id)) return existing;
+    if (existing && existing.agent_id === agent?.id && existing.workspace_id === scope.workspaceId && (!scope.threadId || scope.threadId === existing.id)) return existing;
     if (!agent) throw new Error("Agent is unavailable");
     if (scope.threadId) throw new Error("Wait for the conversation to finish loading");
     if (pendingThreadRef.current?.scope === scope) return pendingThreadRef.current.promise;
     const promise = (async () => {
-      const thread = await alcuinApi.createThread(agent.id, hostContext);
+      const thread = await alcuinApi.createThread(agent.is_chat_default ? undefined : agent.id, hostContext);
       if (!mountedRef.current || scopeRef.current !== scope) throw new DOMException("Conversation changed", "AbortError");
       dispatch({ type: "thread.created", thread });
       stateRef.current = { ...stateRef.current, thread };
@@ -203,52 +259,6 @@ export function useThreadSession({
     try { return await promise; }
     finally { if (pendingThreadRef.current?.promise === promise) pendingThreadRef.current = null; }
   }, [agent, hostContext, onThreadCreated]);
-
-  const isCurrentRun = useCallback((run: Run) => isCurrentRunScope({
-    mounted: mountedRef.current,
-    loading: stateRef.current.phase === "loading",
-    threadId: stateRef.current.thread?.id ?? null,
-    activeRunId: stateRef.current.activeRunId,
-    latestRunId: stateRef.current.turns.at(-1)?.runId ?? null,
-  }, run) && stateRef.current.thread?.agent_id === scopeRef.current.agentId
-    && (!scopeRef.current.threadId || scopeRef.current.threadId === run.thread_id), []);
-
-  const finishRun = useCallback(async (run: Run) => {
-    if (!isCurrentRun(run)) return null;
-    flushEvents();
-    const snapshot = await boundedRunSnapshot((signal) => alcuinApi.getRun(run.id, signal));
-    if (!isCurrentRun(run)) return null;
-    dispatch({ type: "events.appended", runId: run.id, events: snapshot.events });
-    dispatch({ type: "run.settled", runId: run.id, status: snapshot.status });
-    if (snapshot.status === "cancel_requested" && stateRef.current.activeRunId === run.id) setStopRecoveryRunId(run.id);
-    await Promise.allSettled([
-      loadContext(run.id),
-      onRunCreated(run.id),
-    ]);
-    return snapshot;
-  }, [flushEvents, isCurrentRun, loadContext, onRunCreated]);
-
-  const reconcileRun = useCallback(async (run: Run, message: string) => {
-    if (!isCurrentRun(run)) return null;
-    flushEvents();
-    try {
-      const snapshot = await boundedRunSnapshot((signal) => alcuinApi.getRun(run.id, signal));
-      if (!isCurrentRun(run)) return null;
-      dispatch({ type: "events.appended", runId: run.id, events: snapshot.events });
-      dispatch({ type: "run.settled", runId: run.id, status: snapshot.status });
-      if (snapshot.status === "cancel_requested" && stateRef.current.activeRunId === run.id) setStopRecoveryRunId(run.id);
-      await Promise.allSettled([
-        loadContext(run.id),
-        onRunCreated(run.id),
-      ]);
-      return snapshot;
-    } catch {
-      if (!isCurrentRun(run)) return null;
-      dispatch({ type: "run.connection_failed", runId: run.id, message });
-      if (stateRef.current.turns.some((turn) => turn.runId === run.id && turn.status === "cancel_requested")) setStopRecoveryRunId(run.id);
-      return null;
-    }
-  }, [flushEvents, isCurrentRun, loadContext, onRunCreated]);
 
   useEffect(() => {
     const runId = stopRecoveryRunId;
@@ -275,12 +285,14 @@ export function useThreadSession({
         try {
           const snapshot = await alcuinApi.getRun(runId, controller.signal);
           if (!current()) return;
+          if (snapshot.id !== runId || snapshot.thread_id !== stateRef.current.thread?.id
+            || snapshot.workspace_id !== stateRef.current.thread.workspace_id) throw new Error("Unexpected stop receipt");
           flushEvents();
           dispatch({ type: "events.appended", runId, events: snapshot.events });
-          dispatch({ type: "run.settled", runId, status: snapshot.status });
+          dispatch({ type: "run.settled", runId, status: snapshot.status, canBranch: snapshot.can_branch, canReviseQuestion: snapshot.can_revise_question });
           if (["cancelled", "completed", "failed"].includes(snapshot.status)) {
             setStopRecoveryRunId(null);
-            void Promise.allSettled([onRunCreated(runId)]);
+            void Promise.allSettled([loadContext(runId), onRunCreated(runId)]);
             return;
           }
         } catch { /* Keep the accepted stop visible until bounded recovery ends. */ }
@@ -290,23 +302,49 @@ export function useThreadSession({
     };
     schedule();
     return () => { disposed = true; clearTimeout(timer); clearTimeout(requestTimer); controller?.abort(); };
-  }, [stopRecoveryRunId, state.activeRunId, threadId, agent?.id, flushEvents, onRunCreated]);
+  }, [stopRecoveryRunId, state.activeRunId, threadId, agent?.id, flushEvents, loadContext, onRunCreated]);
 
-  const resumeRun = useCallback((run: Run, after: number) => {
-    if (connectedRunRef.current === run.id) return;
-    connectedRunRef.current = run.id;
-    void (async () => {
-      try {
-        await alcuinApi.streamRun(run.id, (event) => queueEvent(run.id, event), after);
-        await finishRun(run);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Live updates disconnected";
-        await reconcileRun(run, message);
-      } finally {
-        if (connectedRunRef.current === run.id) connectedRunRef.current = null;
-      }
-    })();
-  }, [finishRun, queueEvent, reconcileRun]);
+  const resumeRun = useCallback(async (run: Run, after: number) => {
+    if (connection.current?.runId === run.id && !connection.current.observer.finished) return;
+    clearConnection();
+    const scope = scopeRef.current;
+    let stopping = run.status === "cancel_requested";
+    const current = () => mountedRef.current && scopeRef.current === scope && connection.current?.observer === observer;
+    const observer = observeRun({
+      after,
+      changed: (phase) => { if (current()) setRecovery(phase ? { runId: run.id, phase } : null); },
+      listen: (cursor, signal, received, onOpen) => alcuinApi.streamRun(run.id, (event) => {
+        if (!current() || event.run_id !== run.id) return;
+        queueEvent(run.id, event);
+        stopping ||= event.type === "run.cancel_requested";
+        received(event.sequence, ["run.completed", "run.failed", "run.cancelled"].includes(event.type));
+      }, cursor, signal, { onOpen, maxReconnects: 0 }),
+      reconcile: async (signal) => {
+        flushEvents();
+        const snapshot = await boundedRunSnapshot((timeout) => alcuinApi.getRun(run.id, AbortSignal.any([signal, timeout])))
+          .catch(error => {
+            if (!stopping || !current()) throw error;
+            setStopRecoveryRunId(run.id);
+            return null;
+          });
+        if (!snapshot || !current()) return { after: 0, live: false };
+        if (snapshot.id !== run.id || snapshot.thread_id !== run.thread_id || snapshot.workspace_id !== run.workspace_id) {
+          throw new Error("Unexpected run receipt");
+        }
+        dispatch({ type: "events.appended", runId: run.id, events: snapshot.events });
+        dispatch({ type: "run.settled", runId: run.id, status: snapshot.status, canBranch: snapshot.can_branch, canReviseQuestion: snapshot.can_revise_question });
+        if (snapshot.status === "cancel_requested") setStopRecoveryRunId(run.id);
+        const live = snapshot.status === "queued" || snapshot.status === "running";
+        if (!live) void Promise.allSettled([loadContext(run.id), onRunCreated(run.id)]);
+        return {
+          after: snapshot.events.reduce((highest, event) => event.run_id === run.id ? Math.max(highest, event.sequence) : highest, 0),
+          live,
+        };
+      },
+    });
+    connection.current = { runId: run.id, observer };
+    await observer.start();
+  }, [clearConnection, flushEvents, loadContext, onRunCreated, queueEvent]);
 
   useEffect(() => { resumeRunRef.current = resumeRun; }, [resumeRun]);
 
@@ -321,32 +359,42 @@ export function useThreadSession({
     const optimisticId = `optimistic-${crypto.randomUUID()}`;
     let connectedRun: Run | null = null;
     const references = options.artifactReferences ?? [];
+    const passage = options.passageReference;
     const citations = options.citationReferences ?? [];
     const messages = options.messageReferences ?? [];
-    const hasReferences = messages.length > 0 || Boolean(options.passageReference) || references.length > 0 || citations.length > 0;
+    const hasReferences = !!(references.length || passage || citations.length || messages.length);
     if (hasReferences && !value) return;
     const scope = scopeRef.current;
     let targetThreadId: string | null = null;
     const current = () => isCurrentSubmissionScope(scope, scopeRef.current, mountedRef.current, targetThreadId);
-    dispatch({ type: "turn.submitted", turn: optimisticTurn(optimisticId, value, attachments, references, citations, options.passageReference, messages) });
+    stateRef.current = { ...stateRef.current, phase: "submitting" };
+    const turn = optimisticTurn(optimisticId, value, attachments, references, passage, citations, messages);
+    const revisionRunId = options.runOptions?.revisesRunId;
+    dispatch({ type: "turn.submitted", turn: {
+      ...turn,
+      questionRevision: revisionRunId ? { runId: revisionRunId } : undefined,
+      webQuery: options.runOptions?.webQuery, followupToRunId: options.runOptions?.followupToRunId,
+    } });
     try {
       const thread = await ensureThread();
       targetThreadId = thread.id;
       if (!current()) return;
       const run = await alcuinApi.createRun(thread.id, value, attachments.map((attachment) => attachment.id), {
         ...options.runOptions,
-        passageReference: options.passageReference,
+        ...(references.length ? { artifactReferences: references.map(({ artifact_id, version, selection }) => ({
+          artifact_id, expected_version: version, ...(selection ? { selection } : {}),
+        })) } : {}),
+        passageReference: passage,
+        citationReferences: citations,
         messageReferences: messages.map(({ thread_id, run_id, role, start, end }) => ({ thread_id, run_id, role, start, end })),
-        citationReferences: citations.map(({ run_id, event_id }) => ({ run_id, event_id })),
-        ...(references.length ? { artifactReferences: references.map((reference) => ({ artifact_id: reference.artifact_id, expected_version: reference.version, ...(reference.selection ? { selection: reference.selection } : {}) })) } : {}),
       });
       connectedRun = run;
+      // Acknowledgement belongs to the submitted conversation, even after navigation.
       options.onRunAccepted?.(run);
       if (!current()) return;
       dispatch({ type: "run.created", optimisticId, run });
       stateRef.current = { ...stateRef.current, activeRunId: run.id, phase: "streaming" };
-      connectedRunRef.current = run.id;
-      options.onAccepted?.(thread);
+      options.onAccepted?.();
       if (hasReferences && run.input_message_id) {
         void boundedRunSnapshot(async (signal) => {
           let after = 0;
@@ -367,29 +415,26 @@ export function useThreadSession({
         }).catch(() => undefined);
       }
       void loadContext(run.id);
-      await alcuinApi.streamRun(run.id, (event) => { if (current()) queueEvent(run.id, event); });
-      if (!current()) return;
-      await finishRun(run);
+      await resumeRun(run, 0);
     } catch (error) {
       if (!current()) return;
-      const message = error instanceof Error ? error.message : "Run failed";
-      if (connectedRun) await reconcileRun(connectedRun, message);
-      else dispatch({ type: "turn.failed", optimisticId, message });
-      if (!current()) return;
+      if (!connectedRun) dispatch({ type: "turn.failed", optimisticId, message: error instanceof Error ? error.message : "Run failed" });
       throw error;
-    } finally {
-      if (connectedRun && connectedRunRef.current === connectedRun.id) connectedRunRef.current = null;
     }
-  }, [agent, ensureThread, finishRun, loadContext, queueEvent, reconcileRun]);
+  }, [agent, ensureThread, loadContext, resumeRun]);
 
   const runTool = useCallback(async (input: ToolRunInput, options: SendOptions = {}) => {
     if (!agent) return;
     if (["submitting", "streaming", "waiting_for_approval", "waiting_for_input"].includes(stateRef.current.phase)) return;
     const optimisticId = `optimistic-${crypto.randomUUID()}`;
     let connectedRun: Run | null = null;
+    const scope = scopeRef.current;
+    const current = () => mountedRef.current && scopeRef.current === scope;
+    stateRef.current = { ...stateRef.current, phase: "submitting" };
     dispatch({ type: "turn.submitted", turn: optimisticTurn(optimisticId, input.label, []) });
     try {
       const thread = await ensureThread();
+      if (!current()) return;
       const run = await alcuinApi.createToolRun(
         thread.id,
         input.label,
@@ -399,22 +444,18 @@ export function useThreadSession({
         input.uiBlockId,
       );
       connectedRun = run;
+      if (!current()) return;
       dispatch({ type: "run.created", optimisticId, run });
       stateRef.current = { ...stateRef.current, activeRunId: run.id, phase: "streaming" };
-      connectedRunRef.current = run.id;
-      options.onAccepted?.(thread);
+      options.onAccepted?.();
       void loadContext(run.id);
-      await alcuinApi.streamRun(run.id, (event) => queueEvent(run.id, event));
-      await finishRun(run);
+      await resumeRun(run, 0);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Extension action failed";
-      if (connectedRun) await reconcileRun(connectedRun, message);
-      else dispatch({ type: "turn.failed", optimisticId, message });
+      if (!current()) return;
+      if (!connectedRun) dispatch({ type: "turn.failed", optimisticId, message: error instanceof Error ? error.message : "Extension action failed" });
       throw error;
-    } finally {
-      if (connectedRun && connectedRunRef.current === connectedRun.id) connectedRunRef.current = null;
     }
-  }, [agent, ensureThread, finishRun, loadContext, queueEvent, reconcileRun]);
+  }, [agent, ensureThread, loadContext, resumeRun]);
 
   const refresh = useCallback(async () => {
     flushEvents();
@@ -422,10 +463,11 @@ export function useThreadSession({
     if (currentThreadId) await hydrate(currentThreadId);
   }, [flushEvents, hydrate, threadId]);
 
-  const stop = useCallback(async () => {
+  const requestStop = useCallback(async (expectedRunId?: string) => {
     const runId = stateRef.current.activeRunId;
-    if (!runId || stoppingRunRef.current === runId) return;
+    if (!runId || (expectedRunId && expectedRunId !== runId) || stoppingRunRef.current === runId) return false;
     const scope = scopeRef.current;
+    const currentThreadId = stateRef.current.thread?.id;
     const isCurrent = () => mountedRef.current && scopeRef.current === scope && stateRef.current.activeRunId === runId;
     stoppingRunRef.current = runId;
     setStopRecoveryRunId(null);
@@ -442,36 +484,89 @@ export function useThreadSession({
     };
     try {
       let snapshot;
+      let accepted = true;
       try { snapshot = await boundedRequest((signal) => alcuinApi.cancelRun(runId, signal)); }
       catch {
-        if (!isCurrent()) return;
+        accepted = false;
+        if (!isCurrent()) return false;
         snapshot = await boundedRequest((signal) => alcuinApi.getRun(runId, signal));
       }
-      if (!isCurrent()) return;
+      if (snapshot.id !== runId || snapshot.thread_id !== currentThreadId) throw new Error("Unexpected stop receipt");
+      const confirmed = accepted && ["cancel_requested", "cancelled", "completed"].includes(snapshot.status)
+        && (!expectedRunId || !hasUnansweredInteraction(snapshot.events));
+      if (!isCurrent()) return confirmed;
       flushEvents();
       dispatch({ type: "events.appended", runId, events: snapshot.events });
-      dispatch({ type: "run.settled", runId, status: snapshot.status });
+      dispatch({ type: "run.settled", runId, status: snapshot.status, canBranch: snapshot.can_branch, canReviseQuestion: snapshot.can_revise_question });
       if (!["cancel_requested", "cancelled", "completed", "failed"].includes(snapshot.status)) {
         dispatch({ type: "stop.failed", runId });
-      } else if (snapshot.status === "cancel_requested") {
-        // Waiting runs have no open stream; reconnect for the durable receipt.
-        resumeRun(snapshot, snapshot.events.reduce((highest, event) => Math.max(highest, event.sequence), 0));
+      } else if (snapshot.status !== "cancel_requested") {
+        clearConnection();
+        void Promise.allSettled([loadContext(runId), onRunCreated(runId)]);
+      } else {
+        setStopRecoveryRunId(runId);
+        // The accepted-stop observer now owns recovery for this run.
+        clearConnection();
       }
+      return confirmed;
     } catch {
       if (isCurrent()) dispatch({ type: stateRef.current.turns.some((turn) => turn.runId === runId && turn.status === "cancel_requested") ? "stop.disconnected" : "stop.failed", runId });
+      return false;
     } finally {
       if (stoppingRunRef.current === runId) stoppingRunRef.current = null;
     }
-  }, [flushEvents, resumeRun]);
+  }, [clearConnection, flushEvents, loadContext, onRunCreated]);
+
+  const stop = useCallback(async () => { await requestStop(); }, [requestStop]);
+
+  const stopForFollowup = useCallback((runId: string): Promise<boolean> => {
+    const current = stateRef.current;
+    const conversationId = current.thread?.id;
+    if (!mountedRef.current || !conversationId || (threadId && threadId !== conversationId)
+      || current.thread?.agent_id !== agent?.id || current.stop?.pending || followupRef.current || stoppingRunRef.current
+      || current.turns.at(-1)?.status === "cancel_requested"
+      || followupStopState(current, conversationId, runId) !== "running") return Promise.resolve(false);
+
+    const scope = scopeRef.current;
+    return new Promise((resolve) => {
+      let accepted = false;
+      const finish = (ready: boolean) => {
+        if (followupRef.current !== waiter) return;
+        clearTimeout(timer);
+        followupRef.current = null;
+        resolve(ready);
+      };
+      const waiter = {
+        cancel: () => finish(false),
+        check: () => {
+          const result = followupStopState(stateRef.current, conversationId, runId);
+          if (!mountedRef.current || scopeRef.current !== scope || result === "blocked" || stateRef.current.stop?.error) finish(false);
+          else if (accepted && result === "ready") finish(true);
+        },
+      };
+      const timer = setTimeout(waiter.cancel, 20_000);
+      followupRef.current = waiter;
+      void requestStop(runId).then((confirmed) => {
+        if (!confirmed) return waiter.cancel();
+        accepted = true;
+        waiter.check();
+      }, waiter.cancel);
+    });
+  }, [agent?.id, threadId, requestStop]);
 
   return {
     state,
     contextAssembly,
+    connectionRecovery: recovery && recovery.runId === state.activeRunId && state.phase === "streaming"
+      && state.thread?.workspace_id === workspaceId && state.thread?.agent_id === agent?.id
+      && (!threadId || state.thread?.id === threadId) && !state.stop?.pending ? recovery : null,
+    reconnect,
     ensureThread,
     send,
     runTool,
     refresh,
     stop,
+    stopForFollowup,
     running: state.phase === "submitting" || state.phase === "streaming",
     blocked: ["submitting", "streaming", "waiting_for_approval", "waiting_for_input"].includes(state.phase),
   };

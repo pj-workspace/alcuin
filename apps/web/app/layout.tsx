@@ -13,8 +13,8 @@ const instrumentSerif = Instrument_Serif({
 });
 
 export const metadata: Metadata = {
-  title: "Alcuin — Intelligence, composed.",
-  description: "A domain-neutral studio and extension platform for governed AI agents.",
+  title: "Alcuin",
+  description: "A workspace for conversations, sources, and documents.",
   icons: { icon: "/brand/alcuin-mark.svg" },
 };
 

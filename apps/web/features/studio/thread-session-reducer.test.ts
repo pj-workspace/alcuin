@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ArtifactReferenceMessagePart, AttachmentPassageMessagePart, ExecutionEvent, ThreadDetail } from "@alcuin/contracts";
+import { followupStopState } from "./followup-stop-state.ts";
 import { stopRecoveryDelay } from "./stop-recovery.ts";
 import { toolDisplayStatus } from "./run-stop-display.ts";
 
@@ -23,6 +24,7 @@ import {
   initialThreadSessionState,
   isCurrentSubmissionScope,
   optimisticTurn,
+  savedReplyKind,
   threadSessionReducer,
   turnsFromThreadDetail,
 } from "./thread-session-reducer.ts";
@@ -88,6 +90,43 @@ test("history restores artifact references even when the run list is paginated",
   assert.deepEqual(turnsFromThreadDetail(history)[0]?.artifactReferences, [artifactSnapshot]);
 });
 
+test("public search receipts stay with their turn and a full replay replaces its summary", () => {
+  const history = structuredClone(detail);
+  history.messages.find(message => message.role === "user")!.parts.push({ type: "web_query", query: "reading room hours" });
+  const receipt: ExecutionEvent = {
+    ...delta(3, ""), type: "tool.completed",
+    payload: { tool: "web.search", source: "user_web_query", outcome: "results", result_count: 1, degraded: false },
+  };
+  history.web_lookup_events = [receipt, { ...receipt, run_id: "foreign" },
+    { ...receipt, sequence: 4, payload: { ...receipt.payload, source: "another_source" } }];
+  const [restored] = turnsFromThreadDetail(history);
+  assert.equal(restored?.webQuery, "reading room hours");
+  assert.deepEqual(restored?.events, [receipt]);
+  const full = { ...receipt, payload: { ...receipt.payload, status: "succeeded" } };
+  assert.deepEqual(turnsFromThreadDetail(history, [full])[0]?.events, [full]);
+});
+
+test("a terminal snapshot enables revision after resuming and retains the canonical origin", () => {
+  const history = structuredClone(detail);
+  const user = history.messages.find(message => message.role === "user")!;
+  user.can_revise_question = false;
+  user.parts.push({ type: "question_revision", run_id: "run_original", excerpt: "When does the reading room open?" });
+  const run = history.runs[0]!;
+  run.status = "running";
+  let state = threadSessionReducer(initialThreadSessionState, {
+    type: "hydrate.completed", detail: history, latestRunId: run.id, latestRunStatus: run.status,
+  });
+  assert.equal(state.turns[0]?.canReviseQuestion, false);
+  state = threadSessionReducer(state, { type: "run.settled", runId: run.id, status: "completed", canReviseQuestion: true });
+  assert.equal(state.turns[0]?.canReviseQuestion, true);
+  assert.deepEqual(state.turns[0]?.questionRevision, { runId: "run_original", excerpt: "When does the reading room open?" });
+  // A streaming terminal event has no independent eligibility decision.
+  state = threadSessionReducer(state, { type: "run.settled", runId: run.id, status: "completed" });
+  assert.equal(state.turns[0]?.canReviseQuestion, true);
+  run.can_revise_question = true;
+  assert.equal(turnsFromThreadDetail(history)[0]?.canReviseQuestion, true);
+});
+
 test("a passage follows its user turn through submission, acknowledgement and paginated history", () => {
   const saved: AttachmentPassageMessagePart = {
     type: "attachment_passage", attachment_id: "att_a", source_message_id: "msg_origin",
@@ -98,7 +137,7 @@ test("a passage follows its user turn through submission, acknowledgement and pa
   const user = history.messages.find((message) => message.role === "user")!;
   user.parts.push(saved);
   const staged = { ...saved, before: "Earlier preview" };
-  const turn = { ...optimisticTurn("run_1", "Where?", [], [], [], staged), runId: "run_1" };
+  const turn = { ...optimisticTurn("run_1", "Where?", [], [], staged), runId: "run_1" };
   staged.match = "Later draft";
   assert.equal(turn.passageReference?.match, saved.match);
   const state = { ...initialThreadSessionState, thread: history.thread, turns: [turn] };
@@ -188,6 +227,36 @@ test("stop waits for server confirmation, preserves partial content, and survive
   const restored = threadSessionReducer(initialThreadSessionState, { type: "hydrate.completed", detail: { ...detail, runs: [{ ...run, status: "cancelled" }] }, latestRunId: run.id, latestRunStatus: "cancelled" });
   assert.equal(restored.turns[0].status, "cancelled");
   assert.equal(restored.turns[0].assistantText, "Persisted response");
+});
+
+test("explicit follow-up waits for its own ready turn and rejects questions, approvals, failures, and replacements", () => {
+  const run = { ...detail.runs[0], status: "running" as const };
+  const state = threadSessionReducer(initialThreadSessionState, {
+    type: "hydrate.completed", detail: { ...detail, runs: [run] }, latestRunId: run.id, latestRunStatus: run.status,
+  });
+  const check = (next: typeof state) => followupStopState(next, detail.thread.id, run.id);
+  assert.equal(check(state), "running");
+  const settle = (status: typeof detail.runs[number]["status"]) =>
+    threadSessionReducer(state, { type: "run.settled", runId: run.id, status });
+  assert.equal(check(settle("cancel_requested")), "running");
+  const terminal = settle("cancelled");
+  const question: ExecutionEvent = { id: "question", run_id: run.id, sequence: 7,
+    timestamp: run.created_at, type: "input.required", payload: { input_id: "q", question: "Continue?" } };
+  const approval: ExecutionEvent = { ...question, type: "approval.required", payload: { approval_id: "a" } };
+  for (const event of [question, approval]) {
+    assert.equal(check(threadSessionReducer(terminal, { type: "events.appended", runId: run.id, events: [event] })), "blocked");
+  }
+  for (const status of ["failed", "waiting_for_input", "waiting_for_approval"] as const) {
+    assert.equal(check(settle(status)), "blocked");
+  }
+  for (const status of ["cancelled", "completed"] as const) {
+    const terminal = settle(status);
+    assert.equal(check(terminal), "ready");
+    assert.equal(check({ ...terminal, phase: "loading" }), "blocked");
+    assert.equal(check({ ...terminal, activeRunId: "new" }), "blocked");
+    assert.equal(check({ ...terminal, turns: [...terminal.turns, optimisticTurn("new", "Next", [])] }), "blocked");
+    assert.equal(followupStopState(terminal, "different-thread", run.id), "blocked");
+  }
 });
 
 test("stop responses for a previous thread cannot change the current stop state", () => {
@@ -369,4 +438,101 @@ test("non-answer events preserve hydrated text until the first answer delta", ()
   assert.deepEqual(state.turns[0]?.events, [reasoning, tool, citation]);
   state = threadSessionReducer(state, { type: "events.appended", runId: "run_1", events: [delta(4, "New response")] });
   assert.equal(state.turns[0]?.assistantText, "New response");
+});
+
+test("same-thread history refresh retains streamed output and a newer terminal receipt", () => {
+  const action = { type: "hydrate.completed" as const, detail, latestRunId: "run_1", latestRunStatus: "running" as const };
+  let state = threadSessionReducer(initialThreadSessionState, action);
+  state = threadSessionReducer(state, { type: "events.appended", runId: "run_1", events: [delta(20, "Recovered text.")] });
+  state = threadSessionReducer(state, { type: "run.settled", runId: "run_1", status: "completed" });
+  state = threadSessionReducer(state, action);
+  assert.equal(state.turns.find(turn => turn.runId === "run_1")?.assistantText, "Recovered text.");
+  assert.equal(state.turns.find(turn => turn.runId === "run_1")?.status, "completed");
+  assert.equal(state.activeRunId, null);
+});
+
+test("replaying from zero never shortens the saved assistant message as the cursor catches up", () => {
+  let state = threadSessionReducer(initialThreadSessionState, {
+    type: "hydrate.completed", detail, latestRunId: "run_1", latestRunStatus: "running",
+    latestRunEvents: [delta(1, "Per")],
+  });
+  assert.equal(state.turns[0]?.assistantText, "Persisted response");
+  state = threadSessionReducer(state, { type: "events.appended", runId: "run_1", events: [delta(2, "sisted")] });
+  assert.equal(state.turns[0]?.assistantText, "Persisted response");
+  state = threadSessionReducer(state, { type: "events.appended", runId: "run_1", events: [delta(3, " response!")] });
+  assert.equal(state.turns[0]?.assistantText, "Persisted response!");
+  state = threadSessionReducer(state, { type: "events.appended", runId: "run_1", events: [delta(3, "")] });
+  assert.equal(state.turns[0]?.assistantText, "Persisted");
+});
+
+test("refreshing the open conversation keeps the active run and a confirmed stop", () => {
+  const runningDetail = { ...detail, runs: detail.runs.map(run => ({ ...run, status: "running" as const })) };
+  const action = { type: "hydrate.completed" as const, detail: runningDetail, latestRunId: "run_1", latestRunStatus: "running" as const };
+  let state = threadSessionReducer(initialThreadSessionState, action);
+  state = threadSessionReducer(state, { type: "run.settled", runId: "run_1", status: "cancel_requested" });
+  state = threadSessionReducer(state, { type: "hydrate.started", threadId: detail.thread.id });
+  assert.equal(state.activeRunId, "run_1");
+  assert.equal(state.phase, "streaming");
+  state = threadSessionReducer(state, { type: "hydrate.failed", message: "offline" });
+  assert.equal(state.phase, "streaming");
+  state = threadSessionReducer(state, action);
+  assert.equal(state.turns[0]?.status, "cancel_requested");
+  assert.equal(state.stop?.pending, true);
+});
+
+test("failed historical turns recover compact failure reasons only for their own run", () => {
+  const history = structuredClone(detail);
+  history.runs[0]!.status = "failed";
+  history.runs.push({ ...history.runs[0]!, id: "run_2", status: "completed", created_at: "2026-08-29T00:01:00Z" });
+  const failure: ExecutionEvent = { ...delta(7, ""), type: "run.failed", payload: { code: "provider_output_limit" } };
+  history.failure_events = [failure, { ...failure, run_id: "run_2" }, { ...failure, run_id: "elsewhere" }];
+  const [older, newer] = turnsFromThreadDetail(history);
+  assert.deepEqual(older?.events, [failure]);
+  assert.deepEqual(newer?.events, []);
+  delete history.failure_events;
+  assert.equal(turnsFromThreadDetail(history)[0]?.status, "failed");
+  assert.deepEqual(turnsFromThreadDetail(history)[0]?.events, []);
+});
+
+test("reply downloads require a saved nonempty terminal answer, including after reopening", () => {
+  const [turn] = turnsFromThreadDetail(detail);
+  assert.equal(savedReplyKind(turn!), "complete");
+  const history = structuredClone(detail);
+  const assistant = history.messages.find(message => message.role === "assistant")!;
+  for (const status of ["cancelled", "failed"] as const) {
+    assistant.status = status;
+    history.runs[0]!.status = status;
+    assert.equal(savedReplyKind(turnsFromThreadDetail(history)[0]!), "incomplete");
+  }
+  const receipt: ExecutionEvent = { ...delta(2, ""), type: "run.failed", payload: { output_message_id: assistant.id } };
+  assistant.parts = [];
+  assert.equal(savedReplyKind(turnsFromThreadDetail(history, [delta(1, "Unsaved delta"), receipt])[0]!), undefined);
+  history.messages = history.messages.filter(message => message.role !== "assistant");
+  const replay = turnsFromThreadDetail(history, [delta(1, "Live partial")])[0]!;
+  assert.equal(savedReplyKind(replay), undefined);
+  assert.equal(savedReplyKind({ ...replay, events: [receipt] }), "incomplete");
+  assert.equal(savedReplyKind({ ...replay, events: [{ ...receipt, run_id: "another" }] }), undefined);
+  assert.equal(savedReplyKind({ ...turn!, optimistic: true }), undefined);
+  assert.equal(savedReplyKind({ ...turn!, status: "running" }), undefined);
+  assert.equal(savedReplyKind({ ...turn!, assistantText: "  " }), undefined);
+});
+
+test("branch eligibility follows the saved run across hydration and final reconciliation", () => {
+  const history = structuredClone(detail);
+  const run = history.runs[0]!;
+  const independent = turnsFromThreadDetail(history);
+  assert.equal(independent[0]?.canBranch, false);
+
+  run.can_branch = true;
+  const turns = turnsFromThreadDetail(history);
+  assert.equal(turns[0]?.canBranch, true);
+  const settled = threadSessionReducer({ ...initialThreadSessionState, turns: independent }, {
+    type: "run.settled", runId: run.id, status: "completed", canBranch: true,
+  });
+  assert.equal(settled.turns[0]?.canBranch, true);
+
+  history.runs = [];
+  assert.equal(turnsFromThreadDetail(history)[0]?.canBranch, undefined);
+  history.messages = history.messages.filter(message => message.role === "user");
+  assert.equal(turnsFromThreadDetail(history)[0]?.canBranch, undefined);
 });

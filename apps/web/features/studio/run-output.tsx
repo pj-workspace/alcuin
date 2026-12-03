@@ -1,15 +1,18 @@
 "use client";
 
 import type { ArtifactReferenceMessagePart, AttachmentPassageMessagePart, ExecutionEvent, RunStatus } from "@alcuin/contracts";
-import { Check, ChevronRight, CircleAlert, Clock3, Database, Search, Wrench } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Check, ChevronRight, CircleAlert, Clock3, Database, PencilLine, Search, Wrench } from "lucide-react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import styles from "./run-output.module.css";
 import { clsx } from "clsx";
 import type { OrbState } from "thinking-orbs";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
+import { CitationResponse } from "@/features/studio/citations";
 import type { ConversationAttachment } from "./thread-session-reducer";
 import { DocumentQuoteActions } from "./artifacts/document-quote-actions";
-import { CitationResponse } from "@/features/studio/citations";
+import { failureDescription } from "./run-failure-description";
+import { ReplyMoreActions } from "./reply-more-actions";
 import { ThinkingMarkdown } from "@/shared/components/thinking-markdown";
 import { useI18n } from "@/shared/lib/i18n";
 import { activeRunDuration } from "@/features/studio/run-duration";
@@ -37,16 +40,21 @@ type Presence = { label: string; state: OrbState };
 
 export function RunOutput({
   events,
-  running,
+  running: runActive,
   assistantText,
   documentReference,
   passageReference,
   attachments,
+  speechAvailable,
   onCopy,
   runId,
+  quoteThreadId,
+  canBranch,
+  saveKind,
   interaction,
   documentLinks,
   status,
+  onReviseFailure,
 }: {
   events: ExecutionEvent[];
   running: boolean;
@@ -54,18 +62,27 @@ export function RunOutput({
   attachments?: ConversationAttachment[];
   documentReference?: ArtifactReferenceMessagePart;
   passageReference?: AttachmentPassageMessagePart;
+  speechAvailable?: boolean;
   onCopy: (text: string) => void | Promise<void>;
   runId?: string | null;
+  quoteThreadId?: string | null;
+  canBranch?: boolean;
+  saveKind?: "complete" | "incomplete";
   interaction?: ReactNode;
   documentLinks?: ReactNode;
   status?: RunStatus | "submitting";
+  onReviseFailure?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const traceId = useId();
   const [collapsed, setCollapsed] = useState(true);
   const [tracePinned, setTracePinned] = useState(false);
   const [clock, setClock] = useState<number | undefined>(undefined);
   const cancelled = status === "cancelled" || events.some((event) => event.type === "run.cancelled");
-  const stopping = !cancelled && status === "cancel_requested";
+  const failure = events.findLast(event => event.type === "run.failed");
+  const failed = !cancelled && (status === "failed" || Boolean(failure));
+  const running = runActive && !failed;
+  const stopping = !cancelled && !failed && status === "cancel_requested";
   const displayStatus = cancelled ? "cancelled" : stopping ? "cancel_requested" : status;
   const steps = useMemo(() => collectTraceSteps(events).map((step) => step.kind === "tool"
     ? { ...step, status: toolDisplayStatus(step.status, step.name, displayStatus) } : step), [events, displayStatus]);
@@ -73,10 +90,12 @@ export function RunOutput({
   const startedEvent = events.find((event) => event.type === "run.started");
   const startedAt = startedEvent?.timestamp;
   const completed = events.some((event) => event.type === "run.completed");
-  const failed = events.some((event) => event.type === "run.failed");
   const cancellation = events.find((event) => event.type === "run.cancelled");
   const stopRequest = events.find((event) => event.type === "run.cancel_requested");
-  const hasTrace = Boolean(running || startedAt || steps.length || completed || failed || cancelled || stopping);
+  const hasTrace = steps.length > 0;
+  const showStatus = !hasTrace && !completed && !cancelled && !stopping && !failed && (
+    running || status === "waiting_for_input"
+  );
   const runIdentity = startedEvent?.run_id ?? events[0]?.run_id ?? "empty";
 
   useEffect(() => {
@@ -94,41 +113,65 @@ export function RunOutput({
   }, [assistantText, running, steps.length, tracePinned]);
 
   useEffect(() => {
-    if (!running || !startedAt) return;
+    if (!running || !startedAt || !hasTrace) return;
     const update = () => setClock(Date.now());
     update();
-    const timer = window.setInterval(update, 250);
+    const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [running, startedAt]);
+  }, [running, startedAt, hasTrace]);
 
   const duration = activeRunDuration(events, running ? clock : undefined);
-  const errorMessage = [...events]
-    .reverse()
-    .find((event) => event.type === "run.failed")?.payload.message;
   const presence: Presence = cancelled ? { label: t("Generation stopped"), state: "breathing" }
     : stopping ? { label: t("Stopping…"), state: "breathing" }
-    : derivePresence(events, steps, running, assistantText, failed, duration, t);
+    : failed ? { label: locale === "zh" ? "查看运行过程" : "Run activity", state: "breathing" }
+    : derivePresence(events, steps, running, assistantText, duration, t);
   const runningTool = tools.find((tool) => tool.status === "running");
   const lastStep = steps.at(-1);
 
+  const quoteAvailable = Boolean(quoteThreadId && runId && status === "completed" && !running && !failed && !cancelled && assistantText.trim());
+
+  const failureReceipt = failed && <div className={clsx("run-failure-receipt", styles.failure)}>
+    <div className={styles.failureDetail} role="status">
+      <CircleAlert size={16} aria-hidden/>
+      <div>
+        <strong>{locale === "zh" ? "回复未完成" : "Reply incomplete"}</strong>
+        <p>{failureDescription(failure?.payload.code, locale === "zh", Boolean(assistantText.trim()))}</p>
+        {(failure?.payload.external_tool_results === "verification_required" || failure?.payload.code === "approval_resume_failed") &&
+          <p>{locale === "zh" ? "重试前，请核对已发起的外部操作是否完成。" : "Before retrying, check the results of any external actions already started."}</p>}
+      </div>
+    </div>
+    {onReviseFailure && <button className={styles.reviseFailure} onClick={onReviseFailure} type="button">
+      <PencilLine size={14} aria-hidden/>{locale === "zh" ? "改问后重试" : "Revise and retry"}
+    </button>}
+  </div>;
+
   return <>
+    {showStatus && <div className={styles.status} role="status">
+      <AgentPresenceOrb state={presence.state} active={running} />
+      <span>{presence.label}</span>
+    </div>}
     {hasTrace && (
       <section className={clsx("run-brainstorm", running && "streaming")}>
         <button
           className="brainstorm-toggle"
           onClick={() => { setTracePinned(true); setCollapsed((value) => !value); }}
+          type="button"
+          aria-controls={traceId}
+          aria-describedby={`${traceId}-status`}
           aria-expanded={!collapsed}
           aria-label={t(collapsed ? "Show run trace" : "Hide run trace")}
         >
           <AgentPresenceOrb state={presence.state} active={running} />
           <span className="brainstorm-label-shell">
-            <span className="brainstorm-label" key={presence.label}>{presence.label}</span>
-            {running && <i className="brainstorm-label-sweep" />}
+            <span className="brainstorm-label" id={`${traceId}-status`}>{presence.label}{completed && tools.length > 0 && <span className={styles.traceCount}>
+              {locale === "zh" ? `${tools.length} 次工具调用` : `${tools.length} tool ${tools.length === 1 ? "call" : "calls"}`}
+            </span>}</span>
           </span>
           <ChevronRight className={clsx("brainstorm-chevron", !collapsed && "expanded")} size={14} />
         </button>
         <div
           className={clsx("brainstorm-collapse", collapsed && "collapsed")}
+          id={traceId}
           aria-hidden={collapsed}
           inert={collapsed}
         >
@@ -158,12 +201,6 @@ export function RunOutput({
                   <span>{t("Complete")}</span>
                 </div>
               )}
-              {failed && (
-                <div className="brainstorm-step completion-step failed">
-                  <span className="brainstorm-node error"><CircleAlert size={11} /></span>
-                  <span>{t("Interrupted")}</span>
-                </div>
-              )}
             </div>
           </div>
         </div>
@@ -174,14 +211,19 @@ export function RunOutput({
       <span>{t(cancelled ? "Generation stopped. Existing output was kept." : stopRequest?.payload.tool_in_flight ? "Stopping after the current action returns…" : "Stopping…")}</span>
       {cancelled && (cancellation?.payload.external_actions_may_have_completed === true || !cancellation) && <small>{t("Actions already started may have completed. Check their results before retrying.")}</small>}
     </div>}
-    {(assistantText || documentLinks || events.some((event) => event.type === "citation.created")) && (
+    {(failed || assistantText || documentLinks || events.some((event) => event.type === "citation.created")) && (
       <div className={clsx("assistant-output", running && "streaming")}>
-        <DocumentQuoteActions reference={documentReference} passageReference={passageReference} attachments={attachments}>
-          <CitationResponse afterContent={documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy} />
+        <DocumentQuoteActions passageReference={passageReference} reference={documentReference} attachments={attachments}>
+          <CitationResponse afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
+            withSourcePositions={quoteAvailable}
+            extraAction={runId && (status === "completed" || saveKind) && <ReplyMoreActions key={runId}
+              events={events} receiptThreadId={quoteThreadId}
+              branchable={canBranch === true && status === "completed"}
+              runId={runId} threadId={quoteAvailable ? quoteThreadId : null} saveThreadId={saveKind ? quoteThreadId : null} incomplete={saveKind === "incomplete"}
+              text={assistantText} speech={status === "completed" && !!speechAvailable} />} />
         </DocumentQuoteActions>
       </div>
     )}
-    {!assistantText && errorMessage && <div className="run-error"><CircleAlert size={14} /><span>{String(errorMessage)}</span></div>}
   </>;
 }
 
@@ -190,15 +232,14 @@ function derivePresence(
   steps: TraceStep[],
   running: boolean,
   assistantText: string,
-  failed: boolean,
   duration: number,
   t: ReturnType<typeof useI18n>["t"],
 ): Presence {
   const lastInput = events.filter((event) => event.type === "input.required" || event.type === "input.answered").at(-1);
-  if (!failed && lastInput?.type === "input.required") return { label: t("Waiting for your answer"), state: "breathing" };
+  if (lastInput?.type === "input.required") return { label: t("Waiting for your answer"), state: "breathing" };
   if (!running) {
     return {
-      label: failed ? t("Thought process interrupted") : t("Thought process · {duration}", { duration: formatDuration(duration) }),
+      label: t("Thought process · {duration}", { duration: formatDuration(duration) }),
       state: "breathing",
     };
   }
@@ -247,7 +288,7 @@ function collectTraceSteps(events: ExecutionEvent[]): TraceStep[] {
       if (target) target.status = event.payload.status === "succeeded" ? "success" : "error";
     }
   }
-  return steps;
+  return steps.filter((step) => step.kind === "tool" || step.content.trim().length > 0);
 }
 
 function ToolNodeIcon({ step, active }: { step: ToolTrace; active: boolean }) {

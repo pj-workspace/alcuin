@@ -10,6 +10,7 @@ import { threadTitleText } from "./thread-title-model";
 import type { Surface } from "./workbench";
 import styles from "./workspace-search.module.css";
 
+export type SearchScope = "thread" | "workspace";
 type Hit = Awaited<ReturnType<typeof alcuinApi.searchMessages>>[number];
 type Result = { hit?: Hit; key: string; text: string; detail?: string; createdAt?: string; icon: LucideIcon; group: string; open: () => void };
 
@@ -20,21 +21,31 @@ function highlight(text: string, query: string) {
     index % 2 ? <mark key={index}>{part}</mark> : part);
 }
 
-export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, onMessage, onClose }: {
+export function WorkspaceSearch({ originHref, restoreLauncher, activeThreadId, initialScope = "workspace", initialQuery = "", initialSelectedKey = null, draftKey, pages, threads, onPage, onThread, onMessage, onClose }: {
+  originHref: string;
+  restoreLauncher?: () => void;
+  activeThreadId?: string | null;
+  initialScope?: SearchScope;
+  initialQuery?: string;
+  initialSelectedKey?: string | null;
   draftKey: string | null;
   pages: { id: Surface; label: MessageKey; icon: LucideIcon }[];
   threads: Thread[];
   onPage: (page: Surface) => void;
   onThread: (thread: Thread) => void;
-  onMessage: (hit: Hit, query: string) => void;
+  onMessage: (hit: Hit, query: string, scope: SearchScope, selectedKey: string) => void;
   onClose: () => void;
 }) {
   const { locale, t } = useI18n();
   const zh = locale === "zh";
-  const label = zh ? "搜索工作区" : "Search workspace";
+  const [requestedScope, setScope] = useState(initialScope);
+  const scope = activeThreadId ? requestedScope : "workspace";
+  const threadId = scope === "thread" ? activeThreadId ?? undefined : undefined;
+  const label = threadId ? (zh ? "搜索此对话" : "Search this conversation") : zh ? "搜索工作区" : "Search workspace";
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const closing = useRef(false);
+  const threadById = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
   const dates = useMemo(() => {
     const language = zh ? "zh-CN" : "en-US";
     const formatter = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(language, options);
@@ -46,9 +57,9 @@ export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, on
     };
   }, [zh]);
   const listId = useId();
-  const [value, setValue] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
-  const [search, setSearch] = useState<{ query: string; picking: boolean; hits: Hit[]; failed?: boolean }>();
+  const [value, setValue] = useState(initialQuery);
+  const [selected, setSelected] = useState<string | null>(initialSelectedKey);
+  const [search, setSearch] = useState<{ query: string; threadId?: string; picking: boolean; hits: Hit[]; failed?: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const query = value.trim();
   const draft = useSyncExternalStore(composerDrafts.subscribe, () => draftKey ? composerDrafts.read(draftKey) : EMPTY_COMPOSER_DRAFT, () => EMPTY_COMPOSER_DRAFT);
@@ -90,35 +101,41 @@ export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, on
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const hits = await alcuinApi.searchMessages(query, controller.signal, { quotableOnly: picking });
-        if (!controller.signal.aborted) setSearch({ query, picking, hits });
+        const hits = await alcuinApi.searchMessages(query, controller.signal, { quotableOnly: picking, threadId });
+        if (!controller.signal.aborted) setSearch({ query, threadId, picking, hits });
       } catch {
-        if (!controller.signal.aborted) setSearch({ query, picking, hits: [], failed: true });
+        if (!controller.signal.aborted) setSearch({ query, threadId, picking, hits: [], failed: true });
       }
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [query, picking, attempt]);
+  }, [query, threadId, picking, attempt]);
 
-  const currentSearch = search?.query === query && search.picking === picking ? search : undefined;
+  const currentSearch = search?.query === query && search.picking === picking && search.threadId === threadId ? search : undefined;
   const matches = (text: string) => text.toLowerCase().includes(query.toLowerCase());
   const results: Result[] = [];
-  for (const thread of picking ? [] : threads) {
+  for (const thread of picking || threadId ? [] : threads) {
     const text = threadTitleText(thread, locale);
     if (matches(text)) results.push({ key: `thread-${thread.id}`, text, icon: MessageSquare,
       group: query ? (zh ? "会话" : "Conversations") : t("Recent threads"), open: () => onThread(thread) });
     if (results.length === 5) break;
   }
-  for (const page of picking ? [] : pages) {
+  if (query && currentSearch) for (const hit of currentSearch.hits) {
+    if (threadId && hit.thread_id !== threadId) continue;
+    const speaker = hit.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
+    const thread = threadById.get(hit.thread_id);
+    const name = threadTitleText(thread?.title === hit.thread_title ? thread : { title: hit.thread_title }, locale);
+    const key = `message-${hit.run_id}-${hit.role}`;
+    results.push({ hit, key, text: hit.excerpt,
+      createdAt: hit.created_at, detail: `${speaker} · ${name}`,
+      icon: hit.role === "user" ? UserRound : Bot, group: zh ? "消息" : "Messages", open: () => onMessage(hit, query, scope, key) });
+  }
+  for (const page of !query || picking || threadId ? [] : pages) {
     if (matches(t(page.label)) || matches(page.id)) results.push({ key: page.id, text: t(page.label), icon: page.icon,
       group: zh ? "页面" : "Pages", open: () => onPage(page.id) });
   }
-  if (query && currentSearch) for (const hit of currentSearch.hits) {
-    const speaker = hit.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
-    results.push({ hit, key: `message-${hit.run_id}-${hit.role}`, text: hit.excerpt,
-      createdAt: hit.created_at, detail: `${speaker} · ${threadTitleText({ title: hit.thread_title }, locale)}`,
-      icon: hit.role === "user" ? UserRound : Bot, group: zh ? "消息" : "Messages", open: () => onMessage(hit, query) });
-  }
-  const index = Math.max(0, results.findIndex(item => item.key === selected));
+  const selectedIndex = results.findIndex(item => item.key === selected);
+  const waitingForSelection = selected?.startsWith("message-") && selectedIndex < 0 && !currentSearch;
+  const index = waitingForSelection ? -1 : Math.max(0, selectedIndex);
   const activeId = results[index] ? `${listId}-${index}` : undefined;
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
@@ -144,12 +161,13 @@ export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, on
     if (!modal.isConnected || !modal.open) return;
     modal.close();
     onClose();
-    afterClose?.();
+    if (window.location.pathname + window.location.search !== originHref) return;
+    if (afterClose) afterClose(); else restoreLauncher?.();
   }
   function open(item: Result) { if (picking && item.hit) toggle(item.hit); else void close(item.open); }
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || !results.length) return;
-    if (event.key === "Enter") { event.preventDefault(); open(results[index]); }
+    if (event.key === "Enter") { event.preventDefault(); if (results[index]) open(results[index]); }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
@@ -160,6 +178,7 @@ export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, on
   const failed = query && currentSearch?.failed;
   const status = pending ? (zh ? "正在搜索消息…" : "Searching messages…") : failed ?
     (zh ? "暂时无法搜索消息。" : "Message search is unavailable.") : !results.length ?
+    !query ? (zh ? "输入关键词搜索消息。" : "Enter a keyword to search messages.") :
     (zh ? "没有找到匹配结果。" : "No matching results.") : "";
   return <dialog className={styles.dialog} ref={dialog} aria-label={label}
     onKeyDownCapture={event => {
@@ -180,18 +199,30 @@ export function WorkspaceSearch({ draftKey, pages, threads, onPage, onThread, on
         <input ref={input} type="text" role="combobox" aria-label={label} aria-expanded="true" aria-autocomplete="list"
           aria-controls={listId} aria-activedescendant={activeId} autoComplete="off" maxLength={200}
           placeholder={picking ? (zh ? "搜索想引用的原话…" : "Search for words to quote…")
+            : threadId ? (zh ? "搜索此对话中的消息…" : "Search messages in this conversation…")
             : (zh ? "搜索消息、会话和页面…" : "Search messages, conversations, and pages…")}
           value={value} onChange={event => { setValue(event.target.value); setSelected(null); if (event.target.value.trim() !== query) setSearch(undefined); }}
           onKeyDown={keyDown} />
         <button type="button" className="icon-button quiet" onClick={() => void close()} aria-label={t("Close")}><X size={16} /></button>
       </div>
+      {activeThreadId && <div role="group" aria-label={zh ? "搜索范围" : "Search scope"} className={styles.scopes}>
+        {(["thread", "workspace"] as const).map(option => <button key={option} type="button" aria-pressed={scope === option}
+          onClick={() => {
+            if (scope !== option) { setScope(option); setSelected(null); setSearch(undefined); }
+            input.current?.focus({ preventScroll: true });
+          }}>
+          {option === "thread" ? (zh ? "此对话" : "This conversation") : (zh ? "整个工作区" : "Entire workspace")}
+        </button>)}
+      </div>}
       {draftKey && <div className={styles.selection}>
         <button type="button" className={styles.retry} aria-pressed={picking} onClick={() => {
           setPicking(!picking); setPicked([]); setSelected(null); input.current?.focus();
         }}>{zh ? "选择消息片段" : "Select excerpts"}</button>
         {picking && <><span role="status">{zh ? `已选 ${total}/4` : `${total}/4 selected`}</span>
           <button type="button" className={styles.confirm} disabled={!picked.length} onClick={() => {
-            if (composerDrafts.addMessages(draftKey, picked)) void close(() => {
+            if (window.location.pathname + window.location.search === originHref &&
+              document.querySelector<HTMLTextAreaElement>("textarea[data-message-draft-key]")?.dataset.messageDraftKey === draftKey &&
+              composerDrafts.addMessages(draftKey, picked)) void close(() => {
               const composer = document.querySelector<HTMLTextAreaElement>("textarea[data-message-draft-key]");
               if (composer?.dataset.messageDraftKey === draftKey) composer.focus({ preventScroll: true });
             });

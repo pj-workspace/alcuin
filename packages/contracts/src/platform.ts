@@ -41,7 +41,7 @@ export const TASK_STATUSES = [
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const TASK_STEP_STATUSES = [
   "pending",
@@ -125,12 +125,13 @@ export interface TaskStepDraft {
 export interface TaskCreate {
   goal: string;
   steps?: TaskStepDraft[];
+  provider_override?: string | null;
   model_override?: string | null;
   reasoning_effort?: ReasoningEffort | null;
 }
 
 /** Planning is read-only: a proposal does not create or start a Task. */
-export type TaskPlanProposalRequest = Pick<TaskCreate, "goal" | "model_override" | "reasoning_effort">;
+export type TaskPlanProposalRequest = Pick<TaskCreate, "goal" | "provider_override" | "model_override" | "reasoning_effort">;
 
 export interface TaskPlanProposal {
   goal: string;
@@ -261,6 +262,7 @@ export interface Task {
   thread_id: string;
   goal: string;
   /** Persisted for every step, retry, and resume of this Task. */
+  provider_override?: string | null;
   model_override?: string | null;
   reasoning_effort?: ReasoningEffort | null;
   status: TaskStatus;

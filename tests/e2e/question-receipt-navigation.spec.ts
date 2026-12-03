@@ -3,10 +3,20 @@ import { expect, test, type Page } from "@playwright/test";
 async function submitQuestion(page: Page, prompt: string, answer: string | null, zh: boolean) {
   const composer = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true });
   await composer.fill(prompt);
-  await composer.press("Enter");
-  const pending = page.getByRole("region", { name: zh ? "需要你补充一点信息" : "A question for you", exact: true });
+  // A completed API snapshot can precede the terminal event in the Studio.
+  // Wait for its normal send action, then bind all interaction to the accepted Run.
+  const [accepted] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && /\/v1\/threads\/[^/]+\/runs$/.test(new URL(r.url()).pathname)),
+    page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }).click(),
+  ]);
+  expect(accepted.status()).toBe(202);
+  const { id: acceptedRunId } = await accepted.json() as { id: string };
+  const pending = page.locator(`.conversation-turn[data-run-id="${acceptedRunId}"]`).getByRole("region", { name: zh ? "需要你补充一点信息" : "A question for you", exact: true });
   await expect(pending).toBeVisible({ timeout: 15_000 });
-  if (answer !== null) await pending.getByRole("textbox").fill(answer);
+  if (answer !== null) {
+    await pending.getByRole("button", { name: zh ? "补充说明" : "Add details" }).click();
+    await pending.getByRole("textbox").fill(answer);
+  }
   const action = answer === null
     ? (zh ? "跳过，由 AI 继续" : "Skip and let AI continue")
     : (zh ? "回答并继续" : "Answer and continue");
@@ -15,6 +25,7 @@ async function submitQuestion(page: Page, prompt: string, answer: string | null,
   const response = await saved;
   expect(response.status()).toBe(202);
   const { run_id: runId, input_id: inputId } = await response.json() as { run_id: string; input_id: string };
+  expect(runId).toBe(acceptedRunId);
   await expect.poll(async () => {
     const snapshot = await page.request.get(`http://localhost:8100/v1/runs/${runId}`, { headers: { "X-Alcuin-Workspace": "ws_demo" } });
     return (await snapshot.json()).status;

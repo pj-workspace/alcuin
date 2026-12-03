@@ -1,61 +1,65 @@
 "use client";
 
-import { useRef } from "react";
-import { ArrowUpLeft, FileText, Lightbulb, ListChecks } from "lucide-react";
-import gsap from "gsap";
-import { useGSAP } from "@gsap/react";
+import { ArrowRight, ArrowUpLeft, BookOpen, Globe, History, ListChecks, PenLine } from "lucide-react";
+import Link from "next/link";
 
-import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
 import { useI18n } from "@/shared/lib/i18n";
+import { AgentPresenceOrb } from "./agent-presence-orb";
+import styles from "./studio-entry.module.css";
 
-gsap.registerPlugin(useGSAP);
+// Older workspaces already have this starter stored in an immutable definition.
+const legacyStarter = [
+  "Summarize the context shared by this host",
+  "Turn these notes into a concise working document",
+  "What capabilities are currently available to you?",
+];
 
-export function StudioWelcome({
-  starterPrompts = [],
-  onSelectPrompt,
-  disabled = false,
-  showSuggestions = true,
-}: {
-  starterPrompts?: string[];
-  onSelectPrompt: (prompt: string) => void;
-  disabled?: boolean;
-  showSuggestions?: boolean;
-}) {
+export function StudioWelcome({ assistantName }: { assistantName?: string }) {
   const { locale } = useI18n();
-  const container = useRef<HTMLDivElement>(null);
-  const zh = locale === "zh";
-  const suggestions = [
-    { icon: Lightbulb, title: zh ? "理清一个想法" : "Explore an idea", detail: zh ? "从问题出发，找到方向" : "Find a useful starting point", prompt: zh ? "我有一个想法，想和你一起梳理。请先问我最关键的问题，帮助我明确目标和限制：" : "Help me think through an idea. Start by asking the key questions to clarify my goal and constraints: " },
-    { icon: FileText, title: zh ? "打磨一份内容" : "Shape a draft", detail: zh ? "让表达清楚，也更有说服力" : "Make the message clear and precise", prompt: zh ? "请帮我修改下面的内容，让结构更清晰、表达更自然，并保留原意：\n\n" : "Help me revise the following draft for clarity and natural language, while preserving its meaning:\n\n" },
-    { icon: ListChecks, title: zh ? "拆解一个目标" : "Plan the next steps", detail: zh ? "把目标变成可执行的步骤" : "Turn an outcome into concrete steps", prompt: zh ? "请帮我把这个目标拆解成可执行的步骤，明确每一步的产出和需要确认的问题：" : "Help me break this goal into actionable steps, with an outcome and open questions for each step: " },
-  ];
-
-  useGSAP(() => {
-    const media = gsap.matchMedia();
-    media.add("(prefers-reduced-motion: no-preference)", () => {
-      gsap.from("[data-welcome-enter]", { y: 12, autoAlpha: 0, duration: 0.55, stagger: 0.065, ease: "power3.out", clearProps: "transform,opacity,visibility" });
-    }, container);
-    return () => media.revert();
-  }, { scope: container });
 
   return (
-    <div className="studio-welcome" ref={container}>
-      <div className="studio-welcome-presence" data-welcome-enter aria-hidden="true"><AgentPresenceOrb state="breathing" active size={68} /></div>
-      <h2 data-welcome-enter>{zh ? "让想法，从这里展开。" : "A little room for your next idea."}</h2>
-      <p className="studio-welcome-intro" data-welcome-enter>{zh ? "一起思考、打磨内容，或规划下一步。" : "Think it through, shape something useful, or plan what comes next."}</p>
-      {showSuggestions && <div className="studio-welcome-prompts" aria-label={zh ? "选择一个起点" : "Choose a starting point"}>
-        {suggestions.map(({ icon: Icon, title, detail, prompt }) => (
-          <button type="button" key={title} disabled={disabled} onClick={() => onSelectPrompt(prompt)} data-welcome-enter>
-            <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
-            <span><strong>{title}</strong><small>{detail}</small></span>
-            <ArrowUpLeft className="welcome-prompt-arrow" size={14} aria-hidden="true" />
+    <div className={styles.welcome}>
+      <AgentPresenceOrb state="weaving" size={42} />
+      <h2>{assistantName || (locale === "zh" ? "今天想做点什么？" : "What would you like to do?")}</h2>
+    </div>
+  );
+}
+
+export function ConversationStarters({ prompts, active, disabled, resumeChat, onSelect, onReadFile, onSearch }: {
+  prompts: string[];
+  active: boolean;
+  disabled: boolean;
+  resumeChat?: { id: string; title: string };
+  onSelect: (prompt: string, plan: boolean) => void;
+  onReadFile: () => void;
+  onSearch?: () => void;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const configured = [...new Set(prompts.filter(prompt => prompt.trim()))];
+  const originalStarter = configured.length === legacyStarter.length
+    && configured.every((prompt, i) => prompt === legacyStarter[i]);
+  const choices = configured.length && !originalStarter
+    ? configured.slice(0, 3).map(prompt => ({ title: prompt, icon: ArrowUpLeft, choose: () => onSelect(prompt, false) }))
+    : [
+        { icon: PenLine, title: zh ? "起草文稿" : "Draft a document", choose: () => onSelect(zh ? "我想写一份" : "Help me write ", false) },
+        { icon: BookOpen, title: zh ? "读一份文件" : "Read a file", choose: onReadFile },
+        ...(onSearch ? [{ icon: Globe, title: zh ? "查找资料" : "Research a topic", choose: onSearch }] : []),
+        { icon: ListChecks, title: zh ? "制定计划" : "Make a plan", choose: () => onSelect(zh ? "帮我把下面的目标拆成可执行的步骤。\n\n" : "Help me turn the following goal into actionable steps.\n\n", true) },
+      ];
+  return (
+    <div className={styles.shortcuts} data-inactive={!active || undefined} aria-hidden={!active} inert={!active}>
+      <div className={styles.starters} role="group" aria-label={zh ? "从这里开始" : "Conversation starters"}>
+        {choices.map(({ icon: Icon, title, choose }) => (
+          <button key={title} type="button" disabled={disabled} title={title} onClick={choose}>
+            <Icon size={15} strokeWidth={1.65} aria-hidden /><span>{title}</span>
           </button>
         ))}
-      </div>}
-      {showSuggestions && starterPrompts.length > 0 && <div className="studio-welcome-custom" data-welcome-enter>
-        <span>{zh ? "也可以从这里开始" : "Or start here"}</span>
-        {starterPrompts.slice(0, 2).map((prompt) => <button key={prompt} type="button" disabled={disabled} onClick={() => onSelectPrompt(prompt)}>{prompt}<ArrowUpLeft size={12} aria-hidden="true" /></button>)}
-      </div>}
+      </div>
+      {resumeChat && <Link className={styles.resume} href={{ pathname: "/studio", query: { thread: resumeChat.id } }}>
+        <History size={15} aria-hidden /><span>{zh ? "继续上次对话" : "Resume last chat"}</span>
+        <strong>{resumeChat.title}</strong><ArrowRight size={15} aria-hidden />
+      </Link>}
     </div>
   );
 }

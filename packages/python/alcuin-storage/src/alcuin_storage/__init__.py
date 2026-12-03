@@ -3,6 +3,7 @@
 from .errors import (
     ArtifactVersionConflict,
     AttachmentBindingError,
+    QuestionRevisionUnavailable,
     RepositoryConflict,
     RepositoryError,
     TaskRevisionConflict,
@@ -36,6 +37,7 @@ __all__ = [
     "ExtensionRepository",
     "KnowledgeRepository",
     "InMemoryAttachmentRepository",
+    "QuestionRevisionUnavailable",
     "RepositoryConflict",
     "RepositoryError",
     "RuleSummary",

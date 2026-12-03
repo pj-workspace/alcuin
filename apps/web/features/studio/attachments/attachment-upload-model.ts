@@ -18,9 +18,9 @@ const DOCUMENT_MEDIA_TYPES = new Set([
 ]);
 
 export type AttachmentUploadAction =
-  | { type: "queued"; attachments: ComposerAttachment[] }
+  | { type: "queued"; attachments: ComposerAttachment[]; index?: number }
   | { type: "started"; localId: string; phase: "uploading" | "processing" }
-  | { type: "ready"; localId: string; resource: AttachmentResource }
+  | { type: "ready"; localId: string; resource: AttachmentResource; sha256?: string }
   | { type: "failed"; localId: string; message: string }
   | { type: "retry"; localId: string }
   | { type: "removed"; localId: string }
@@ -30,7 +30,11 @@ export function attachmentUploadReducer(
   state: ComposerAttachment[],
   action: AttachmentUploadAction,
 ): ComposerAttachment[] {
-  if (action.type === "queued") return [...state, ...action.attachments];
+  if (action.type === "queued") {
+    const next = [...state];
+    next.splice(action.index ?? state.length, 0, ...action.attachments);
+    return next;
+  }
   if (action.type === "removed") return state.filter((item) => item.localId !== action.localId);
   if (action.type === "cleared") return [];
   return state.map((item) => {
@@ -44,6 +48,7 @@ export function attachmentUploadReducer(
       mediaType: action.resource.media_type,
       sizeBytes: action.resource.size_bytes,
       resource: action.resource,
+      sha256: action.sha256,
       error: null,
     };
     if (action.type === "failed") return { ...item, status: "error", error: action.message };
@@ -105,13 +110,35 @@ export function validateAttachmentFiles(
   return { accepted, issues: [...issues] };
 }
 
-export function validateGeneratedImage(resource: AttachmentResource, current: ComposerAttachment[]): AttachmentValidationIssue | null {
-  if (resource.status !== "ready" || !resource.id || resource.kind !== "image" || !resource.generation ||
-      !Number.isSafeInteger(resource.size_bytes) || resource.size_bytes <= 0 ||
-      classifyAttachment({ name: resource.name, type: resource.media_type }) !== "image") return "unsupported_type";
-  if (current.some(item => item.resource?.id === resource.id)) return null;
+export async function attachmentDigest(blob: Blob): Promise<string | undefined> {
+  if (!globalThis.crypto?.subtle) return undefined;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return undefined;
+  }
+}
+
+export function readyAttachmentResources(items: ComposerAttachment[]): AttachmentResource[] {
+  return items.flatMap((item) => item.status === "ready" && item.resource ? [item.resource] : []);
+}
+
+export function attachmentSources(items: ComposerAttachment[]): Array<{ name: string; attachment_id?: string; sha256?: string }> {
+  return items.map(({ name, resource, sha256 }) => ({
+    name,
+    ...(resource && { attachment_id: resource.id }),
+    ...(sha256 && /^[a-f0-9]{64}$/i.test(sha256) && { sha256: sha256.toLowerCase() }),
+  }));
+}
+
+export function validateReadyAttachment(resource: AttachmentResource, current: ComposerAttachment[]): AttachmentValidationIssue | null {
+  if (resource.status !== "ready" || !resource.id || !resource.name || !resource.media_type ||
+      classifyAttachment({ name: resource.name, type: resource.media_type }) !== resource.kind ||
+      !Number.isSafeInteger(resource.size_bytes) || resource.size_bytes < 0) return "unsupported_type";
+  if (current.some((item) => item.resource?.id === resource.id)) return null;
   if (current.length >= MAX_ATTACHMENTS_PER_RUN) return "too_many";
-  if (resource.size_bytes > MAX_IMAGE_BYTES) return "too_large";
+  if (resource.size_bytes > (resource.kind === "image" ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES)) return "too_large";
   return current.reduce((sum, item) => sum + item.sizeBytes, resource.size_bytes) > MAX_TOTAL_BYTES ? "total_too_large" : null;
 }
 
@@ -121,6 +148,7 @@ export function formatAttachmentSize(sizeBytes: number): string {
   return `${(sizeBytes / (1024 * 1024)).toFixed(sizeBytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
 }
 
+// Snapshots retain their identity until an item in that conversation changes.
 export function createAttachmentDraftStore() {
   const empty: ComposerAttachment[] = [];
   const scopes = new Map<string, ComposerAttachment[]>();

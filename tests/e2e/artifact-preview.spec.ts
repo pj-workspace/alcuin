@@ -1,11 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { ARTIFACT_SANDBOX, artifactPreviewPolicy, buildArtifactPreview } from "../../apps/web/features/studio/artifacts/artifact-html";
+
+async function openPreviewHost(page: Page, body: string) {
+  // Give the sandbox a real parent origin, as it has when embedded in Studio.
+  const host = "http://localhost:3100/preview-test";
+  await page.route(host, (route) => route.fulfill({ contentType: "text/html", body }));
+  await page.goto(host);
+}
 
 test("HTML artifacts support local interaction while isolating parent and network access", async ({ page }) => {
   const networkRequests: string[] = [];
   page.on("request", (request) => { if (request.url().startsWith("https://artifact-external.invalid")) networkRequests.push(request.url()); });
-  await page.setContent('<main id="studio-private">Studio secret</main>');
+  await openPreviewHost(page, '<main id="studio-private">Studio secret</main>');
   await page.evaluate(({ builder, policy, sandbox }) => {
     const policyFunction = new Function(`return (${policy});`)();
     const build = new Function("artifactPreviewPolicy", `return (${builder});`)(policyFunction) as typeof buildArtifactPreview;
@@ -37,7 +44,7 @@ test("HTML artifacts support local interaction while isolating parent and networ
 });
 
 test("streaming HTML is visible without executing unfinished scripts", async ({ page }) => {
-  await page.setContent("<main>Studio</main>");
+  await openPreviewHost(page, "<main>Studio</main>");
   await page.evaluate(({ builder, policy, sandbox }) => {
     const policyFunction = new Function(`return (${policy});`)();
     const build = new Function("artifactPreviewPolicy", `return (${builder});`)(policyFunction) as typeof buildArtifactPreview;

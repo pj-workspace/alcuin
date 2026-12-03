@@ -1,12 +1,13 @@
+import { changeStudioPreferences } from "./studio-preferences";
 import { expect, test } from "@playwright/test";
 
 test("runs an approval-gated operation through its real adapter", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "mobile", "Covered by the focused mobile workspace test");
   test.setTimeout(60_000);
   await page.goto("/studio?thread=new");
-  await expect(page.getByRole("heading", { name: "Operations Copilot", level: 1, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What would you like to do?", exact: true })).toBeVisible();
 
-  const composer = page.getByPlaceholder("Message Operations Copilot…");
+  const composer = page.getByRole("textbox", { name: "Message input", exact: true });
   await composer.fill("Update this incident to monitoring");
   await composer.press("Enter");
   await expect(page.getByRole("button", { name: "Allow once", exact: true })).toBeVisible({ timeout: 15_000 });
@@ -16,22 +17,19 @@ test("runs an approval-gated operation through its real adapter", async ({ page 
   await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeVisible();
 });
 
-test("renders declarative extension blocks and routes forms through approval", async ({ page }, testInfo) => {
+test("renders declarative extension blocks and routes forms through approval", async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto("/studio?thread=new");
-  await expect(page.getByRole("heading", { name: "Operations Copilot", level: 1, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What would you like to do?", exact: true })).toBeVisible();
 
-  const composer = page.getByPlaceholder("Message Operations Copilot…");
+  const composer = page.getByRole("textbox", { name: "Message input", exact: true });
   await composer.fill("Find the active incident");
   await composer.press("Enter");
   await expect(page.locator(".conversation-pane")).toContainText("I reviewed the current record for INC-104", { timeout: 15_000 });
 
-  if (testInfo.project.name === "mobile") {
-    await page.getByRole("tab", { name: /^Canvas/ }).click();
-  } else {
-    await page.getByRole("button", { name: "Open canvas", exact: true }).click();
-  }
-  await page.getByRole("tab", { name: /^Blocks/ }).click();
+  await page.getByRole("button", { name: "Add content and tools", exact: true }).click();
+  await page.getByRole("group", { name: "Plugins", exact: true }).getByRole("button", { name: "Update incident", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Extensions", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Active record", { exact: true })).toBeVisible();
   await expect(page.getByText("Incident results", { exact: true })).toBeVisible();
   await expect(page.locator('[data-ui-block="ops-toolkit:incident-summary"] tbody')).toContainText("INC-104");
@@ -51,19 +49,20 @@ test("renders declarative extension blocks and routes forms through approval", a
 test("keeps the mobile workspace single-panel and supports dark theme", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "Mobile-only responsive assertion");
   await page.goto("/studio");
-  await expect(page.getByRole("heading", { name: "Operations Copilot", level: 1, exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message input", exact: true })).toBeVisible();
 
   await expect(page.locator(".sidebar")).toHaveClass(/sidebar-collapsed/);
   await expect(page.locator(".context-canvas")).toBeHidden();
   await expect(page.locator(".conversation-pane")).toBeVisible();
-  await page.getByRole("tab", { name: /^Canvas/ }).click();
+  await page.getByRole("button", { name: "Add content and tools", exact: true }).click();
+  await page.getByRole("group", { name: "Conversation", exact: true }).getByRole("button", { name: "Context", exact: true }).click();
   await expect(page.locator(".conversation-pane")).toBeHidden();
   await expect(page.locator(".context-canvas")).toBeVisible();
   await page.getByRole("tab", { name: "Chat" }).click();
   await expect(page.locator(".conversation-pane")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await changeStudioPreferences(page, "Toggle theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 });
 
@@ -71,15 +70,17 @@ test("switches the full workspace between English and Chinese and persists the l
   await page.goto("/studio");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 
-  await page.getByRole("button", { name: "Switch to Chinese" }).click();
+  await changeStudioPreferences(page, "Switch to Chinese");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-  await expect(page.getByPlaceholder("给 Operations Copilot 发消息…")).toBeVisible();
+  await expect(page.getByPlaceholder("输入消息…")).toBeVisible();
 
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-  await expect(page.getByPlaceholder("给 Operations Copilot 发消息…")).toBeVisible();
+  await expect(page.getByPlaceholder("输入消息…")).toBeVisible();
 
   await page.goto("/agents");
+  await expect(page.getByRole("heading", { name: "助手", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "自定义Operations Copilot", exact: true }).click();
   await expect(page.getByRole("heading", { name: "智能体构建器", exact: true })).toBeVisible();
   await page.goto("/runs");
   await expect(page.getByRole("heading", { name: "运行记录", exact: true })).toBeVisible();
@@ -236,14 +237,34 @@ test("creates, edits, uses, persists, and switches between Agents", async ({ pag
   const sourceName = `Release handbook ${suffix}`;
 
   await page.goto("/agents");
-  await page.locator(".wide-header").getByRole("button", { name: "New agent" }).click();
-  const dialog = page.getByRole("dialog", { name: "Create agent" });
-  await dialog.getByLabel("Agent name", { exact: true }).fill(draftName);
-  await expect(dialog.getByRole("textbox", { name: /^Agent slug/ })).toHaveValue(slug);
+  await page.getByRole("button", { name: "New assistant" }).click();
+  const dialog = page.getByRole("dialog", { name: "New assistant" });
+  const nameField = dialog.getByRole("textbox", { name: "Assistant name", exact: true });
+  await expect(nameField).toBeFocused();
+  await nameField.press("Escape");
+  const launcher = page.getByRole("button", { name: "New assistant" });
+  await expect(launcher).toBeFocused();
+  await launcher.click();
+  await nameField.fill(draftName);
+  await dialog.getByRole("textbox", { name: /How should it help/ }).fill("Flag open risks before recommending a release.");
+  await expect(dialog.getByRole("textbox", { name: "Assistant identifier" })).toBeHidden();
+  await dialog.locator("summary").filter({ hasText: "More options" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Assistant identifier" })).toHaveValue(slug);
   await dialog.getByLabel("Description", { exact: true }).fill("Coordinates governed release readiness.");
-  await dialog.getByRole("button", { name: "Create draft" }).click();
-
+  const posts: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await dialog.getByRole("button", { name: "Save and start chatting" }).click();
   await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/studio\?thread=new&agent=agt_/);
+  await expect(page.getByRole("textbox", { name: "Message input" })).toBeVisible();
+  expect(posts.filter(path => path === "/v1/agents")).toHaveLength(1);
+  expect(posts.filter(path => path === "/v1/threads" || path.endsWith("/publish"))).toEqual([]);
+  await page.goto("/agents");
+  await page.getByRole("link", { name: `Customize ${draftName}`, exact: true }).click();
+  await expect(page).toHaveURL(/\/agents\?edit=agt_/);
+  const editUrl = page.url();
   await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue(draftName);
   await expect(page.locator(".title-row .status-pill")).toHaveText("draft");
   await expect(page.locator(".title-row .version-badge")).toHaveCount(0);
@@ -274,22 +295,16 @@ test("creates, edits, uses, persists, and switches between Agents", async ({ pag
   await expect(knowledgeSearch).toHaveAttribute("aria-pressed", "true");
   await expect(knowledgeSearch).toContainText("Managed in Knowledge");
 
-  const publishResponsePromise = page.waitForResponse((response) =>
-    response.url().endsWith("/publish") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Use in Studio" }).click();
-  const publishedAgent = await (await publishResponsePromise).json() as { current_version_id: string };
-  await expect(page.locator(".title-row .status-pill")).toHaveText("published");
-  await expect(page.locator(".title-row .version-badge")).toHaveCount(0);
-  await page.getByRole("button", { name: "Identity", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue(publishedName);
-
-  await page.reload();
-  await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue(publishedName);
-  await expect(page.locator(".title-row .status-pill")).toHaveText("published");
-
-  await page.goto("/studio");
+  const entryRequests: string[] = [];
+  page.on("request", r => {
+    if (r.method() === "POST") entryRequests.push(new URL(r.url()).pathname);
+  });
+  await page.getByRole("button", { name: "Start a conversation", exact: true }).click();
+  await expect(page).toHaveURL(/\/studio\?thread=new&agent=agt_/);
+  await expect(page.getByRole("textbox", { name: "Message input" })).toBeVisible();
+  expect(entryRequests.filter(path => path === "/v1/threads" || path.endsWith("/publish"))).toEqual([]);
   await expect(page.getByRole("heading", { name: publishedName, exact: true })).toBeVisible();
-  const composer = page.getByPlaceholder(`Message ${publishedName}…`);
+  const composer = page.getByRole("textbox", { name: "Message input", exact: true });
   const firstRunResponsePromise = page.waitForResponse((response) =>
     /\/v1\/threads\/[^/]+\/runs$/.test(new URL(response.url()).pathname)
     && response.request().method() === "POST");
@@ -337,6 +352,15 @@ test("creates, edits, uses, persists, and switches between Agents", async ({ pag
   expect(knowledgeSnapshot.events.some((event) =>
     event.type === "citation.created" && String(event.payload.locator).startsWith("knowledge://"))).toBe(true);
 
+  await page.goto(editUrl);
+  await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue(publishedName);
+  await expect(page.locator(".title-row .status-pill")).toHaveText("draft");
+  await page.getByRole("button", { name: "Advanced options", exact: true }).click();
+  const publishResponsePromise = page.waitForResponse(response =>
+    response.url().endsWith("/publish") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Publish for embedding" }).click();
+  const publishedAgent = await (await publishResponsePromise).json() as { current_version_id: string };
+  await expect(page.locator(".title-row .status-pill")).toHaveText("published");
   await page.goto("/embed");
   const sessionResponsePromise = page.waitForResponse((response) =>
     response.url().endsWith("/v1/embed/sessions") && response.request().method() === "POST");
@@ -353,9 +377,45 @@ test("creates, edits, uses, persists, and switches between Agents", async ({ pag
   await expect.poll(() => embeddedAgent.evaluate((element) => element.shadowRoot?.textContent ?? ""))
     .toContain("I reviewed the current record for INC-104.");
 
-  await page.goto("/agents");
+  await page.goto(editUrl);
   await page.getByRole("combobox", { name: "Select agent" }).selectOption({ label: "Operations Copilot" });
   await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue("Operations Copilot");
   await page.getByRole("combobox", { name: "Select agent" }).selectOption({ label: publishedName });
   await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue(publishedName);
+});
+test("the agent builder selects the official OpenAI model and shows its image capability", async ({ page }) => {
+  await page.goto("/agents?edit=agt_operations");
+  await page.getByRole("button", { name: "Model", exact: true }).click();
+  const provider = page.getByLabel(/^Model provider/);
+  await expect(provider.locator('option[value="openai-compatible"]')).toContainText(/^OpenAI/);
+  await provider.selectOption("openai-compatible");
+  const model = page.getByRole("combobox", { name: "Model", exact: true });
+  await expect(model).toHaveValue("gpt-4.1-mini");
+  await expect(page.locator('#builder-model-choices option[value="gpt-5.4-mini"]')).toHaveCount(1);
+  await model.fill("gpt-5.4-mini");
+  await expect(page.getByText(/^Vision enabled/)).toBeVisible();
+  // Editing the form does not publish or issue a model call.
+  await expect(page.getByRole("button", { name: "Save changes", exact: true })).toBeEnabled();
+});
+
+test("assistant directory opens chats and keeps customization in browser history", async ({ page }) => {
+  await page.goto("/agents");
+  await expect(page.getByRole("heading", { name: "Assistants", exact: true })).toBeVisible();
+  const chat = page.getByRole("link", { name: "Chat with Operations Copilot", exact: true });
+  await chat.focus();
+  await chat.press("Enter");
+  await expect(page).toHaveURL(/\/studio\?thread=new&agent=agt_operations$/);
+  await expect(page.getByRole("textbox", { name: "Message input" })).toBeVisible();
+  await page.goBack();
+  await page.getByRole("link", { name: "Customize Operations Copilot", exact: true }).click();
+  await expect(page).toHaveURL(/\/agents\?edit=agt_operations$/);
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveValue("Operations Copilot");
+  await page.goBack();
+  await expect(chat).toBeVisible();
+  await page.goto("/agents?edit=missing");
+  await expect(page.getByRole("heading", { name: "Assistant unavailable" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: /^Agent name/ })).toHaveCount(0);
+  await page.getByRole("link", { name: "Back to assistants" }).click();
+  await expect(chat).toBeVisible();
 });

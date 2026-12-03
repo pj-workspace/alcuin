@@ -182,7 +182,7 @@ export function ArtifactCanvas({
     ? { eventId: departure.position.eventId, entry: departure.position.entry, settled } : null,
   [departure, displayedArtifact?.id, workspace.editorOpen, settled]);
 
-  if (!enabled) return <ArtifactEmpty title={t("Artifact canvas")} message={t("This Agent is configured for conversational output.")} />;
+  if (!enabled) return <ArtifactEmpty title={t("Artifact canvas")} message={t("This assistant replies in the conversation.")} />;
   if (!displayedArtifact && state.phase === "loading" && !workspace.refreshError) {
     return <div className="artifact-loading" role="status"><span className="micro-loader" />{t("Loading artifact…")}</div>;
   }
@@ -190,7 +190,7 @@ export function ArtifactCanvas({
     return <ArtifactEmpty title={t("Artifact unavailable")} message={workspace.refreshError ?? state.message ?? t("Unable to load artifact")} action={<button className="button secondary" onClick={workspace.reload}><RefreshCw size={13} />{t("Try again")}</button>} />;
   }
   if (!displayedArtifact) {
-    return <ArtifactEmpty title={t("Artifact canvas")} message={t("Structured output will appear here as the agent works.")} />;
+    return <ArtifactEmpty title={t("Artifact canvas")} message={t("Ask for a document or a web page in the conversation. You can edit it here.")} />;
   }
 
   const copy = async () => {

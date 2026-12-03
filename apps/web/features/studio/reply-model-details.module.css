@@ -1,0 +1,17 @@
+.receipt:not([hidden]) {
+  flex: 1 0 100%; min-width: 0; box-sizing: border-box; margin-block: 4px;
+  padding: 5px 11px; border-inline-start: 2px solid var(--line);
+  color: var(--muted); font: 400 13px/1.6 var(--font-ui); text-align: start;
+}
+.receipt dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px; margin: 0; }
+.receipt dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.receipt p { margin: 0; }
+.receipt div[role="alert"] { display: flex; align-items: center; gap: 8px; }
+.action:focus-visible, .receipt button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (pointer: coarse), (max-width: 600px) {
+  button.action, .receipt button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .receipt:not([hidden]) { animation: disclose 160ms ease-out; }
+}
+@keyframes disclose { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }

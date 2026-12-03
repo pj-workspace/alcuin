@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from alcuin_api.config import Settings
+from alcuin_api.run_profile import resolve_run_model_controls
 from alcuin_api.runtime import OpenAICompatibleRuntime, RuntimeRequest
-from alcuin_core.contracts import AgentDefinition, EventType
+from alcuin_core.contracts import AgentDefinition, EventType, RunCreate
 
 
 def _settings(**kwargs) -> Settings:
@@ -406,6 +409,147 @@ async def test_responses_budget_matches_reserved_context_output_tokens() -> None
         payloads=payloads,
     )
     assert payloads[0]["max_output_tokens"] == 16_384
+    assert "reasoning" not in payloads[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base_url, expected",
+    [
+        ("https://api.openai.com/v1", None),
+        ("https://gateway.example/v1", "high"),
+    ],
+)
+async def test_mini_chat_fallback_respects_endpoint_capabilities(base_url, expected):
+    from alcuin_api.human_input import human_question_tool
+    from alcuin_api.tools import ToolExecutor, ToolRegistry
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        payload = json.loads(request.content)
+        assert payload.get("reasoning_effort") == expected
+        assert payload["tools"]
+        return httpx.Response(
+            200,
+            text=_sse(
+                {"choices": [{"delta": {"content": "Done"}, "finish_reason": "stop"}]}
+            ),
+        )
+
+    runtime = OpenAICompatibleRuntime(
+        _settings(openai_base_url=base_url),
+        httpx.MockTransport(handler),
+        ToolExecutor(ToolRegistry([human_question_tool()])),
+    )
+    request = replace(
+        _request(provider="openai-compatible", model="gpt-4.1-mini"), interactive=True
+    )
+    events = [event async for event in runtime.stream(request)]
+    assert any(event.type is EventType.MESSAGE_DELTA for event in events)
+
+
+def test_official_mini_defaults_to_disabled_reasoning_and_preserves_custom_gateways() -> (
+    None
+):
+    definition = _request(provider="openai-compatible", model="gpt-4.1-mini").definition
+    settings = _settings()
+    assert settings.provider("openai-compatible").models[0].reasoning_efforts == (
+        "none",
+    )
+    assert (
+        resolve_run_model_controls(
+            settings, definition, RunCreate(input="Hello", thinking=True)
+        )[1]
+        == "none"
+    )
+    with pytest.raises(HTTPException) as error:
+        resolve_run_model_controls(
+            settings, definition, RunCreate(input="Hello", reasoning_effort="high")
+        )
+    assert error.value.status_code == 422
+    gateway = _settings(openai_base_url="https://gateway.example/v1")
+    assert (
+        resolve_run_model_controls(gateway, definition, RunCreate(input="Hello"))[1]
+        == "high"
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint, official",
+    [
+        ("https://api.openai.com:443/v1", True),
+        ("http://api.openai.com/v1", False),
+        ("https://api.openai.com:444/v1", False),
+        ("https://user@api.openai.com/v1", False),
+    ],
+)
+def test_official_openai_endpoint_catalog(endpoint, official):
+    provider = _settings(openai_base_url=endpoint).provider("openai-compatible")
+    assert (provider.model("gpt-5.4-mini") is not None) is official
+
+
+def test_gpt54_mini_catalog_and_default_profile():
+    settings = _settings()
+    provider = settings.provider("openai-compatible")
+    assert provider.default_model == "gpt-4.1-mini"
+    model = provider.model("gpt-5.4-mini")
+    assert model.input_modalities == ("text", "image")
+    assert model.reasoning_efforts == ("none", "low", "medium", "high", "xhigh")
+    assert model.public()["default_reasoning_effort"] == "none"
+    custom = _settings(openai_base_url="https://gateway.example/v1")
+    assert custom.provider("openai-compatible").model(model.id) is None
+    assert (
+        len(_settings(openai_model=model.id).provider("openai-compatible").models) == 1
+    )
+    definition = _request(
+        provider="openai-compatible", model=provider.default_model
+    ).definition
+    assert resolve_run_model_controls(
+        settings,
+        definition,
+        RunCreate(input="Hi", model_override=model.id),
+        ({"kind": "image"},),
+    ) == (model.id, "none")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+@pytest.mark.parametrize("effort", ["none", "high", "xhigh"])
+async def test_gpt54_mini_wire_parameters(protocol, effort):
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["model"] == "gpt-5.4-mini"
+        assert "max_tokens" not in payload
+        if protocol == "responses":
+            assert request.url.path == "/v1/responses"
+            assert payload["reasoning"] == {"effort": effort}
+            assert payload["max_output_tokens"] == 16_384
+            return httpx.Response(
+                200,
+                text=_sse(
+                    {"type": "response.output_text.delta", "delta": "Done"},
+                    {"type": "response.completed"},
+                ),
+            )
+        assert request.url.path == "/v1/chat/completions"
+        assert payload["reasoning_effort"] == effort
+        assert payload["max_completion_tokens"] == 16_384
+        return httpx.Response(
+            200,
+            text=_sse(
+                {"choices": [{"delta": {"content": "Done"}, "finish_reason": "stop"}]}
+            ),
+        )
+
+    runtime = OpenAICompatibleRuntime(
+        _settings(provider_mode=protocol), httpx.MockTransport(handler)
+    )
+    request = replace(
+        _request(provider="openai-compatible", model="gpt-5.4-mini"),
+        reasoning_effort=effort,
+    )
+    events = [event async for event in runtime.stream(request)]
+    assert any(event.type is EventType.MESSAGE_DELTA for event in events)
 
 
 def test_small_context_windows_scale_only_implicit_reserves() -> None:
@@ -428,3 +572,43 @@ def test_small_context_windows_scale_only_implicit_reserves() -> None:
             context_reserved_output_tokens=8192,
             context_reserved_tool_tokens=0,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+async def test_deepseek_flash_max_uses_protocol_specific_wire_shape(protocol):
+    payloads = []
+
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        if protocol == "responses":
+            return httpx.Response(200, text=_sse(
+                {"type": "response.output_text.delta", "delta": "Done"}, {"type": "response.completed"}))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "Done"}, "finish_reason": "stop"}]}))
+
+    settings = _settings(deepseek_protocol=protocol)
+    runtime = OpenAICompatibleRuntime(settings, httpx.MockTransport(handler))
+    model = "deepseek-v4-flash"
+    request = replace(_request(model=model), reasoning_effort="max")
+    assert resolve_run_model_controls(settings, request.definition, RunCreate(input="Hi", reasoning_effort="max")) == (model, "max")
+    events = [event async for event in runtime.stream(request)]
+    assert events[-1].type is EventType.RUN_COMPLETED
+    assert events[-1].payload["mode"] == "provider"
+    assert payloads[0]["model"] == model
+    if protocol == "responses":
+        assert payloads[0]["reasoning"] == {"effort": "max"}
+        assert "thinking" not in payloads[0] and "reasoning_effort" not in payloads[0]
+    else:
+        assert payloads[0]["thinking"] == {"type": "enabled"}
+        assert payloads[0]["reasoning_effort"] == "max"
+
+
+def test_catalog_default_is_supported_even_when_high_is_unavailable(monkeypatch):
+    settings = _settings()
+    model = "deepseek-v4-flash"
+    provider = settings.provider("deepseek")
+    subset = replace(provider.model(model), reasoning_efforts=("none", "low"), compatible_reasoning_efforts=())
+    monkeypatch.setattr(Settings, "provider", lambda self, provider_id: replace(provider, models=(subset,)))
+    assert subset.public()["default_reasoning_effort"] == "low"
+    assert resolve_run_model_controls(settings, _request(model=model).definition, RunCreate(input="Hi")) == (model, "low")

@@ -285,7 +285,7 @@ export function useTaskSession({
     }
   }, [commit, connect]);
 
-  const intervene = useCallback(async (message: string) => {
+  const intervene = useCallback(async (message: string, onAccepted?: () => void) => {
     const task = stateRef.current.projection.task;
     const value = message.trim();
     if (!task || !value) return null;
@@ -310,6 +310,7 @@ export function useTaskSession({
         expected_status: canonical.status,
         message: value,
       });
+      onAccepted?.();
       assertCurrent();
       commit({ type: "snapshot.received", task: snapshot });
       commit({ type: "command.acknowledged", commandId });
@@ -336,8 +337,9 @@ export function useTaskSession({
   const createTask = useCallback(async (
     goal: string,
     autoStart = true,
-    profile: Pick<TaskCreate, "model_override" | "reasoning_effort"> = {},
+    profile: Pick<TaskCreate, "provider_override" | "model_override" | "reasoning_effort"> = {},
     steps?: TaskCreate["steps"],
+    onAccepted?: () => void,
   ) => {
     const value = goal.trim();
     if (!value) throw new Error("Task goal is required");
@@ -359,6 +361,7 @@ export function useTaskSession({
         steps: steps ?? [{ title, description: value }],
         ...profile,
       });
+      onAccepted?.();
       assertCurrent();
       generationRef.current += 1;
       stopStream();

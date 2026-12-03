@@ -8,6 +8,38 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _official_endpoint(base_url: str, hostname: str) -> bool:
+    try:
+        endpoint = urlsplit(base_url)
+    except ValueError:
+        return False
+    return endpoint.scheme == "https" and endpoint.netloc.lower() in {
+        hostname, f"{hostname}:443",
+    }
+
+
+def _is_official_openai(base_url: str) -> bool:
+    return _official_endpoint(base_url, "api.openai.com")
+
+
+def _is_official_deepseek(base_url: str) -> bool:
+    return _official_endpoint(base_url, "api.deepseek.com")
+
+
+GPT54_MINI_IDS = {"gpt-5.4-mini", "gpt-5.4-mini-2026-03-17"}
+
+
+def _openai_reasoning_efforts(base_url: str, model: str) -> tuple[str, ...]:
+    if _is_official_openai(base_url) and model in {
+        "gpt-4.1-mini",
+        "gpt-4.1-mini-2025-04-14",
+    }:
+        return ("none",)
+    if _is_official_openai(base_url) and model in GPT54_MINI_IDS:
+        return ("none", "low", "medium", "high", "xhigh")
+    return ("none", "low", "medium", "high")
+
+
 @dataclass(frozen=True)
 class ProviderModelConfig:
     id: str
@@ -15,6 +47,14 @@ class ProviderModelConfig:
     tier: str
     input_modalities: tuple[str, ...]
     reasoning_efforts: tuple[str, ...]
+    compatible_reasoning_efforts: tuple[str, ...] = ()
+    preferred_reasoning_effort: str = "high"
+
+    @property
+    def default_reasoning_effort(self) -> str:
+        if self.preferred_reasoning_effort in self.reasoning_efforts:
+            return self.preferred_reasoning_effort
+        return self.reasoning_efforts[-1]
 
     def public(self) -> dict[str, object]:
         return {
@@ -23,6 +63,7 @@ class ProviderModelConfig:
             "tier": self.tier,
             "input_modalities": list(self.input_modalities),
             "reasoning_efforts": list(self.reasoning_efforts),
+            "default_reasoning_effort": self.default_reasoning_effort,
         }
 
 
@@ -37,20 +78,24 @@ class ProviderConfig:
     models: tuple[ProviderModelConfig, ...]
 
     @property
+    def is_official_openai(self) -> bool:
+        return self.id == "openai-compatible" and _is_official_openai(self.base_url)
+
+    @property
     def supports_official_media(self) -> bool:
-        if self.id != "openai-compatible" or not self.api_key:
-            return False
-        try:
-            endpoint = urlsplit(self.base_url)
-        except ValueError:
-            return False
-        return endpoint.scheme == "https" and endpoint.netloc.lower() in {
-            "api.openai.com", "api.openai.com:443",
-        }
+        return self.is_official_openai and bool(self.api_key)
 
     @property
     def realtime_voice(self) -> bool:
         return self.supports_official_media
+
+    def defaults_to_no_reasoning(self, model_id: str) -> bool:
+        return self.is_official_openai and model_id in GPT54_MINI_IDS
+
+    def allows_openai_reasoning(self, model_id: str, effort: str) -> bool:
+        if effort == "none":
+            return self.defaults_to_no_reasoning(model_id)
+        return effort in _openai_reasoning_efforts(self.base_url, model_id)
 
     def model(self, model_id: str) -> ProviderModelConfig | None:
         return next((model for model in self.models if model.id == model_id), None)
@@ -77,6 +122,7 @@ class Settings(BaseSettings):
     realtime_model: str = "gpt-realtime-2.1-mini"
     realtime_transcription_model: str = "gpt-transcribe"
     openai_model: str = "gpt-4.1-mini"
+    openai_image_models: list[str] | None = None
     provider_mode: str = Field(
         default="responses", pattern="^(responses|chat_completions)$"
     )
@@ -208,27 +254,33 @@ class Settings(BaseSettings):
     def provider(self, provider_id: str) -> ProviderConfig:
         if provider_id == "deepseek":
             reasoning_efforts = ("none", "low", "medium", "high")
+            official = _is_official_deepseek(self.deepseek_base_url)
+            native_efforts = ("none", "low", "high", "max") if official else reasoning_efforts
+            compatible_efforts = ("medium",) if official else ()
             models = [
                 ProviderModelConfig(
                     id="deepseek-v4-flash-vision-exp",
                     label="DeepSeek Vision Flash",
                     tier="vision",
                     input_modalities=("text", "image"),
-                    reasoning_efforts=reasoning_efforts,
+                    reasoning_efforts=native_efforts,
+                    compatible_reasoning_efforts=compatible_efforts,
                 ),
                 ProviderModelConfig(
                     id="deepseek-v4-flash",
                     label="DeepSeek Flash",
                     tier="flash",
                     input_modalities=("text",),
-                    reasoning_efforts=reasoning_efforts,
+                    reasoning_efforts=native_efforts,
+                    compatible_reasoning_efforts=compatible_efforts,
                 ),
                 ProviderModelConfig(
                     id="deepseek-v4-pro",
                     label="DeepSeek Pro",
                     tier="pro",
                     input_modalities=("text",),
-                    reasoning_efforts=reasoning_efforts,
+                    reasoning_efforts=native_efforts,
+                    compatible_reasoning_efforts=compatible_efforts,
                 ),
             ]
             if not any(model.id == self.deepseek_model for model in models):
@@ -253,21 +305,37 @@ class Settings(BaseSettings):
                 input_modalities=default_model.input_modalities,
                 models=tuple(models),
             )
-        default_model = ProviderModelConfig(
-            id=self.openai_model,
-            label=self.openai_model,
-            tier="standard",
-            input_modalities=("text", "image"),
-            reasoning_efforts=("none", "low", "medium", "high"),
-        )
+        model_ids = [self.openai_model]
+        if (
+            _is_official_openai(self.openai_base_url)
+            and "gpt-5.4-mini" not in model_ids
+        ):
+            model_ids.append("gpt-5.4-mini")
+        models = [
+            ProviderModelConfig(
+                id=model_id,
+                label=model_id,
+                tier="standard",
+                preferred_reasoning_effort=("none" if _is_official_openai(self.openai_base_url) and model_id in GPT54_MINI_IDS else "high"),
+                input_modalities=(
+                    ("text", "image")
+                    if self.openai_image_models is None or model_id in self.openai_image_models
+                    else ("text",)
+                ),
+                reasoning_efforts=_openai_reasoning_efforts(
+                    self.openai_base_url, model_id
+                ),
+            )
+            for model_id in model_ids
+        ]
         return ProviderConfig(
             id="openai-compatible",
             api_key=self.openai_api_key,
             base_url=self.openai_base_url,
             default_model=self.openai_model,
             protocol=self.provider_mode,
-            input_modalities=default_model.input_modalities,
-            models=(default_model,),
+            input_modalities=models[0].input_modalities,
+            models=tuple(models),
         )
 
     def provider_statuses(self) -> list[dict[str, object]]:

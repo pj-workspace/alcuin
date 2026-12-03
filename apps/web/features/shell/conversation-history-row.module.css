@@ -1,0 +1,57 @@
+.row { position: relative; min-width: 0; }
+.row :global(.thread-row) { padding-inline-end: 34px; }
+.rename, .editor button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+.rename {
+  position: absolute;
+  inset-inline-end: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+.row:hover .rename, .row:focus-within .rename, .rename[data-saved="true"] { opacity: 1; }
+.rename:hover, .editor button:hover { color: var(--ink); background: var(--panel-hover); }
+.editor { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px; min-height: 34px; }
+.editor input {
+  min-width: 0;
+  width: 100%;
+  height: 30px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface-strong);
+}
+.editor input:focus-visible, .row button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.editor button[aria-disabled="true"] { opacity: .45; }
+.editor p { grid-column: 1 / -1; margin: 2px 4px 6px; font-size: 12px; overflow-wrap: anywhere; color: var(--ink); }
+.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .rename { transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease; }
+  .editor { animation: edit-in 160ms ease-out; }
+  @keyframes edit-in { from { opacity: .55; transform: translateX(-2px); } }
+}
+
+@media (hover: none), (max-width: 820px) {
+  .rename { opacity: 1; inset-inline-end: 0; }
+  .row :global(.thread-row) { min-height: 44px; padding-inline-end: 46px; }
+  .rename, .editor button { width: 44px; height: 44px; }
+  .editor input { height: 44px; font-size: 16px; }
+}
+
+@media (max-width: 820px) {
+  .rename { display: none; }
+  .row :global(.thread-row) { padding-inline-end: 9px; }
+}

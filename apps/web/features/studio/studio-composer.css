@@ -1,0 +1,166 @@
+.composer-writing-field { position: relative; min-width: 0; }
+.composer.studio-composer {
+  border-radius: 23px;
+  border-color: color-mix(in srgb, var(--ink) 17%, var(--surface-strong));
+  background: var(--surface-strong);
+  box-shadow: 0 2px 5px color-mix(in srgb, var(--ink) 3%, transparent), 0 10px 28px -18px color-mix(in srgb, var(--ink) 20%, transparent);
+}
+.composer.studio-composer.running::after {
+  width: 100%;
+  background-size: 38% 100%;
+  background-repeat: no-repeat;
+  animation-name: studio-composer-progress;
+  pointer-events: none;
+}
+@keyframes studio-composer-progress {
+  from { background-position: -62% 0; }
+  to { background-position: 162% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer.studio-composer.running::after { animation: none; background-position: center; }
+}
+.composer.studio-composer.focused,
+.composer.studio-composer:focus-within {
+  border-color: color-mix(in srgb, var(--ultramarine) 45%, var(--line));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ultramarine) 9%, transparent), 0 12px 32px -16px color-mix(in srgb, var(--ink) 22%, transparent);
+}
+.studio-composer .composer-writing-field > textarea::placeholder { color: color-mix(in srgb, var(--muted) 91%, var(--ink)); }
+.studio-composer .composer-tool,
+.studio-composer .live-voice-launch {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.studio-composer .composer-tool:hover:enabled,
+.studio-composer .live-voice-launch:hover:enabled { background: var(--line-soft); color: var(--ink); }
+.studio-composer .send-button { width: 36px; height: 36px; border-radius: 50%; }
+.studio-composer .send-button:enabled:not(.stop-button) {
+  background: var(--ultramarine);
+  color: var(--surface-strong);
+}
+.studio-composer .composer-send-group { gap: 5px; }
+.studio-composer :is(button, summary, select):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (min-width: 701px) {
+  .studio-composer .composer-tools { gap: 6px; }
+
+}
+@media (max-width: 700px) {
+  .studio-composer :is(.send-button, .composer-tool, .live-voice-launch) { width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer.studio-composer,
+  .studio-composer .composer-writing-field > textarea, .studio-composer .send-button { transition: none; }
+  .studio-composer .send-button:enabled:is(:hover, :active) { transform: none; }
+}
+
+
+.studio-composer .composer-plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 8px;
+  min-height: 32px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--ultramarine-soft);
+  color: var(--ultramarine);
+  font-size: 12px;
+}
+.studio-composer .composer-plan-chip:disabled { opacity: .6; }
+@media (max-width: 700px) {
+  .studio-composer .composer-plan-chip { min-height: 44px; }
+}
+
+
+.studio-composer .composer-send-group { min-width: 0; flex-shrink: 1; }
+.studio-composer .composer-tools { flex: 0 0 auto; }
+.studio-composer .composer-tool[aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--line); }
+.studio-composer .send-button:disabled:not(.stop-button) {
+  opacity: 1;
+  background: var(--panel);
+  color: var(--muted);
+}
+.studio-composer .live-voice-launch { flex-shrink: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .studio-composer :is(.composer-tool, .live-voice-launch) {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+}
+
+/* A short draft shares one baseline with its controls. Paragraphs take the full writing width. */
+.composer.studio-composer .composer-line {
+  display: grid;
+  position: relative;
+  --composer-text-inset: 4px;
+  --composer-writing-font: 400 16px/24px var(--font-ui);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 4px;
+  padding: 6px;
+}
+.composer-line > .composer-writing-field { align-self: center; display: block; }
+.composer.studio-composer .composer-line .composer-writing-field > textarea {
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 7px var(--composer-text-inset);
+  font: var(--composer-writing-font);
+}
+.composer.studio-composer .composer-line .composer-writing-field:has(> button) > textarea { padding-inline-end: 46px; }
+.composer-line > .composer-writing-field[data-wide] {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  padding: 3px 8px 0;
+}
+.composer-line > .composer-writing-field[data-wide] + .composer-send-group { grid-column: 3; }
+.studio-composer .composer-line > .composer-tools,
+.studio-composer .composer-line > .composer-send-group { align-items: center; min-height: 38px; }
+.studio-composer .composer-plan-chip { margin: 8px 10px 0; }
+.studio-composer .composer-line button.composer-tool:has(.composer-tool-label) {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.studio-composer .composer-line .composer-tool:hover:enabled { background: var(--panel-hover); color: var(--ink); }
+.composer-line .composer-tool-label { display: none; }
+@media (max-width: 700px) {
+  .composer.studio-composer .composer-line { padding: 3px; gap: 1px; }
+  .composer.studio-composer.awaiting-answer { display: block; }
+  .studio-composer .composer-line > .composer-send-group { gap: 0; }
+  .studio-composer .composer-line button.composer-tool:has(.composer-tool-label) { width: 44px; height: 44px; }
+  .composer.studio-composer .composer-line .composer-writing-field > textarea { min-height: 44px; padding-block: 10px; }
+}
+
+.composer-image-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 12px 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.composer-image-recovery > svg { flex: none; }
+.composer-image-recovery button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (pointer: coarse) {
+  .composer-image-recovery button { min-height: 44px; }
+}

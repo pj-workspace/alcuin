@@ -756,3 +756,41 @@ def test_startup_recovery_atomically_fails_only_interrupted_runs(store: Postgres
         "A new user-requested Run after recovery",
     )
     assert resumed["status"] == "queued"
+
+
+@pytest.mark.parametrize("terminal", ["completed", "cancelled"])
+def test_followup_checks_latest_run_under_thread_lock(store: PostgresStore, terminal: str) -> None:
+    run = create_run(store)
+    workspace, thread, version = "ws_demo", run["thread_id"], run["agent_version_id"]
+
+    def followup(predecessor: str) -> dict[str, Any]:
+        return store.create_run(workspace, thread, version, "Change direction", followup_to_run_id=predecessor)
+
+    with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
+        followup(run["id"])
+    if terminal == "cancelled":
+        store.request_run_cancel(workspace, run["id"])
+    store.finalize_run_with_event(workspace, run["id"], terminal, "", 0, f"run.{terminal}", {})
+
+    add_workspace(store, "ws_other")
+    other_agent = store.create_agent("ws_other", AgentCreate(slug="foreign-agent", definition=definition("Foreign agent")))
+    other_thread = store.create_thread("ws_other", other_agent["id"], "Foreign", {})
+    other = store.create_run("ws_other", other_thread["id"], other_agent["current_version_id"], "foreign")
+    with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
+        followup(other["id"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(followup, run["id"]) for _ in range(2)]
+    successes = [future.result() for future in futures if future.exception() is None]
+    failures = [future.exception() for future in futures if future.exception() is not None]
+    assert len(successes) == len(failures) == 1
+    assert isinstance(failures[0], RepositoryConflict)
+    assert successes[0]["input"] == "Change direction"
+    assert store.list_messages(workspace, thread)[-1]["parts"] == [
+        {"type": "text", "text": "Change direction"}, {"type": "followup", "run_id": run["id"]},
+    ]
+    successor = successes[0]["id"]
+    store.finalize_run_with_event(workspace, successor, "failed", "", 0, "run.failed", {})
+    for unavailable in (run["id"], successor):
+        with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
+            followup(unavailable)

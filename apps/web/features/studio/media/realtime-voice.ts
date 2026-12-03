@@ -41,6 +41,7 @@ function dispose(call: Call) {
 
 export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
   const active = useRef<Call | null>(null);
+  const getMicrophoneStream = useCallback(() => active.current?.mic, []);
   const [status, setStatus] = useState<Status>("idle");
   const [session, setSession] = useState<{ startedAt: string; model: string } | null>(null);
   const [muted, setMuted] = useState(false);
@@ -145,7 +146,8 @@ export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
         if (event?.type === "error" && event.error?.code === "response_cancel_not_active" &&
             call.cancelRequests.delete(event.error.event_id)) return;
         if (event?.type === "error") { finish(call, "connection_failed"); return; }
-        call.events = receiveRealtimeEvent(call.events, event);
+        const micEnabled = tracks.some((track) => track.enabled && track.readyState !== "ended");
+        call.events = receiveRealtimeEvent(call.events, event, micEnabled && !call.recovering);
         if (call.audio && call.audio.muted !== call.events.playbackMuted) call.audio.muted = call.events.playbackMuted;
         setEvents(call.events);
       };
@@ -194,5 +196,5 @@ export function useRealtimeVoice(audioRef: RefObject<HTMLAudioElement | null>) {
   }, []);
   const canInterrupt = status === "connected" && Boolean(events.generating || events.playing);
   const userSpeaking = status === "connected" && !muted && events.speakingItem !== null;
-  return { status, session, userSpeaking, canInterrupt, interrupt, activity: events.activity, transcript, completedTranscript, muted, error, start, end, toggleMute };
+  return { status, session, getMicrophoneStream, speechInterruptedReply: events.speechInterruptedReply, userSpeaking, canInterrupt, interrupt, activity: events.activity, transcript, completedTranscript, muted, error, start, end, toggleMute };
 }

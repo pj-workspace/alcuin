@@ -159,7 +159,7 @@ class HumanInputStorage:
                 "duration_ms": 0,
             })
         return {"task_id": link["task_id"] if link else None, "id": input_id, "run_id": run_id, "workspace_id": workspace_id, "status": status,
-                "question": question, "answer": answer, "continuation": continuation}
+                "question": question, "answer": answer, "answered_at": answered_at, "continuation": continuation}
 
     def list_thread_input_events(self, workspace_id: str, thread_id: str, run_ids: list[str]) -> list[dict]:
         ids = list(dict.fromkeys(run_ids))
@@ -175,7 +175,7 @@ class HumanInputStorage:
               AND e.type IN ('input.required', 'input.answered') ORDER BY e.run_id, e.sequence LIMIT 400""",
             (workspace_id, thread_id, *ids),
         )
-        return [self._citation_event_projection(row) for row in rows]
+        return [self._execution_event_projection(row) for row in rows]
 
     def list_thread_input_answers(self, workspace_id: str, thread_id: str) -> list[dict]:
         rows = self._all(

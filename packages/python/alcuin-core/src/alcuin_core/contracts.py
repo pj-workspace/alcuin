@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 from .customization import AgentRuleBinding, AgentSkillBinding
 
@@ -52,6 +53,8 @@ class ReasoningEffort(StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+    XHIGH = "xhigh"
+    MAX = "max"
 
 
 class ModelBinding(StrictModel):
@@ -119,8 +122,16 @@ class AgentVersionCreate(StrictModel):
 
 
 class MessageSearchRequest(StrictModel):
+    thread_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[^\x00]+$", strict=True)
     quotable_only: bool = Field(default=False, strict=True)
     query: str = Field(min_length=1, max_length=200)
+
+    @field_validator("thread_id")
+    @classmethod
+    def require_supplied_thread_id(cls, value: str | None) -> str:
+        if value is None or not value.strip():
+            raise ValueError("thread_id must identify a thread when supplied")
+        return value
 
 
 class MessageReferenceInput(StrictModel):
@@ -152,6 +163,22 @@ class MessageReference(MessageReferenceInput):
         return self
 
 
+QUESTION_REVISION_EXCERPT_CHARS = 240
+
+
+class QuestionRevision(StrictModel):
+    type: Literal["question_revision"] = "question_revision"
+    run_id: str = Field(min_length=1, max_length=200, strict=True)
+    excerpt: str = Field(min_length=1, max_length=QUESTION_REVISION_EXCERPT_CHARS, strict=True)
+
+    @classmethod
+    def from_question(cls, run_id: str, question: str) -> "QuestionRevision":
+        excerpt = " ".join(question.split())
+        if len(excerpt) > QUESTION_REVISION_EXCERPT_CHARS:
+            excerpt = excerpt[:QUESTION_REVISION_EXCERPT_CHARS - 1] + "…"
+        return cls(run_id=run_id, excerpt=excerpt)
+
+
 class MessageReferenceContext(StrictModel):
     reference: MessageReference
     before: str = Field(max_length=800)
@@ -172,10 +199,29 @@ class MessageSearchResult(StrictModel):
 
 
 class ThreadCreate(StrictModel):
-    agent_id: str
+    agent_id: str | None = None
     agent_version_id: str | None = None
     title: str | None = Field(default=None, max_length=120)
     context: dict[str, Any] = Field(default_factory=dict)
+
+
+class ThreadBranchCreate(StrictModel):
+    run_id: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class ThreadTitleUpdate(StrictModel):
+    title: str = Field(min_length=1, max_length=120)
+    expected_title: str
+
+    @field_validator("title")
+    @classmethod
+    def single_line_title(cls, value: str) -> str:
+        if not value.strip() or any(
+            unicodedata.category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in value
+        ):
+            raise ValueError("Provide a non-empty, single-line title")
+        return value.strip()
 
 
 class AttachmentDocumentMetadata(StrictModel):
@@ -437,13 +483,16 @@ class AttachmentPassage(PassageReferenceInput):
 
 
 class RunCreate(StrictModel):
+    revises_run_id: str | None = Field(default=None, min_length=1, max_length=200, strict=True)
+    followup_to_run_id: str | None = Field(default=None, min_length=1, max_length=200)
     message_references: list[MessageReferenceInput] = Field(default_factory=list, max_length=4)
-    passage_reference: PassageReferenceInput | None = None
     citation_references: list[CitationReferenceInput] = Field(default_factory=list, max_length=4)
+    passage_reference: PassageReferenceInput | None = None
     input: str = Field(default="", max_length=40_000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)
     artifact_references: list[ArtifactReferenceInput] = Field(default_factory=list, max_length=1)
     thinking: bool | None = None
+    provider_override: Literal["deepseek", "openai-compatible"] | None = None
     model_override: str | None = Field(
         default=None,
         min_length=1,
@@ -451,10 +500,17 @@ class RunCreate(StrictModel):
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
     )
     reasoning_effort: ReasoningEffort | None = None
+    web_query: str | None = Field(default=None, min_length=1, max_length=500)
     requested_tool: RequestedToolCall | None = None
 
     @model_validator(mode="after")
     def validate_content(self) -> "RunCreate":
+        if self.revises_run_id is not None and (not self.input.strip() or self.requested_tool or self.followup_to_run_id):
+            raise ValueError("question revisions require explicit text in a regular run")
+        if self.web_query is not None and (not self.web_query.strip() or not self.input.strip() or self.requested_tool):
+            raise ValueError("web_query requires a standalone query and a regular text message")
+        if self.followup_to_run_id is not None and (not self.input.strip() or self.requested_tool):
+            raise ValueError("follow-ups require explicit text in a regular run")
         if self.message_references:
             if not self.input.strip() or self.requested_tool:
                 raise ValueError("message references require an explicit question in a regular run")
@@ -521,6 +577,13 @@ class ExecutionEvent(StrictModel):
     payload: dict[str, Any]
 
 
+PUBLIC_RUN_FAILURE_CODES = (
+    "provider_output_limit", "provider_content_filtered", "provider_empty_output",
+    "provider_incomplete_stream", "provider_response_failed", "runtime_interrupted",
+    "input_resume_failed", "approval_resume_failed", "tool_failed",
+)
+
+
 class ThreadDetail(StrictModel):
     """Conversation log with a bounded recent-source projection, not full Run traces."""
 
@@ -530,6 +593,8 @@ class ThreadDetail(StrictModel):
     citation_events: list[ExecutionEvent] = Field(default_factory=list, max_length=6_400)
     approval_events: list[ExecutionEvent] = Field(default_factory=list, max_length=6_400)
     input_events: list[ExecutionEvent] = Field(default_factory=list, max_length=400)
+    failure_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
+    web_lookup_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode="after")
     def validate_citation_scope(self) -> "ThreadDetail":
@@ -545,6 +610,20 @@ class ThreadDetail(StrictModel):
             for event in self.approval_events
         ):
             raise ValueError("Thread decisions must contain only this Thread's approval records")
+        failed_ids = {run.get("id") for run in self.runs if run.get("status") == "failed"}
+        seen_failures = set()
+        for event in self.failure_events:
+            payload = event.payload
+            if (event.type != EventType.RUN_FAILED or event.run_id not in failed_ids
+                    or event.run_id in seen_failures or payload.keys() - {"code", "external_tool_results"}
+                    or ("code" in payload and payload["code"] not in PUBLIC_RUN_FAILURE_CODES)
+                    or ("external_tool_results" in payload and payload["external_tool_results"] != "verification_required")):
+                raise ValueError("Invalid Thread failure receipt")
+            seen_failures.add(event.run_id)
+        if any(event.type != EventType.TOOL_COMPLETED or event.run_id not in run_ids
+               or event.payload.get("source") != "user_web_query" or event.payload.get("tool") != "web.search"
+               for event in self.web_lookup_events):
+            raise ValueError("Web lookup receipts must belong to an explicit search in this thread")
         if any(event.type not in {EventType.INPUT_REQUIRED, EventType.INPUT_ANSWERED} or event.run_id not in run_ids for event in self.input_events):
             raise ValueError("Thread questions must contain only this Thread's input records")
         return self

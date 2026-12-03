@@ -1,15 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useGSAP } from "@gsap/react";
-import gsap from "gsap";
-import { Check, MessageCircleQuestion } from "lucide-react";
+import { ArrowRight, Check, CircleMinus, MessageCircleQuestion, PencilLine } from "lucide-react";
 import { useI18n } from "@/shared/lib/i18n";
 import type { RunStatus } from "@alcuin/contracts";
 import { EMPTY_QUESTION_DRAFT, questionDraftStore, validQuestionDraftScope, type QuestionDraftScope } from "./question-draft";
 import type { QuestionRecord } from "./question-model";
 
-gsap.registerPlugin(useGSAP);
+import "./interaction-card.css";
 
 type QuestionCardProps = {
   record: QuestionRecord;
@@ -46,9 +44,17 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer }: QuestionCardPr
   const pending = record.state === "pending";
   const draft = useSyncExternalStore(subscribe, () => scope && pending ? questionDraftStore.read(scope, record) : EMPTY_QUESTION_DRAFT, serverDraft);
   const answer = scope ? draft.answer : localAnswer;
+  const [editorRequested, setEditorRequested] = useState(false);
+  const hasOptions = record.options.length > 0;
+  const showEditor = !hasOptions || editorRequested || draft.persistence === "unavailable" ||
+    Boolean(answer && !record.options.includes(answer));
+  useEffect(() => {
+    if (editorRequested) answerField.current?.focus({ preventScroll: true });
+  }, [editorRequested]);
   const restored = Boolean(scope && answer && !edited);
   const editAnswer = (value: string, source: "typed" | "option") => {
     setEdited(true);
+    if (source === "typed") setEditorRequested(true);
     if (scope) questionDraftStore.write(scope, record, value, source);
     else setLocalAnswer(value);
   };
@@ -68,13 +74,6 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer }: QuestionCardPr
       heading.current?.focus({ preventScroll: true });
     }
   }, [record.state]);
-  useGSAP(() => {
-    const media = gsap.matchMedia();
-    media.add("(prefers-reduced-motion: no-preference)", () => {
-      gsap.fromTo(root.current, { opacity: 0.5, y: 5 }, { opacity: 1, y: 0, duration: 0.18, clearProps: "opacity,transform" });
-    });
-    return () => media.revert();
-  }, { scope: root, dependencies: [record.state], revertOnUpdate: true });
   const submit = async (skip: boolean) => {
     if (!pending || lock.current || (!skip && !answer.trim())) return;
     lock.current = true;
@@ -94,36 +93,48 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer }: QuestionCardPr
   };
   const date = record.answeredAt ? new Date(record.answeredAt) : null;
   return (
-    <section className="agent-question" ref={root} data-question-id={record.id} data-state={record.state} aria-labelledby={`${id}-heading`} aria-busy={busy}>
-      <div className="agent-question-heading">
-        {record.state === "answered" ? <Check size={17} aria-hidden /> : <MessageCircleQuestion size={17} aria-hidden />}
+    <section className="agent-question interaction-card" ref={root} data-question-id={record.id} data-state={record.state} aria-labelledby={`${id}-heading`} aria-busy={busy}>
+      <div className="agent-question-heading interaction-heading">
+        {record.state === "answered" ? <Check size={17} aria-hidden /> : pending ? <MessageCircleQuestion size={17} aria-hidden /> : <CircleMinus size={17} aria-hidden />}
         <h3 id={`${id}-heading`} ref={heading} tabIndex={-1}>{t(pending ? "A question for you" : record.state === "answered" ? "Your answer" : record.state === "skipped" ? "Continued without an answer" : "This question is closed")}</h3>
         {date && Number.isFinite(date.getTime()) && <time dateTime={record.answeredAt}>{date.toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit" })}</time>}
       </div>
       <p className="agent-question-prompt" id={`${id}-prompt`} tabIndex={-1}>{record.question}</p>
       {pending ? <form onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
-        {record.options.length > 0 && <fieldset disabled={busy} className="agent-question-options" aria-describedby={`${id}-options-hint`}><legend className="visually-hidden">{t("Suggested answers")}</legend>
-          {record.options.map((option, index) => <label key={option} data-selected={answer === option}>
+        {hasOptions && <fieldset disabled={busy} className="agent-question-options" aria-describedby={`${id}-options-hint`}><legend className="visually-hidden">{t("Suggested answers")}</legend>
+          {record.options.map((option) => <label key={option} data-selected={answer === option}>
             <input type="radio" name={`${id}-option`} value={option} checked={answer === option} onChange={() => editAnswer(option, "option")} />
-            <span className="agent-question-number" aria-hidden>{index + 1}</span><span>{option}</span>
+            <span className="interaction-choice-mark" aria-hidden="true">{answer === option && <Check size={11} strokeWidth={3} />}</span><span>{option}</span>
           </label>)}
         </fieldset>}
-        {record.options.length > 0 && <span id={`${id}-options-hint`} className="visually-hidden">{t("Choose a suggestion to fill in the answer. You can edit it before sending.")}</span>}
-        <label className="agent-question-answer-label" htmlFor={`${id}-answer`}>{t("Your answer or additional details")}</label>
-        <textarea ref={answerField} id={`${id}-answer`} rows={2} maxLength={4000} value={answer} onChange={(event) => editAnswer(event.target.value, "typed")} disabled={busy} aria-describedby={`${id}-prompt ${id}-hint`} />
+        {hasOptions && <span id={`${id}-options-hint`} className="visually-hidden">{t("Choose a suggestion to fill in the answer. You can edit it before sending.")}</span>}
+        {hasOptions && !showEditor && <button type="button" className="question-edit-answer" disabled={busy}
+          onClick={() => setEditorRequested(true)}>
+          <PencilLine size={14} aria-hidden />{locale === "zh" ? "补充说明" : "Add details"}
+        </button>}
+        {showEditor && <>
+          <label className="agent-question-answer-label" htmlFor={`${id}-answer`}>{t("Your answer or additional details")}</label>
+          <textarea ref={answerField} id={`${id}-answer`} rows={2} maxLength={4000} value={answer} aria-keyshortcuts="Control+Enter Meta+Enter" onKeyDown={(event) => {
+            if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey ||
+              event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            if (!event.repeat) event.currentTarget.form?.requestSubmit();
+          }} onChange={(event) => editAnswer(event.target.value, "typed")} disabled={busy} aria-describedby={`${id}-prompt ${id}-hint`} />
+          <small id={`${id}-hint`}>{t("Do not enter passwords or API keys.")}{answer && (!scope || draft.persistence === "memory") && <> {t("This draft is only available until you refresh or close this page.")}</>}</small>
+        </>}
         {scope && draft.persistence === "unavailable" && <div className="agent-question-recovery">
           <span role="status">{t("Couldn’t restore your draft. You can enter a new answer.")}</span>
           <button type="button" className="button secondary" disabled={busy} onClick={() => {
+            setEditorRequested(true);
             answerField.current?.focus({ preventScroll: true });
             questionDraftStore.retry(scope, record);
           }}>{t("Retry recovery")}</button>
         </div>}
         {restored && <p role="status" className="agent-question-restored">{t("Unsent answer restored. You can keep editing.")}</p>}
-        <small id={`${id}-hint`}>{t("Do not enter passwords or API keys.")}{answer && (!scope || draft.persistence === "memory") && <> {t("This draft is only available until you refresh or close this page.")}</>}</small>
         {error && <p role="alert" className="action-confirmation-error">{error}</p>}
         <div className="agent-question-actions">
           <button className="button secondary" type="button" disabled={busy} onClick={() => void submit(true)}>{t("Skip and let AI continue")}</button>
-          <button className="button dark" type="submit" disabled={busy || !answer.trim()}>{t(busy ? "Saving answer…" : "Answer and continue")}</button>
+          <button className="button dark" type="submit" title={locale === "zh" ? "Ctrl / ⌘ + Enter 提交回答" : "Submit with Ctrl / ⌘ + Enter"} disabled={busy || !answer.trim()}>{t(busy ? "Saving answer…" : "Answer and continue")}{!busy && <ArrowRight size={14} aria-hidden />}</button>
         </div>
       </form> : record.state === "answered" ? <blockquote className="agent-question-receipt">{record.answer}</blockquote> : null}
     </section>

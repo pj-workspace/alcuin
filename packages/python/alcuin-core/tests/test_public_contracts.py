@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from alcuin_core.contracts import (
     AgentDefinition,
     EventType,
@@ -63,3 +66,17 @@ def test_run_controls_remain_optional_and_provider_neutral() -> None:
     assert inherited.reasoning_effort is None
     assert inherited.thinking is None
     assert controlled.reasoning_effort is ReasoningEffort.MEDIUM
+
+
+def test_followup_requires_regular_chat_with_explicit_text() -> None:
+    followup = RunCreate(input="Continue here", followup_to_run_id="run_prev")
+    assert followup.followup_to_run_id == "run_prev"
+    for payload in [
+        {"input": "  ", "attachment_ids": ["attachment"]},
+        {
+            "input": "Use tool",
+            "requested_tool": {"name": "operate", "extension_manifest_id": "some.ext", "ui_block_id": "entry"},
+        },
+    ]:
+        with pytest.raises(ValidationError, match="follow-ups require explicit text"):
+            RunCreate.model_validate({**payload, "followup_to_run_id": "run_prev"})

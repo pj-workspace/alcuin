@@ -12,10 +12,12 @@ function installStreamingBenchmark(config = {}) {
   const threadId = "thr_streaming_benchmark";
   const runId = "run_streaming_benchmark";
   const input = "Run the isolated streaming benchmark.";
-  const reasoning = ("检查固定的合成材料，逐项比较数据与来源。这里仅用于评估流式渲染的连续性，不调用外部工具。\n\n").repeat(130).slice(0, 6000);
+  const reasoning = config.answerOnly ? "" : ("检查固定的合成材料，逐项比较数据与来源。这里仅用于评估流式渲染的连续性，不调用外部工具。\n\n").repeat(130).slice(0, 6000);
   const section = "\n## 固定数据检查\n\n- 第一项：对照输入记录。\n- 第二项：验证输出顺序。\n\n| 项目 | 状态 |\n| --- | --- |\n| 输入 | 完整 |\n| 输出 | 连续 |\n\n```javascript\nconst result = { complete: true };\n```\n\n参考 [固定示例](https://example.com/benchmark)。\n";
   const answer = "基准正文开始。\n" + section.repeat(10) + "\nBENCHMARK_COMPLETE_3200\n";
   const marker = "BENCHMARK_COMPLETE_3200";
+  const source = config.citedAnswer ? { citation_id: "s1", label: "Benchmark reading guide", source: "Benchmark", locator: "https://example.com/benchmark", snippet: "Read the benchmark data in order." } : null;
+  const firstFragmentSequence = source ? 3 : 2;
   const originalFetch = window.fetch.bind(window);
   let created = false, accepted = false, completed = false, bootstrap;
   let timers = [], observer, longObserver, raf = 0;
@@ -68,8 +70,9 @@ function installStreamingBenchmark(config = {}) {
   };
   raf = requestAnimationFrame(frame);
   const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+  const defaultAgent = () => bootstrap?.agents?.find(agent => agent.is_chat_default);
   const thread = () => ({ id: threadId, workspace_id: bootstrap?.workspace?.id || "ws_demo",
-    agent_id: bootstrap?.agents?.[0]?.id || "agt_starter", agent_version_id: bootstrap?.agents?.[0]?.current_version_id || "av_benchmark",
+    agent_id: defaultAgent()?.id || "agt_starter", agent_version_id: defaultAgent()?.current_version_id || "av_benchmark",
     title: "Streaming benchmark", title_status: "ready", context: {}, created_at: timestamp, updated_at: timestamp,
     last_message_sequence: completed ? 2 : accepted ? 1 : 0 });
   const run = () => ({ id: runId, workspace_id: thread().workspace_id, thread_id: threadId,
@@ -81,7 +84,7 @@ function installStreamingBenchmark(config = {}) {
     sequence, role, status: "completed", parts: [{ type: "text", text }], created_at: timestamp });
   const events = [];
   const emittedSequences = new Set();
-  const reasoningCount = Math.floor(fragments * 0.75);
+  const reasoningCount = config.answerOnly ? 0 : Math.floor(fragments * 0.75);
   const split = (text, count) => Array.from({ length: count }, (_, i) => text.slice(Math.floor(i * text.length / count), Math.floor((i + 1) * text.length / count)));
   const pieces = [...split(reasoning, reasoningCount).map((text) => ({ type: "thinking-delta", textDelta: text })),
     ...split(answer, fragments - reasoningCount).map((text) => ({ type: "text-delta", textDelta: text }))];
@@ -97,30 +100,31 @@ function installStreamingBenchmark(config = {}) {
         const emit = (sequence, data) => {
           if (cancelled || sequence <= cursor) return;
           const event = { ...data, eventId: `benchmark_${sequence}`, runId, sequence,
-            timestamp: new Date(Date.parse(timestamp) + Math.round(sequence * durationMs / (fragments + 2))).toISOString() };
+            timestamp: new Date(Date.parse(timestamp) + Math.round(sequence * durationMs / (fragments + firstFragmentSequence))).toISOString() };
           const canonical = { id: event.eventId, workspace_id: thread().workspace_id, run_id: runId, sequence,
-            timestamp: event.timestamp, type: ({ meta: "run.started", "thinking-delta": "reasoning.delta", "text-delta": "message.delta", done: "run.completed" })[event.type],
-            payload: event.textDelta !== undefined ? { delta: event.textDelta } : event.type === "done" ? { status: "completed" } : { model: "benchmark", thinking: true } };
+            timestamp: event.timestamp, type: ({ meta: "run.started", "thinking-delta": "reasoning.delta", "text-delta": "message.delta", "source-registry": "citation.created", done: "run.completed" })[event.type],
+            payload: event.type === "source-registry" ? source : event.textDelta !== undefined ? { delta: event.textDelta } : event.type === "done" ? { status: "completed" } : { model: "benchmark", thinking: true } };
           if (!emittedSequences.has(sequence)) { emittedSequences.add(sequence); events.push(canonical); }
           controller.enqueue(encoder.encode(`id: ${sequence}\n${compact ? "" : `event: ${canonical.type}\n`}data: ${JSON.stringify(compact ? event : canonical)}\n\n`));
         };
         emit(1, { type: "meta", provider: "benchmark", chatModel: "benchmark", thinking: true, reasoningEffort: "high" });
+        if (source) emit(2, { type: "source-registry", sources: [source] });
         const batches = Math.ceil(durationMs / batchMs);
         for (let batch = 0; batch < batches; batch++) timers.push(setTimeout(() => {
           if (cancelled) return;
           const from = Math.floor(batch * pieces.length / batches), to = Math.floor((batch + 1) * pieces.length / batches);
           for (let i = from; i < to; i++) {
-            if (i + 2 <= cursor) continue;
+            if (i + firstFragmentSequence <= cursor) continue;
             if (metrics.firstDeltaMs < 0) metrics.firstDeltaMs = elapsed();
             const piece = pieces[i];
             if (piece.type === "text-delta" && metrics.firstAnswerDeltaMs < 0) metrics.firstAnswerDeltaMs = elapsed();
             metrics.emittedFragments++;
             metrics[piece.type === "text-delta" ? "emittedAnswerChars" : "emittedReasoningChars"] += piece.textDelta.length;
-            emit(i + 2, piece);
+            emit(i + firstFragmentSequence, piece);
           }
           if (batch === batches - 1) {
             metrics.finalDeltaMs = elapsed(); completed = true;
-            emit(fragments + 2, { type: "done" });
+            emit(fragments + firstFragmentSequence, { type: "done" });
             controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close();
           }
         }, Math.min(durationMs, (batch + 1) * batchMs)));
@@ -154,11 +158,11 @@ function installStreamingBenchmark(config = {}) {
       if (path.endsWith("/artifacts")) return json([]);
       const messages = accepted ? [message("user", input, 1), ...(completed ? [message("assistant", answer, 2)] : [])] : [];
       if (path.endsWith("/messages")) return json(messages);
-      return json({ thread: thread(), messages, runs: accepted ? [run()] : [], citation_events: [] });
+      return json({ thread: thread(), messages, runs: accepted ? [run()] : [], citation_events: events.filter(event => event.type === "citation.created") });
     }
     if (path.startsWith(`/v1/runs/${runId}`)) {
       if (path.endsWith("/events")) return stream(url, init, request);
-      if (path.endsWith("/citations")) return json([]);
+      if (path.endsWith("/citations")) return json(events.filter(event => event.type === "citation.created"));
       if (path.endsWith("/context")) return json({ detail: "Synthetic benchmark has no context trace" }, 404);
       return json({ ...run(), events });
     }

@@ -24,6 +24,7 @@
 .transcript li[data-speaker="user"] strong { color: var(--ink); }
 .transcript li strong, .transcript small { font-size: 11px; color: var(--muted); }
 .transcript small { margin-inline-start: 8px; }
+.transcript small[data-took-over-reply] { color: var(--ultramarine); }
 .transcript li p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 .panel footer { flex-wrap: wrap; border-top: 1px solid var(--line); }
 .panel footer:empty { display: none; }
@@ -94,4 +95,10 @@
   .panel .bookmark svg { transition: color 160ms ease, fill 160ms ease, transform 160ms var(--ease-out); }
   .panel .bookmark:active svg { transform: scale(.86); }
   .markHint { transition: color 160ms ease; }
+}
+
+.orbFrame { position: relative; display: inline-flex; flex: none; }
+.microphoneRing { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .microphoneRing { display: block; position: absolute; inset: 1px; pointer-events: none; border: 2px solid var(--ultramarine); border-radius: 50%; opacity: calc(var(--mic-level, 0) * .75); transform: scale(calc(1 + var(--mic-level, 0) * .2)); }
 }

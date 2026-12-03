@@ -1,0 +1,40 @@
+.history { color: var(--muted); margin: 0 0 22px; font-size: 13px; line-height: 1.6; }
+.line, .toggle, .message header, .message header a { display: flex; align-items: center; gap: 6px; }
+.line { flex-wrap: wrap; gap: 4px 8px; }
+.history a { color: inherit; text-underline-offset: 3px; }
+.origin { text-decoration: underline; text-decoration-color: var(--line); }
+.history button { background: transparent; color: inherit; border: 0; border-radius: 5px; cursor: pointer; font: inherit; }
+.history button:hover, .history a:hover { color: var(--ink); }
+.toggle { padding: 4px 7px; }
+.toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.body { margin: 8px 0 0 7px; padding-inline-start: 16px; border-inline-start: 1px solid var(--line); }
+.message { margin-block: 12px 18px; }
+.message header { justify-content: space-between; flex-wrap: wrap; }
+.message[data-speaker="user"] { max-width: min(84%, 36rem); width: fit-content; margin-inline-start: auto; }
+.message[data-speaker="user"] header { gap: 16px; }
+.message > p {
+  color: var(--ink); background: var(--panel); border-radius: 14px 14px 4px 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; padding: 7px 12px;
+}
+.reply { color: var(--ink); margin-top: 4px; }
+@media (max-width: 600px) {
+  .history button, .history a { min-height: 44px; display: inline-flex; align-items: center; }
+  .body { padding-inline-start: 10px; }
+}
+.body[data-open="false"] { display: none; }
+.history :is(a, button):focus-visible {
+  outline: 2px solid var(--ultramarine); outline-offset: 3px; border-radius: 4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Keep the transcript in normal flow through the fade. Only change layout once. */
+  .body {
+    opacity: 1; transform: translateY(0);
+    transition: opacity 180ms ease-out, transform 180ms ease-out, display 180ms allow-discrete;
+  }
+  .body[data-open="false"] { opacity: 0; transform: translateY(-3px); }
+  @starting-style {
+    .body[data-open="true"] { opacity: 0; transform: translateY(-3px); }
+  }
+  .toggle svg { transition: transform 180ms ease-out; }
+}
+.message:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 3px; }

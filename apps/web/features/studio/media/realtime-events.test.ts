@@ -14,9 +14,9 @@ test("late user transcription appears before its assistant turn and retransmitte
     { type: "conversation.item.input_audio_transcription.completed", item_id: "u2", transcript: "Again" },
     { type: "response.output_audio_transcript.done", response_id: "r2", item_id: "a2", transcript: "Okay" },
   ];
-  const partial = events.slice(0, 4).reduce(receiveRealtimeEvent, initialRealtimeEvents());
+  const partial = events.slice(0, 4).reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents());
   assert.deepEqual(visibleTranscript(partial), [{ id: "a1", role: "assistant", status: "partial", text: "hello" }]);
-  assert.deepEqual(visibleTranscript(events.reduce(receiveRealtimeEvent, initialRealtimeEvents())).map((line) => line.text),
+  assert.deepEqual(visibleTranscript(events.reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents())).map((line) => line.text),
     ["Hi", "Hello!", "Again", "Okay"]);
 });
 
@@ -44,7 +44,7 @@ test("barge-in during buffered playback marks an already generated turn as inter
     { type: "output_audio_buffer.started", response_id: "r" },
     { type: "output_audio_buffer.cleared", response_id: "r" },
   ];
-  const state = events.reduce(receiveRealtimeEvent, initialRealtimeEvents());
+  const state = events.reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents());
   assert.equal(state.activity, "listening");
   assert.deepEqual(visibleTranscript(state), []);
 });
@@ -57,7 +57,7 @@ test("hangup retains user speech and drained audio only, including when playback
     done("heard"), done("buffered"),
     { type: "conversation.item.truncated", item_id: "cut", audio_end_ms: 750 },
     done("cut"),
-  ].reduce(receiveRealtimeEvent, initialRealtimeEvents());
+  ].reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents());
   assert.deepEqual(visibleTranscript(finishRealtimeEvents(state)).map((line) => [line.text, line.status]), [
     ["Question", "completed"], ["heard", "completed"],
   ]);
@@ -102,7 +102,7 @@ test("interrupt after generation clears only playback and retains previously dra
     { type: "response.output_audio_transcript.done", response_id: "second", item_id: "two", transcript: "Buffered" },
     { type: "response.done", response: { id: "second", status: "completed" } },
   ];
-  const state = events.reduce(receiveRealtimeEvent, initialRealtimeEvents());
+  const state = events.reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents());
   const interrupted = interruptRealtimeEvents(state);
   assert.deepEqual(interrupted.commands, [{ type: "output_audio_buffer.clear" }]);
   const stopped = receiveRealtimeEvent(interrupted.state, { type: "output_audio_buffer.stopped", response_id: "second" });
@@ -118,7 +118,7 @@ test("a conflicting late clear excludes the affected reply even after a drain ev
     { type: "response.created", response: { id: "current" } },
     { type: "output_audio_buffer.started", response_id: "current" },
     { type: "output_audio_buffer.cleared", response_id: "cut" },
-  ].reduce(receiveRealtimeEvent, initialRealtimeEvents());
+  ].reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents());
   assert.equal(state.playing, "current");
   assert.deepEqual(visibleTranscript(finishRealtimeEvents(state)), []);
 });
@@ -147,7 +147,7 @@ test("a drain without a new playback start keeps locally silenced text out of th
     { type: "response.output_audio_transcript.done", response_id: "second", item_id: "item2", transcript: "Unheard reply" },
     { type: "output_audio_buffer.stopped", response_id: "second" },
     { type: "output_audio_buffer.started", response_id: "second" },
-  ].reduce(receiveRealtimeEvent, silenced);
+  ].reduce((state, event) => receiveRealtimeEvent(state, event), silenced);
   assert.equal(state.playbackMuted, true);
   assert.deepEqual(visibleTranscript(finishRealtimeEvents(state)), []);
 });
@@ -174,4 +174,95 @@ test("user speech tracks the current utterance across late stop, completion and 
   assert.equal(state.speakingItem, "third");
   speech("stopped", "third");
   assert.equal(state.speakingItem, null);
+});
+
+test("new speech silences generation and playback immediately, including consecutive interruptions", () => {
+  let state = initialRealtimeEvents();
+  const send = (event: unknown) => { state = receiveRealtimeEvent(state, event); };
+  for (const turn of ["one", "two"]) {
+    const response = { id: turn };
+    send({ type: "response.created", response });
+    assert.equal(state.playbackMuted, turn === "two");
+    send({ type: "output_audio_buffer.started", response_id: turn });
+    assert.equal(state.playbackMuted, false);
+    send({ type: "response.output_audio_transcript.done", response_id: turn, item_id: turn, transcript: "Buffered" });
+    send({ type: "input_audio_buffer.speech_started", item_id: "speech-" + turn });
+    assert.deepEqual([state.speechInterruptedReply, state.playbackMuted, state.playing, state.generating], [true, true, null, null]);
+    assert.deepEqual(interruptRealtimeEvents(state).commands, []);
+    for (const suffix of ["started", "stopped", "cleared"]) send({ type: "output_audio_buffer." + suffix, response_id: turn });
+    send({ type: "response.done", response: { ...response, status: "completed" } });
+    send({ type: "response.output_audio_transcript.done", response_id: turn, item_id: turn, transcript: "Late" });
+    assert.deepEqual(visibleTranscript(state), []);
+    assert.equal(state.playbackMuted, true);
+  }
+  assert.equal(finishRealtimeEvents(state).speechInterruptedReply, true);
+  assert.equal(initialRealtimeEvents().speechInterruptedReply, false);
+});
+
+test("muted, duplicate, stale and anonymous starts cannot interrupt a later reply", () => {
+  let state = initialRealtimeEvents();
+  const speak = (item_id?: string, enabled = true) => {
+    state = receiveRealtimeEvent(state, { type: "input_audio_buffer.speech_started", item_id }, enabled);
+  };
+  speak("stale");
+  speak("current");
+  state = receiveRealtimeEvent(state, { type: "response.created", response: { id: "reply" } });
+  speak("muted", false);
+  speak("muted");
+  speak("current");
+  speak("stale");
+  speak();
+  assert.equal(state.generating, "reply");
+  assert.equal(state.speechInterruptedReply, false);
+  speak("fresh");
+  assert.equal(state.playbackMuted, true);
+  assert.equal(state.speechInterruptedReply, true);
+});
+
+test("provider termination, manual interruption and hangup do not imply natural interruption", () => {
+  const state = [
+    { type: "response.created", response: { id: "r" } },
+    { type: "response.output_audio_transcript.delta", response_id: "r", item_id: "a", delta: "Partial" },
+  ].reduce((state, event) => receiveRealtimeEvent(state, event), initialRealtimeEvents());
+  const speech = { type: "input_audio_buffer.speech_started", item_id: "u" };
+  for (const terminal of [
+    { type: "conversation.item.truncated", item_id: "a" },
+    { type: "response.done", response: { id: "r", status: "cancelled" } },
+    { type: "response.done", response: { id: "r", status: "failed" } },
+    { type: "output_audio_buffer.stopped", response_id: "r" },
+  ]) {
+    const ended = receiveRealtimeEvent(state, terminal);
+    assert.equal(receiveRealtimeEvent(ended, speech).speechInterruptedReply, false);
+  }
+  assert.equal(interruptRealtimeEvents(state).state.speechInterruptedReply, false);
+  assert.equal(finishRealtimeEvents(state).speechInterruptedReply, false);
+});
+
+test("late speech transcripts carry the takeover marker on their own item through review", () => {
+  let state = initialRealtimeEvents();
+  const send = (event: unknown) => { state = receiveRealtimeEvent(state, event); };
+  const speak = (item_id: string) => send({ type: "input_audio_buffer.speech_started", item_id });
+  const create = (id: string) => send({ type: "response.created", response: { id } });
+  const complete = (item_id: string) => send({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: item_id });
+
+  create("first-reply");
+  speak("takeover");
+  create("second-reply");
+  state = interruptRealtimeEvents(state).state;
+  speak("ordinary");
+  complete("ordinary");
+  send({ type: "conversation.item.added", previous_item_id: null,
+    item: { id: "takeover", role: "user", type: "message" } });
+  send({ type: "conversation.item.input_audio_transcription.delta", item_id: "takeover", delta: "partial" });
+  assert.equal(visibleTranscript(state)[0].tookOverReply, true);
+  complete("takeover");
+  create("third-reply");
+  speak("unfinished");
+  send({ type: "conversation.item.input_audio_transcription.delta", item_id: "unfinished", delta: "partial" });
+  const finished = finishRealtimeEvents(state);
+  assert.equal(finished.speechInterruptedReply, true);
+  assert.deepEqual(visibleTranscript(finished), [
+    { id: "takeover", role: "user", text: "takeover", status: "completed", tookOverReply: true },
+    { id: "ordinary", role: "user", text: "ordinary", status: "completed" },
+  ]);
 });

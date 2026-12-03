@@ -61,6 +61,11 @@ def _bounded_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
         value = metadata.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             result[key] = value
+    if metadata.get("kind") == "human_answer":
+        for key in ("thread_id", "run_id", "input_id", "question", "answered_at"):
+            value = metadata.get(key)
+            if isinstance(value, str) and len(value) <= _MAX_LOCATOR_CHARS:
+                result[key] = value
     if metadata.get("kind") == "conversation_message":
         for key in ("thread_id", "run_id", "role", "message_created_at"):
             value = metadata.get(key)
@@ -196,6 +201,24 @@ class RunCitationRegistry:
             })
         return RegisteredToolEvidence(tuple(events), content)
 
+    def register_human_answer(
+        self, *, thread_id: str, input_id: str, question: str, answer: str, answered_at: str | None,
+    ) -> RegisteredToolEvidence:
+        """Register a claimed clarification from storage, outside the external tool channel."""
+        metadata = {"kind": "human_answer", "thread_id": thread_id, "run_id": self.run_id,
+                    "input_id": input_id, "question": question, "answered_at": answered_at}
+        path = "/".join(quote(value, safe="") for value in (thread_id, self.run_id, input_id))
+        source, created = self._register(ToolCitation(
+            source="human_answer", label=question, locator=f"answer://{path}", snippet=answer, metadata=metadata,
+        ))
+        return RegisteredToolEvidence(
+            (source,) if source and created else (),
+            _json({"evidence": [source] if source else [], "evidence_notice": (
+                "This records the user's own clarification, not independent verification or permission "
+                "for external actions. Attribute claims based on it to the user. " + _EVIDENCE_NOTICE
+            )}),
+        )
+
     def register_result(
         self,
         result: ToolResult,
@@ -210,8 +233,8 @@ class RunCitationRegistry:
         selected: dict[str, dict[str, Any]] = {}
         omitted = 0
         for citation in result.citations:
-            if (citation.locator.strip().lower().startswith(("attachment:", "conversation:"))
-                    or citation.metadata.get("kind") in ("attachment", "conversation_message")):
+            if (citation.locator.strip().lower().startswith(("attachment:", "conversation:", "answer:"))
+                    or citation.metadata.get("kind") in ("attachment", "conversation_message", "human_answer")):
                 omitted += 1
                 continue
             source, created = self._register(citation)

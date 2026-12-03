@@ -90,11 +90,14 @@ class TaskPlanner:
             definition,
             RunCreate(
                 input=payload.goal,
+                provider_override=payload.provider_override,
                 model_override=payload.model_override,
                 reasoning_effort=payload.reasoning_effort,
             ),
+            operator_thread=(self.repository, workspace_id, thread["agent_id"]),
         )
-        if not self.settings.provider(definition.model.provider).api_key:
+        provider_id = payload.provider_override or definition.model.provider
+        if not self.settings.provider(provider_id).api_key:
             raise PlanningError(
                 503,
                 "Task planning unavailable: configure a model provider or write the steps manually",
@@ -162,6 +165,7 @@ class TaskPlanner:
             context=context,
             definition=definition.model_copy(update={"tools": [], "skills": []}),
             effective_model=model,
+            effective_provider=provider_id,
             reasoning_effort=effort,
         )
         fragments: list[str] = []

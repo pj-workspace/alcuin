@@ -214,3 +214,15 @@ test("two conversation excerpts copy as numbered literal text with original role
     [["  <script> &amp;  "]], [["1. [link](https://evil.example)"]],
   ]);
 });
+
+test("confirmed answers copy only the original number and a neutral source note", () => {
+  const locator = "answer://private-thread/private-run/private-id";
+  const sources = collectCitationSources([
+    event(1, { citation_id: "unused", locator: "https://example.org" }),
+    event(2, { citation_id: "s2", locator, label: "private title", snippet: "private answer",
+      metadata: { kind: "human_answer", thread_id: "private-thread", run_id: "private-run", input_id: "private-id", question: "private question", answered_at: "2026-12-03T11:00:00Z" } }),
+  ]);
+  const result = portableCitationMarkdown(`[[cite:s2]] [private answer](${locator})`, sources);
+  assert.match(result, /Source 2: Confirmed answer/);
+  assert.doesNotMatch(result, /private|answer:\/\//);
+});

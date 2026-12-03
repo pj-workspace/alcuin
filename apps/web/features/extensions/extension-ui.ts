@@ -28,7 +28,7 @@ export function resolvedExtensionToolName(
 }
 
 export function resolveExtensionUIBlocks(
-  agent: Agent,
+  agent: Pick<Agent, "definition">,
   extensions: Extension[],
 ): ResolvedExtensionUIBlock[] {
   const bound = new Set(agent.definition.extensions);

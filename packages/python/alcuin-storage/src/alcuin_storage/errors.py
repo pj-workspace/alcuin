@@ -9,6 +9,10 @@ class RepositoryConflict(RepositoryError, ValueError):
     """A scoped uniqueness or state invariant rejected a write."""
 
 
+class QuestionRevisionUnavailable(RepositoryConflict):
+    """The origin is unavailable in the destination conversation."""
+
+
 class AttachmentBindingError(RepositoryConflict):
     """A staged Attachment could not be atomically bound to a new user message."""
 

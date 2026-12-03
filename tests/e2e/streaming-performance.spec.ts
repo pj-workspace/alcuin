@@ -1,3 +1,4 @@
+import { changeStudioPreferences } from "./studio-preferences";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -35,7 +36,10 @@ test("presence motion runs only for active visible work and respects reduced mot
   const activePaints = await count();
   await expect.poll(count).toBeGreaterThan(activePaints + 2);
   const pulse = page.locator(".brainstorm-node.live").last();
-  await trace.click();
+  const tracePanel = page.locator(".brainstorm-collapse").last();
+  await expect(trace).toHaveAttribute("aria-controls", (await tracePanel.getAttribute("id"))!);
+  await trace.focus();
+  await trace.press("Space");
   await expect(trace).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".brainstorm-collapse").last()).toHaveAttribute("inert", "");
   await expect(pulse).toHaveCSS("animation-play-state", "paused");
@@ -60,7 +64,7 @@ test("presence motion runs only for active visible work and respects reduced mot
   expect(escapedWrites).toEqual([]);
 });
 
-async function openBenchmark(page: Page, durationMs: number) {
+async function openBenchmark(page: Page, durationMs: number, answerOnly = false, citedAnswer = false) {
   // The init script intercepts all writes before the application boots. Only
   // bootstrap/other read-only catalog calls can reach the real local API.
   const escapedWrites: string[] = [];
@@ -69,7 +73,7 @@ async function openBenchmark(page: Page, durationMs: number) {
       escapedWrites.push(`${request.method()} ${new URL(request.url()).pathname}`);
     }
   });
-  await page.addInitScript({ content: `${fixture}\ninstallStreamingBenchmark(${JSON.stringify({ durationMs, fragments: 3200, batchMs: 100 })});` });
+  await page.addInitScript({ content: `${fixture}\ninstallStreamingBenchmark(${JSON.stringify({ durationMs, fragments: 3200, batchMs: 100, answerOnly, citedAnswer })});` });
   await page.addInitScript(() => {
     localStorage.setItem("alcuin-locale", "en");
     Object.defineProperty(navigator, "clipboard", {
@@ -98,6 +102,17 @@ async function completedMetrics(page: Page) {
   expect(result.metrics.finalDomMs).toBeGreaterThanOrEqual(result.metrics.finalDeltaMs);
   return result;
 }
+
+test("an answer without reasoning or tool calls has progress without an empty trace", async ({ page }) => {
+  await openBenchmark(page, 5_000, true);
+  const turn = page.locator(".agent-turn").last();
+  await expect(turn.getByRole("status").filter({ hasText: "Composing response" })).toBeVisible();
+  await expect(turn.locator(".brainstorm-toggle, .brainstorm-collapse")).toHaveCount(0);
+  await completedMetrics(page);
+  await expect(turn.getByRole("status").filter({ hasText: "Composing response" })).toHaveCount(0);
+  await expect(turn.locator(".run-brainstorm")).toHaveCount(0);
+  await expect(turn.locator(".markdown-content")).toContainText("BENCHMARK_COMPLETE_3200");
+});
 
 test("fragmented SSE progressively renders, preserves Markdown, and copies every final character", async ({ page }, testInfo) => {
   const escapedWrites = await openBenchmark(page, 8_000);
@@ -142,11 +157,20 @@ test("trace toggles remain usable and upward scrolling is preserved while tokens
   // Only scrolling is controlled here; all token/state/render work remains real.
   await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; });
   await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-  const box = await scroller.boundingBox();
-  expect(box).not.toBeNull();
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await page.mouse.wheel(0, -10_000);
-  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeLessThan(5);
+  async function scrollToHistoryStart() {
+    const box = await scroller.boundingBox();
+    expect(box).not.toBeNull();
+    const departure = await scroller.evaluate(node => node.scrollTop);
+    // The timeline gutter receives the gesture even while the trace has its own scroll area.
+    await page.mouse.move(box!.x + 5, box!.y + box!.height / 2);
+    await page.mouse.wheel(0, -10_000);
+    await expect.poll(() => scroller.evaluate(node => node.scrollTop)).toBeLessThan(departure / 2);
+    // Mobile compositing can apply a final in-flight follow frame during the first wheel.
+    // Finish the gesture at the boundary, then test that subsequent tokens leave it there.
+    if (await scroller.evaluate(node => node.scrollTop >= 5)) await page.mouse.wheel(0, -10_000);
+    await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeLessThan(5);
+  }
+  await scrollToHistoryStart();
   const before = await page.evaluate(() => window.__streamingBenchmark.snapshot());
   expect(before.finalDeltaMs).toBe(-1);
   const latest = page.getByRole("button", { name: "Back to latest", exact: true });
@@ -162,13 +186,12 @@ test("trace toggles remain usable and upward scrolling is preserved while tokens
   const resumed = await page.evaluate(() => window.__streamingBenchmark.snapshot().emittedFragments);
   await expect.poll(() => page.evaluate(() => window.__streamingBenchmark.snapshot().emittedFragments)).toBeGreaterThan(resumed);
   await expect.poll(() => scroller.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(100);
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await page.mouse.wheel(0, -10_000);
-  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeLessThan(5);
+  await scrollToHistoryStart();
   await expect(latest).toBeVisible();
 
   const { metrics, expected } = await completedMetrics(page);
   expect(await scroller.evaluate((node) => node.scrollTop)).toBeLessThan(5);
+  await expect(latest).toHaveAccessibleDescription("Reply ready");
   if (testInfo.project.name === "mobile") {
     await page.getByRole("tab", { name: /^Canvas/ }).click();
     await expect(scroller).toBeHidden();
@@ -192,7 +215,7 @@ test("trace toggles remain usable and upward scrolling is preserved while tokens
   await showLess.click();
   await expect(showMore).toHaveAttribute("aria-expanded", "false");
   await expect.poll(() => thinkingBody.evaluate((node) => node.clientHeight)).toBeLessThanOrEqual(clampedHeight + 1);
-  await page.getByRole("button", { name: "Switch to Chinese", exact: true }).click();
+  await changeStudioPreferences(page, "Switch to Chinese");
   await expect(page.getByRole("button", { name: "展开更多", exact: true })).toHaveAttribute("aria-expanded", "false");
   await page.getByRole("button", { name: "展开更多", exact: true }).click();
   await expect(page.getByRole("button", { name: "收起内容", exact: true })).toHaveAttribute("aria-expanded", "true");
@@ -205,3 +228,89 @@ test("trace toggles remain usable and upward scrolling is preserved while tokens
   expect(escapedWrites).toEqual([]);
   await testInfo.attach("streaming-interaction-metrics.json", { body: JSON.stringify(metrics), contentType: "application/json" });
 });
+
+for (const interaction of ["keyboard", "selection", "citation", "touch drag"] as const) {
+  test(`streaming preserves the reading position after ${interaction} and resumes on demand`, async ({ page, isMobile, browserName }) => {
+    test.skip(interaction === "touch drag" && (!isMobile || browserName !== "chromium"), "Requires mobile Chromium touch input.");
+    const escapedWrites = await openBenchmark(page, 12_000, true, interaction === "citation");
+    const scroller = page.locator(".conversation-scroll");
+    const answer = page.locator(".agent-turn .markdown-content").last();
+    const latest = page.getByRole("button", { name: "Back to latest", exact: true });
+    const top = () => scroller.evaluate(node => node.scrollTop);
+    const gap = () => scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+    const answerLength = async () => (await answer.textContent())!.length;
+    await expect.poll(top).toBeGreaterThan(250);
+
+    if (interaction === "touch drag") {
+      const rect = (await scroller.boundingBox())!;
+      const x = rect.x + 8;
+      const startY = rect.y + rect.height * 0.3;
+      const startTop = await top();
+      // Use the timeline gutter, away from code, tables and other nested scrollers.
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: startY }] });
+        for (let step = 1; step <= 8; step++) {
+          await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: startY + step * 15 }] });
+        }
+        // Hold the finger still before release to avoid testing fling momentum.
+        await page.waitForTimeout(200);
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } finally {
+        await session.detach();
+      }
+      await expect.poll(top).toBeLessThan(startTop - 55);
+      expect(await top()).toBeGreaterThan(5);
+    } else if (interaction === "keyboard") {
+      await scroller.focus();
+      await page.keyboard.press("Home");
+      await expect.poll(top).toBeLessThan(2);
+    } else if (interaction === "citation") {
+      const marker = answer.locator(".citation-inline").last();
+      await expect(marker).toBeInViewport();
+      await marker.click();
+      await expect(page.locator(".citation-preview")).toContainText("Read the benchmark data in order.");
+    } else {
+      // Pick text already in view so Playwright cannot suspend following by
+      // scrolling the element into view before the selection gesture.
+      const point = () => answer.evaluate(node => {
+        const viewport = node.closest(".conversation-scroll")!.getBoundingClientRect();
+        for (const heading of node.querySelectorAll("h2")) {
+          const text = heading.firstChild;
+          if (!(text instanceof Text) || !text.length) continue;
+          const range = document.createRange();
+          range.setStart(text, 0);
+          range.setEnd(text, 1);
+          const rect = range.getBoundingClientRect();
+          const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+          if (y > viewport.top + 20 && y < viewport.bottom - 20 && heading.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+        return null;
+      });
+      await expect.poll(point).toBeTruthy();
+      const target = await point();
+      expect(target).toBeTruthy();
+      await page.mouse.dblclick(target!.x, target!.y);
+      await expect.poll(() => page.evaluate(() => window.getSelection()?.toString().trim())).toBeTruthy();
+    }
+
+    const readingTop = await top();
+    const before = await answerLength();
+    await expect.poll(answerLength).toBeGreaterThan(before + 110);
+    expect(Math.abs(await top() - readingTop)).toBeLessThan(3);
+    await expect(latest).toBeVisible();
+    expect(await page.evaluate(() => window.__streamingBenchmark.snapshot().finalDeltaMs)).toBe(-1);
+    if (interaction === "citation") {
+      await expect(page.locator(".citation-preview")).toBeVisible();
+      await page.keyboard.press("Escape");
+    }
+    await expect(latest).toHaveAccessibleDescription("New text");
+    if (interaction === "touch drag") await latest.tap();
+    else await latest.click();
+    await expect(latest).toBeHidden();
+    const resumed = await answerLength();
+    await expect.poll(answerLength).toBeGreaterThan(resumed + 110);
+    await expect.poll(gap).toBeLessThan(100);
+    expect(escapedWrites).toEqual([]);
+  });
+}

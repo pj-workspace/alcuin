@@ -51,7 +51,7 @@ test("first accepted message names its Thread without reloading conversation sta
   await composer.fill("Find the active incident");
   await composer.press("Enter");
   await expect(page.locator(".conversation-pane")).toContainText("I reviewed the current record for INC-104");
-  await expect(page.locator(".thread-meta")).toContainText(title);
+  await expect(page.locator(".conversation-header h1")).toContainText(title);
   await showSidebar(page);
   const titleNode = page.locator(".thread-title").filter({ hasText: title });
   await expect(titleNode).toHaveAttribute("title", title);

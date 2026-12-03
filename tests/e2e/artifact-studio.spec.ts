@@ -1,3 +1,4 @@
+import { changeStudioPreferences } from "./studio-preferences";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Agent, ArtifactResource, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
 
@@ -29,7 +30,7 @@ async function mockArtifactStudio(page: Page, initialComplete = false, includeHi
   const edits: unknown[] = [];
   const thread: Thread = { id: "thr_artifact_e2e", workspace_id: "ws_demo", agent_id: "agt_artifact_e2e", agent_version_id: "av_artifact_e2e", title: "Artifact workspace", context: {}, created_at: timestamp };
   const agent: Agent = {
-    id: thread.agent_id, workspace_id: "ws_demo", slug: "artifact-studio", name: "Artifact Studio", description: "Independent outputs", status: "published", current_version_id: thread.agent_version_id, published_version_id: thread.agent_version_id, version: 1, created_at: timestamp, updated_at: timestamp,
+    id: thread.agent_id, workspace_id: "ws_demo", is_chat_default: true, slug: "artifact-studio", name: "Artifact Studio", description: "Independent outputs", status: "published", current_version_id: thread.agent_version_id, published_version_id: thread.agent_version_id, version: 1, created_at: timestamp, updated_at: timestamp,
     definition: { schema_version: "1.0", identity: { name: "Artifact Studio", description: "Independent outputs", icon: "A" }, instructions: "Create useful artifacts.", model: { provider: "openai-compatible", model: "fixture-model" }, extensions: [], tools: [], knowledge: [], skills: [], rules: [], runtime: { adapter: "langgraph", max_steps: 10 }, policies: { mutating_tools: "ask", external_side_effects: "ask" }, context_policy: {}, output_schema: { type: "artifact" }, starter_prompts: [] },
   };
   let created = initialComplete;
@@ -115,12 +116,21 @@ async function mockArtifactStudio(page: Page, initialComplete = false, includeHi
   return { archived, archivedQuestion, archivedSource, dashboard, brief, downloads, citationRequests, edits, event, source, emit };
 }
 
+async function openHistoricalBrief(page: Page) {
+  const result = page.locator(".conversation-pane").getByRole("button", { name: "Capacity brief Open in Canvas", exact: true });
+  await expect(result).toBeVisible();
+  await expect(page.locator(".studio-layout")).toHaveClass(/canvas-closed/);
+  await expect(page.locator("#studio-canvas-panel")).toHaveAttribute("aria-hidden", "true");
+  await result.click();
+  await expect(page.getByRole("tab", { name: "Capacity brief", exact: true })).toHaveAttribute("aria-selected", "true");
+}
+
 test("Studio streams two independent artifacts, keeps its reply separate, and supports edits and downloads", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "mobile", "The focused narrow-screen test covers mobile interaction");
   const fixture = await mockArtifactStudio(page);
   await page.goto("/studio");
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/Geist/i);
-  const composer = page.getByPlaceholder("Message Artifact Studio…");
+  const composer = page.getByRole("textbox", { name: "Message input", exact: true });
   await composer.fill("Create a dashboard and a brief");
   await composer.press("Enter");
   await expect.poll(() => page.evaluate(() => typeof (window as StreamWindow).__artifactEmit)).toBe("function");
@@ -132,7 +142,15 @@ test("Studio streams two independent artifacts, keeps its reply separate, and su
   await expect(page.locator(".context-canvas")).toBeVisible();
   await expect(page.frameLocator(".artifact-html-frame").getByRole("heading")).toHaveText("Preparing capacity dashboard");
   await expect(page.getByRole("button", { name: "Download HTML" })).toBeDisabled();
+  await page.locator(".context-canvas").getByRole("button", { name: "Close canvas", exact: true }).click();
+  await fixture.emit([
+    fixture.event("artifact.updated", { artifact: { ...fixture.dashboard, content: "<h1>Checking capacity</h1>" }, streaming: true }),
+    fixture.event("message.delta", { delta: " Checking capacity." }),
+  ]);
+  await expect(page.locator(".conversation-pane")).toContainText("Checking capacity.");
+  await expect(page.locator(".studio-layout")).toHaveClass(/canvas-closed/);
   await fixture.emit([fixture.event("artifact.updated", { artifact: { ...fixture.dashboard, version: 2 }, streaming: false }), fixture.event("artifact.updated", { artifact: fixture.brief, streaming: false }), fixture.event("run.completed", {})], true);
+  await openHistoricalBrief(page);
   await expect(page.getByRole("button", { name: "Download Word" })).toBeEnabled();
   await expect(page.getByRole("tab", { name: "Capacity dashboard", exact: true })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Capacity brief", exact: true })).toBeVisible();
@@ -171,7 +189,7 @@ test("Studio streams two independent artifacts, keeps its reply separate, and su
   await page.getByRole("button", { name: "Download HTML" }).click();
   expect((await htmlPromise).suggestedFilename()).toBe("Capacity dashboard.html");
   expect(fixture.downloads).toContain("art_dashboard:html");
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await changeStudioPreferences(page, "Toggle theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(preview.locator("#count")).toHaveText("1");
   await expect.poll(() => preview.locator("html").evaluate((node) => getComputedStyle(node).colorScheme)).toBe("dark");
@@ -182,6 +200,7 @@ test("Studio streams two independent artifacts, keeps its reply separate, and su
   await page.getByRole("textbox", { name: "HTML source", exact: true }).press("Meta+s");
   await expect(page.frameLocator(".artifact-html-frame").getByRole("heading")).toHaveText("Updated capacity dashboard");
   await page.reload();
+  await openHistoricalBrief(page);
   await page.getByRole("tab", { name: "Capacity dashboard", exact: true }).click();
   await expect(page.frameLocator(".artifact-html-frame").getByRole("heading")).toHaveText("Updated capacity dashboard");
   await expect(page.getByRole("tab", { name: "Capacity brief", exact: true })).toBeVisible();
@@ -192,8 +211,7 @@ test("restores independent artifacts on narrow screens with Chinese, dark mode a
   await page.emulateMedia({ reducedMotion: "reduce" });
   await mockArtifactStudio(page, true);
   await page.goto("/studio?thread=thr_artifact_e2e");
-  await page.getByRole("button", { name: "Switch to Chinese" }).click();
-  await page.getByRole("button", { name: "切换主题" }).click();
+  await changeStudioPreferences(page, "Switch to Chinese", "切换主题");
   await page.getByRole("tab", { name: /^画布/ }).click();
   await expect(page.locator(".conversation-pane")).toBeHidden();
   await expect(page.getByRole("tab", { name: "Capacity brief", exact: true })).toBeVisible();
@@ -211,8 +229,7 @@ test("restores independent artifacts on narrow screens with Chinese, dark mode a
 test("historical Markdown artifacts lazily resolve citations from their own Run", async ({ page }) => {
   const fixture = await mockArtifactStudio(page, true, true);
   await page.goto("/studio?thread=thr_artifact_e2e");
-  await expect(page.getByRole("heading", { name: "Artifact Studio", exact: true })).toBeVisible();
-  if (await page.getByRole("tab", { name: /^Canvas/ }).isVisible()) await page.getByRole("tab", { name: /^Canvas/ }).click();
+  await openHistoricalBrief(page);
   await page.getByRole("tab", { name: "Archived capacity brief", exact: true }).click();
   const document = page.locator(".artifact-document");
   await expect(document).not.toContainText("[[cite:");
@@ -231,8 +248,7 @@ test("historical Markdown artifacts lazily resolve citations from their own Run"
 test("Artifact document headings do not duplicate its title and body uses the UI font", async ({ page }) => {
   await mockArtifactStudio(page, true);
   await page.goto("/studio?thread=thr_artifact_e2e");
-  await expect(page.getByRole("heading", { name: "Artifact Studio", exact: true })).toBeVisible();
-  if (await page.getByRole("tab", { name: /^Canvas/ }).isVisible()) await page.getByRole("tab", { name: /^Canvas/ }).click();
+  await openHistoricalBrief(page);
   await page.getByRole("tab", { name: "Capacity brief", exact: true }).click();
   const document = page.locator(".artifact-document");
   await expect(document.getByRole("heading", { name: "Capacity brief", exact: true })).toHaveCount(1);
@@ -244,11 +260,13 @@ test("Artifact document headings do not duplicate its title and body uses the UI
 test("Artifact copy exports portable Markdown references while preserving raw HTML", async ({ page }) => {
   await mockArtifactStudio(page, true);
   await page.goto("/studio?thread=thr_artifact_e2e");
-  await page.locator(".conversation-pane").getByRole("button", { name: "Copy response", exact: true }).click();
+  const copyReply = page.locator(".conversation-pane").getByRole("button", { name: "Copy response", exact: true });
+  await copyReply.click();
+  await expect(copyReply).toHaveAttribute("data-copied", "true");
   await expect.poll(() => page.evaluate(() => (window as StreamWindow).__artifactClipboard)).toContain("https://example.com/capacity");
   expect(await page.evaluate(() => (window as StreamWindow).__artifactClipboard)).not.toContain("[[cite:");
   expect(await page.evaluate(() => (window as StreamWindow).__artifactClipboard)).toContain("I prepared a dashboard");
-  if (await page.getByRole("tab", { name: /^Canvas/ }).isVisible()) await page.getByRole("tab", { name: /^Canvas/ }).click();
+  await openHistoricalBrief(page);
   await page.getByRole("tab", { name: "Capacity brief", exact: true }).click();
   await page.getByRole("button", { name: "Copy artifact", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as StreamWindow).__artifactClipboard)).toContain("https://example.com/capacity");
@@ -261,7 +279,8 @@ test("Artifact copy exports portable Markdown references while preserving raw HT
   await expect(page.getByText("Response copied", { exact: true })).toBeHidden();
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); }; });
   if (await page.getByRole("tab", { name: "Chat", exact: true }).isVisible()) await page.getByRole("tab", { name: "Chat", exact: true }).click();
-  await page.locator(".conversation-pane").getByRole("button", { name: "Copy response", exact: true }).click();
+  await copyReply.click();
+  await expect(copyReply).not.toHaveAttribute("data-copied", "true");
   await expect(page.getByText("Copy failed. Try again.", { exact: true })).toBeVisible();
   await expect(page.getByText("Response copied", { exact: true })).toBeHidden();
 });
@@ -295,16 +314,17 @@ test("citations open beside the claim on desktop and as a bottom sheet after res
   await page.keyboard.press("Escape");
   await expect(responseMarker).toBeFocused();
 
-  if (await page.getByRole("tab", { name: /^Canvas/ }).isVisible()) await page.getByRole("tab", { name: /^Canvas/ }).click();
+  await openHistoricalBrief(page);
   await page.getByRole("tab", { name: "Archived capacity brief", exact: true }).click();
   const artifactMarker = page.locator(".artifact-document .citation-inline").first();
   await artifactMarker.click();
+  await expect(page.getByRole("group", { name: "Cited in this document" })).toContainText("Reserve capacity was limited.");
   await expect(page.getByRole("dialog")).toContainText("The earlier record had no reserve units.");
   await expectCitationPlacement(page, artifactMarker);
   await page.keyboard.press("Escape");
   await expect(artifactMarker).toBeFocused();
 
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await changeStudioPreferences(page, "Toggle theme");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("tab", { name: /^Canvas/ }).click();
   await artifactMarker.click();
@@ -338,7 +358,7 @@ test("returns from a first retrieval to the same citation occurrence in a histor
   const canvas = page.locator("#studio-canvas-panel");
   const mobileCanvas = page.locator("#mobile-canvas-tab");
   const mobileConversation = page.locator("#mobile-conversation-tab");
-  if (mobile) await mobileCanvas.click();
+  await page.locator(".conversation-pane").getByRole("button", { name: mobile ? "Archived capacity brief 在画布中打开" : "Archived capacity brief Open in Canvas", exact: true }).click();
   const documentTab = canvas.getByRole("tab", { name: archived.title, exact: true });
   await documentTab.click();
 
@@ -349,6 +369,14 @@ test("returns from a first retrieval to the same citation occurrence in a histor
   if (await load.isVisible()) await load.click();
   if (await list.getAttribute("aria-expanded") === "false") await list.click();
   await document.locator(".citation-source-row").click();
+  const locations = document.getByRole("region", { name: mobile ? "文稿引用位置" : "Mentions in this document" });
+  const occurrence = locations.getByRole("button").nth(1);
+  await expect(locations.getByRole("button")).toHaveCount(2);
+  await expect(occurrence).toContainText("Reserve capacity was limited.");
+  await occurrence.click();
+  await expect(document.locator(".citation-inline").nth(1)).toBeFocused();
+  await page.getByRole("button", { name: mobile ? "返回来源" : "Back to source", exact: true }).click();
+  await expect(occurrence).toBeFocused();
   const launchName = mobile ? "查看检索记录" : "View retrieval record";
   const origin = page.getByRole("dialog", { name: mobile ? "检索记录" : "Retrieval record", exact: true });
   const travel = origin.getByRole("button", { name: mobile ? "在对话中查看" : "Show in conversation", exact: true });

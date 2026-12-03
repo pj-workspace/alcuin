@@ -125,6 +125,7 @@ class ContextMessage:
     content: str
     run_id: str | None = None
     estimated_tokens: int | None = None
+    source_thread_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id.strip():
@@ -202,6 +203,7 @@ class ContextAssembly:
                     "role": message.role,
                     "content": message.content,
                     "run_id": message.run_id,
+                    **({"source_thread_id": message.source_thread_id} if message.source_thread_id else {}),
                 }
                 for message in self.messages
             ],

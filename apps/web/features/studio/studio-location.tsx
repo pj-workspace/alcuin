@@ -4,14 +4,15 @@ import { preinit } from "react-dom";
 import { useSearchParams } from "next/navigation";
 import { createContext, useEffect, useRef, useState, type RefObject } from "react";
 import { matchedWords, quotedWords, takeMessageMatch, type MessageReturnLocation } from "./message-search-location";
+import { takeBranchVisit, type BranchVisit } from "./branch-navigation";
 import "./studio-location.css";
 
 export const PositionedMessageContext = createContext<string | null>(null);
 
 export type StudioLocation = { threadId: string; runId: string } & (
-  { kind: "question"; inputId: string; taskId?: string } |
+  { kind: "question"; inputId: string; taskId?: string; returnTo?: MessageReturnLocation } |
   { kind: "approval"; approvalId: string; taskId?: string } |
-  { kind: "message"; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
+  { kind: "message"; branchVisit?: BranchVisit; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
 );
 
 function citationLocation(id: string | null, occurrence: string | null) {
@@ -20,10 +21,11 @@ function citationLocation(id: string | null, occurrence: string | null) {
 }
 
 export function StudioRouteReader({ onRoute }: {
-  onRoute: (thread: string | null, destination: StudioLocation | null) => void;
+  onRoute: (thread: string | null, destination: StudioLocation | null, agentId?: string | null) => void;
 }) {
   const params = useSearchParams();
   const thread = params.get("thread");
+  const agentId = params.get("agent");
   const run = params.get("run");
   const question = params.get("question");
   const task = params.get("task");
@@ -36,7 +38,9 @@ export function StudioRouteReader({ onRoute }: {
   const visit = useRef(0);
   useEffect(() => {
     if (thread && question !== null) {
-      onRoute(thread, { kind: "question", threadId: thread, runId: run ?? "", inputId: question, ...(task ? { taskId: task } : {}) });
+      const returnTo: MessageReturnLocation | undefined = fromThread === thread && fromRun && fromSpeaker === "assistant"
+        ? { threadId: thread, runId: fromRun, speaker: "assistant", citation: citationLocation(fromCite, fromOccurrence) } : undefined;
+      onRoute(thread, { kind: "question", returnTo, threadId: thread, runId: run ?? "", inputId: question, ...(task ? { taskId: task } : {}) });
     } else if (thread && approval !== null) {
       onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval, ...(task ? { taskId: task } : {}) });
     } else if (thread && run && (speaker === "assistant" || speaker === "user")) {
@@ -44,13 +48,14 @@ export function StudioRouteReader({ onRoute }: {
         && Number(end) > Number(start) && Number(end) - Number(start) <= 1200;
       const returnTo: MessageReturnLocation | undefined = fromThread && fromRun && (fromSpeaker === "assistant" || fromSpeaker === "user")
         ? { threadId: fromThread, runId: fromRun, speaker: fromSpeaker, citation: citationLocation(fromCite, fromOccurrence) } : undefined;
-      const reveal = () => onRoute(thread, { kind: "message", threadId: thread, runId: run, speaker, visit: ++visit.current,
+      const branchVisit = takeBranchVisit(thread, run, speaker);
+      const reveal = () => onRoute(thread, { kind: "message", branchVisit, threadId: thread, runId: run, speaker, visit: ++visit.current,
         citation: citationLocation(cite, occurrence), quote: validRange ? { start: Number(start), end: Number(end) } : undefined, returnTo });
       reveal();
       window.addEventListener("alcuin:reveal-message", reveal);
       return () => window.removeEventListener("alcuin:reveal-message", reveal);
-    } else onRoute(thread, null);
-  }, [thread, run, speaker, question, task, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
+    } else onRoute(thread, null, agentId);
+  }, [thread, agentId, run, speaker, question, task, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
   return null;
 }
 

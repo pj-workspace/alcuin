@@ -6,6 +6,7 @@ must enforce Workspace ownership on every resource lookup and mutation.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
 from alcuin_core.contracts import (
@@ -80,6 +81,10 @@ class ConversationRepository(Protocol):
         self, workspace_id: str, thread_id: str, attachment_id: str
     ) -> Record | None: ...
 
+    def list_branch_history(
+        self, workspace_id: str, thread_id: str, *, after: int = 0, limit: int | None = None,
+    ) -> list[Record]: ...
+
     def list_messages(
         self,
         workspace_id: str,
@@ -105,13 +110,27 @@ class ConversationRepository(Protocol):
         run_ids: list[str],
     ) -> list[Record]: ...
 
+    def list_thread_failure_events(
+        self, workspace_id: str, thread_id: str, run_ids: list[str]
+    ) -> list[Record]: ...
+
+    def list_thread_web_lookup_events(
+        self, workspace_id: str, thread_id: str, run_ids: list[str]
+    ) -> list[Record]: ...
+
     def get_thread_run_task_step(self, workspace_id: str, thread_id: str, run_id: str) -> dict[str, str] | None: ...
+
+    def list_revisable_questions(
+        self, workspace_id: str, thread_id: str, run_ids: list[str],
+    ) -> dict[str, str]: ...
 
     def get_thread_run_question(self, workspace_id: str, thread_id: str, run_id: str) -> str | None: ...
 
     def get_thread_citation_event(
         self, workspace_id: str, thread_id: str, run_id: str, event_id: str
     ) -> Record | None: ...
+
+    def list_reply_citation_payloads(self, workspace_id: str, run_id: str) -> list[Record]: ...
 
     def list_run_citation_events(
         self,
@@ -132,6 +151,7 @@ class ConversationRepository(Protocol):
         parts: list[Record],
         estimated_tokens: int,
         *,
+        followup_to_run_id: str | None = None,
         attachment_ids: tuple[str, ...] = (),
         max_total_attachment_bytes: int = 20 * 1024 * 1024,
     ) -> Record: ...
@@ -618,6 +638,7 @@ class TaskRepository(Protocol):
         *,
         title: str | None = None,
         metadata: Record | None = None,
+        provider_override: str | None = None,
         model_override: str | None = None,
         reasoning_effort: str | None = None,
     ) -> Record: ...
@@ -926,6 +947,8 @@ class ControlPlaneRepository(
         agent_id: str,
     ) -> list[Record]: ...
 
+    def ensure_chat_agent(self, workspace_id: str) -> Record | None: ...
+
     def create_agent(self, workspace_id: str, payload: AgentCreate) -> Record: ...
 
     def create_agent_version(
@@ -944,6 +967,15 @@ class ControlPlaneRepository(
         version_id: str,
     ) -> Record | None: ...
 
+    def create_thread_branch(
+        self, workspace_id: str, source_id: str, run_id: str, request_id: str,
+        *, sanitize_text: Callable[[str], str],
+    ) -> Record | None: ...
+
+    def create_default_thread(
+        self, workspace_id: str, title: str, context: Record, *, agent_version_id: str | None = None,
+    ) -> Record | None: ...
+
     def create_thread(
         self,
         workspace_id: str,
@@ -958,11 +990,15 @@ class ControlPlaneRepository(
         self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
     ) -> Record | None: ...
 
-    def search_messages(self, workspace_id: str, query: str, *, quotable_only: bool = False, guard_chars: int = 0) -> list[Record]: ...
+    def search_messages(self, workspace_id: str, query: str, *, thread_id: str | None = None, quotable_only: bool = False, guard_chars: int = 0) -> list[Record]: ...
 
     def list_threads(self, workspace_id: str) -> list[Record]: ...
 
+    def history_title_candidates(self, workspace_id: str, thread_ids: list[str]) -> list[Record]: ...
+
     def thread_title_candidates(self, workspace_id: str, thread_id: str) -> list[Record]: ...
+
+    def rename_thread(self, workspace_id: str, thread_id: str, expected_title: str, title: str) -> Record | None: ...
 
     def claim_thread_title(self, workspace_id: str, thread_id: str, expected_title: str, claim: str) -> bool: ...
 
@@ -975,9 +1011,12 @@ class ControlPlaneRepository(
         agent_version_id: str,
         prompt: str,
         *,
+        followup_to_run_id: str | None = None,
         message_parts: list[Record] | None = None,
         estimated_tokens: int | None = None,
     ) -> Record: ...
+
+    def list_pending_requests(self, workspace_id: str) -> Record: ...
 
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,

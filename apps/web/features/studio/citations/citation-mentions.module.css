@@ -1,0 +1,15 @@
+.mentions { margin-block: 12px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.heading { display: flex; align-items: baseline; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.heading span, .ordinal { color: var(--faint); font-variant-numeric: tabular-nums; }
+.mentions p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.mentions ol { list-style: none; padding: 0; margin: 4px 0 0; }
+.mentions li > button { display: grid; grid-template-columns: 2ch 1fr auto; width: 100%; align-items: baseline; gap: 6px; min-height: 34px; padding: 6px 3px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); text-align: start; font: inherit; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.mentions li > button:hover { background: var(--ultramarine-soft); }
+.mentions li svg { color: var(--ultramarine); align-self: center; }
+.target, .back:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 3px; border-radius: 5px; }
+.back { position: fixed; z-index: 50; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 24px; background: var(--surface-strong); color: var(--ultramarine); box-shadow: 0 2px 10px rgb(0 0 0 / 12%); font-size: 12px; }
+@media (pointer: coarse) { .mentions li > button { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .back { animation: appear 160ms var(--ease-out) both; }
+}
+@keyframes appear { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }

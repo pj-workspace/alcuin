@@ -34,6 +34,7 @@ dependencies = [
     { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -72,6 +73,7 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.20,<1.0" },
     { name = "pyyaml", specifier = ">=6.0.0,<7.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0,<1.0" },
+    { name = "websockets", specifier = ">=15,<17" },
 ]
 provides-extras = ["dev"]
 

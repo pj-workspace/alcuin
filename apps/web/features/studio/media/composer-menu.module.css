@@ -1,0 +1,51 @@
+.root { position: relative; display: flex; flex-shrink: 0; }
+.menu {
+  --secondary-text: color-mix(in srgb, var(--muted) 85%, var(--ink));
+  position: absolute;
+  z-index: 35;
+  bottom: calc(100% + var(--menu-offset, 4px));
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  color: var(--ink);
+  background: var(--surface-strong);
+  box-shadow: 0 12px 30px -12px rgb(12 12 12 / 22%);
+  scrollbar-width: thin;
+}
+.menu[data-below="true"] { bottom: auto; top: calc(100% + var(--menu-offset, 4px)); }
+.groupLabel { padding: 7px 10px 3px; color: var(--secondary-text); font-size: 11px; font-weight: 600; line-height: 16px; }
+.action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+.action > svg { flex: none; color: var(--muted); }
+.label { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.description { min-width: 0; color: var(--secondary-text); font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+.action:enabled:hover, .action:focus-visible { background: var(--panel-hover); }
+.menu .action:focus-visible { outline-offset: -2px; }
+.action:disabled { opacity: .55; cursor: default; }
+.action .check { margin-inline-start: auto; color: var(--ultramarine); }
+@media (max-width: 700px), (pointer: coarse) {
+  .action { min-height: 44px; gap: 8px; }
+  .label { flex-shrink: 0; max-width: 62%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .menu { animation: appear 130ms ease-out; }
+  .menu[data-below="true"] { --slide: -3px; }
+  @keyframes appear { from { opacity: 0; transform: translateY(var(--slide, 3px)); } to { opacity: 1; transform: translateY(0); } }
+}

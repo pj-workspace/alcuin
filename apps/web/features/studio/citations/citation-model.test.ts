@@ -5,7 +5,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
-import { citationPageLabel, collectCitationSources, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, type CitationMarkdownNode } from "./citation-model.ts";
+import { citationPageLabel, collectCitationSources, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, scopeAnswerEvidence, type CitationMarkdownNode } from "./citation-model.ts";
+
+test("web evidence identifies the original site while knowledge keeps its collection name", () => {
+  const [web, knowledge] = collectCitationSources([
+    citation(1, { locator: "https://docs.python.org/3/library/asyncio.html", source: "google cse" }),
+    citation(2, { locator: "knowledge://manual/1", source: "Team manual", metadata: { kind: "knowledge", source_uri: "https://wiki.example/guide" } }),
+  ]);
+  assert.equal(web.publisher, "docs.python.org");
+  assert.equal(web.title, "docs.python.org");
+  assert.equal(knowledge.publisher, "Team manual");
+});
 
 function citation(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `event-${sequence}`, type: "citation.created", run_id: "run-sources", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
@@ -203,5 +213,45 @@ test("an original-message link requires the locator and persisted identities to 
     const [invalid] = collectCitationSources([citation(2, { ...payload, metadata: { ...metadata, ...change } })]);
     assert.equal(invalid.messageReference, undefined);
     assert.equal(invalid.url, null);
+  }
+});
+
+test("only the last adjacent marker stays with literal Chinese closing punctuation", () => {
+  const html = renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkCitationMarkers] },
+    "原文[[cite:s1]][[cite:s6]]！”下一句。"));
+  assert.match(html, /<a href="#alcuin-citation-s1">s1<\/a><span data-citation-suffix=""><a href="#alcuin-citation-s6">s6<\/a>！”<\/span>下一句。/);
+});
+
+test("confirmed answers retain source numbers and validate receipt identity before linking", () => {
+  const metadata = { kind: "human_answer", thread_id: "thread", run_id: "original", input_id: "q1",
+    question: "Which edition?", answered_at: "2026-12-03T04:00:00Z" };
+  const payload = { locator: "answer://thread/original/q1", citation_id: "answer1", snippet: "  revised  ", metadata };
+  const sources = collectCitationSources([citation(1, { locator: "https://example.com" }), citation(2, payload)]);
+  const source = sources[1]!;
+  assert.equal(source.number, 2);
+  assert.equal(source.title, metadata.question);
+  assert.equal(source.snippet, payload.snippet);
+  assert.deepEqual(source.answerReference, { threadId: "thread", runId: "original", inputId: "q1",
+    question: metadata.question, answeredAt: metadata.answered_at });
+  assert.equal(scopeAnswerEvidence(source, "thread"), source);
+  for (const scope of [null, "other-thread"]) {
+    const hidden = scopeAnswerEvidence(source, scope);
+    assert.equal(hidden.answerReference, undefined);
+    assert.equal(hidden.snippet, null);
+    assert.equal(hidden.title, "");
+    assert.equal(hidden.number, source.number);
+  }
+  assert.equal(resolveCitationSource(payload.locator, sources), source);
+  for (const invalid of [
+    { ...payload, locator: "https://example.com" },
+    { ...payload, locator: "answer://different/original/q1" },
+    { ...payload, locator: "answer://thread/original/%" },
+    { ...payload, metadata: { ...metadata, kind: "web" } },
+    { ...payload, metadata: { ...metadata, answered_at: "invalid" } },
+  ]) {
+    const [row] = collectCitationSources([citation(1, invalid)]);
+    assert.equal(row.kind, "human_answer");
+    assert.equal(row.url, null);
+    assert.equal(row.answerReference, undefined);
   }
 });

@@ -76,6 +76,7 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
 
 function portableSource(href: string, sources: CitationSource[]): CitationSource | null {
   const source = resolveCitationSource(href, sources);
+  if (source?.kind === "human_answer") return source;
   if (source && (source.kind === "attachment") !== source.locator.startsWith("attachment://")) return null;
   if (source && (source.kind === "conversation_message") !== source.locator.startsWith("conversation://")) return null;
   return source;
@@ -114,7 +115,7 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   const edits: Edit[] = [...definitions];
   for (const reference of references) {
     const source = portableSource(reference.href, sources);
-    const label = reference.label && !isInternalCitationUrl(reference.label) && !source?.ids.includes(reference.label) ? escapeLabel(reference.label) : undefined;
+    const label = source?.kind !== "human_answer" && !reference.href.startsWith("answer://") && reference.label && !isInternalCitationUrl(reference.label) && !source?.ids.includes(reference.label) ? escapeLabel(reference.label) : undefined;
     let replacement: string;
     if (!source) {
       replacement = locale === "zh" ? "（引用来源未核验）" : "(unverified source)";
@@ -135,6 +136,7 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   const excerptNotes = usedSources.filter((source) => !source.url || includeExcerpts);
   if (excerptNotes.length) {
     const notes = excerptNotes.sort((a, b) => a.number - b.number).map((source) => {
+      if (source.kind === "human_answer") return locale === "zh" ? `来源 ${source.number}: 已确认的回答` : `Source ${source.number}: Confirmed answer`;
       const conversation = source.kind === "conversation_message";
       const role = source.messageReference?.role;
       const messageRole = role === "user" ? (locale === "zh" ? "用户" : "User") : role === "assistant" ? (locale === "zh" ? "助手" : "Assistant") : "";
@@ -149,7 +151,9 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
       const excerpt = source.snippet ? `\n\n${source.snippet.split(/\r?\n/).map((line) => `> ${source.kind === "attachment" || conversation ? quotedExcerptLine(line) : escapeLabel(line)}`).join("\n")}` : "";
       return `${locale === "zh" ? "来源" : "Source"} ${source.number}: ${title}${location ? ` — ${location}` : ""}${excerpt}`;
     });
-    const heading = usedSources.some((source) => source.kind === "attachment" || source.kind === "conversation_message")
+    const heading = excerptNotes.every(source => source.kind === "human_answer")
+      ? (locale === "zh" ? "引用来源" : "Sources")
+      : usedSources.some((source) => source.kind === "attachment" || source.kind === "conversation_message")
       ? (locale === "zh" ? "引用来源（已保存的摘录）" : "Sources (saved excerpts)")
       : (locale === "zh" ? "引用来源（保存的检索摘录）" : "Sources (saved retrieval excerpts)");
     result = `${result.trimEnd()}\n\n---\n\n${heading}\n\n${notes.join("\n\n")}`;

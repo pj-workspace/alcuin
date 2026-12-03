@@ -14,9 +14,20 @@
 :is(.agent-question, .action-confirmation)[data-receipt-landing] {
   border-color: var(--ultramarine);
 }
+:is(.agent-question, .action-confirmation)[data-receipt-landing]
+  :is(h3, .agent-question-prompt, [role="status"])[tabindex="-1"]:focus {
+  /* Focus announces the destination. Its enclosing card already marks it visually. */
+  outline: none;
+}
+@media (forced-colors: active) {
+  :is(.agent-question, .action-confirmation)[data-receipt-landing] { outline: 2px solid Highlight; }
+}
 @media (prefers-reduced-motion: no-preference) {
   :is(.agent-question, .action-confirmation)[data-receipt-landing] {
     animation: request-arrival 180ms ease-out;
   }
   @keyframes request-arrival { to { border-color: var(--line); } }
+}
+@media (pointer: coarse) {
+  .jump-to-latest.branch-return { min-height: 44px; }
 }

@@ -1,0 +1,25 @@
+.sources { margin: 3px 0 0; min-width: 0; color: var(--ink); }
+.trigger, .row {
+  color: var(--muted); background: transparent; border: 0; border-radius: 6px;
+  font: 500 12px/1.45 var(--font-ui); cursor: pointer;
+}
+.trigger { display: inline-flex; align-items: center; gap: 5px; padding: 5px 6px; }
+.trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.trigger:enabled:hover, .row:enabled:hover { background: var(--panel-hover); color: var(--ink); }
+.disclosure { display: grid; grid-template-rows: 0fr; opacity: 0; }
+.disclosure[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+.panel { min-height: 0; max-height: min(26dvh, 165px); overflow-y: auto; overscroll-behavior: contain; }
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure { transition: grid-template-rows 180ms var(--ease-out), opacity 140ms ease; }
+  .trigger svg { transition: transform 160ms var(--ease-out); }
+}
+.row { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 6px; text-align: start; }
+.row svg { flex: none; margin-top: 2px; }
+.row[aria-pressed="true"] svg { color: var(--ultramarine); }
+.row span { min-width: 0; }
+.row strong, .row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row strong { color: var(--ink); font-weight: 550; }
+.row small { font-size: 12px; }
+@media (pointer: coarse) {
+  .trigger, .row { min-height: 44px; }
+}

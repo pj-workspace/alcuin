@@ -23,6 +23,43 @@ function textAt(block: Element, address: string): Text | null {
   return node.nodeType === 3 ? node as Text : null;
 }
 
+/** Resolve literal DOM text back to its exact source occurrence within one block. */
+export function markdownSourceRange(block: Element, content: string, chosen: Range): { start: number; end: number } | null {
+  const literal = new Map<Node, SourceRun>();
+  for (const run of sourceRuns(block)) {
+    const node = textAt(block, run.address);
+    const raw = content.slice(run.start, run.end);
+    if (node && (node.data === raw || (block.localName === "pre" && node.data === raw + "\n"))) literal.set(node, run);
+  }
+  const first = literal.get(chosen.startContainer);
+  const last = literal.get(chosen.endContainer);
+  if (!first || !last || chosen.startOffset > first.end - first.start || chosen.endOffset > last.end - last.start) return null;
+  const start = first.start + chosen.startOffset;
+  const end = last.start + chosen.endOffset;
+  if (end <= start) return null;
+
+  // Only inline Markdown formatting may bridge two proven text runs. An entity,
+  // image, citation button, or another generated node makes the selection ambiguous.
+  let cursor = start;
+  function verified(node: Node): boolean {
+    if (!chosen.intersectsNode(node)) return true;
+    if (node.nodeType === 3) {
+      const run = literal.get(node);
+      if (!run) return false;
+      // Link destinations and HTML comments are absent from the displayed selection.
+      if (run.start > cursor && !/^[*_~`\s]*$/u.test(content.slice(cursor, run.start))) return false;
+      cursor = Math.max(cursor, run.end);
+      return true;
+    }
+    if (node.nodeType !== 1) return false;
+    const element = node as Element;
+    const citationSuffix = element.localName === "span" && element.getAttribute("data-citation-suffix") !== null;
+    if (!citationSuffix && !["strong", "em", "del", "code", "a"].includes(element.localName)) return false;
+    return Array.from(node.childNodes).every(verified);
+  }
+  return Array.from(block.childNodes).every(verified) ? { start, end } : null;
+}
+
 export function markdownVisibleOverlap(block: Element, start: number, end: number) {
   return sourceRuns(block).some(run => run.start < end && start < run.end &&
     (run.address === "?" || Boolean(textAt(block, run.address))));

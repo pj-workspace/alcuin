@@ -13,7 +13,7 @@ import {
   Eye,
   FileJson2,
   LockKeyhole,
-  Play,
+  MessageSquare,
   Plus,
   Save,
   Scale,
@@ -23,9 +23,12 @@ import {
   Upload,
   Wrench,
 } from "lucide-react";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { clsx } from "clsx";
 
+import type { ProviderStatus } from "@alcuin/sdk";
+import { modelChoices, providerName } from "./provider-picker";
 import { alcuinApi } from "@/shared/lib/api";
 import { StatusPill, Toast } from "@/shared/components/ui";
 import { skillDisplayName } from "@/shared/lib/customization";
@@ -46,6 +49,8 @@ const sections = [
 export function AgentBuilderView({
   agent,
   agents,
+  providers,
+  providerCatalogError,
   knowledgeSources,
   tools,
   skills,
@@ -54,9 +59,12 @@ export function AgentBuilderView({
   onChanged,
   onCreateAgent,
   onSelectAgent,
+  onStartChat,
 }: {
   agent?: Agent;
   agents: Agent[];
+  providers: ProviderStatus[];
+  providerCatalogError: string | null;
   knowledgeSources: KnowledgeSource[];
   tools: ToolCatalogEntry[];
   skills: Skill[];
@@ -65,8 +73,9 @@ export function AgentBuilderView({
   onChanged: () => Promise<void>;
   onCreateAgent: () => void;
   onSelectAgent: (agentId: string) => void;
+  onStartChat: (agentId: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [active, setActive] = useState("identity");
   const [definition, setDefinition] = useState(agent?.definition);
   const [saving, setSaving] = useState(false);
@@ -83,12 +92,20 @@ export function AgentBuilderView({
   const currentDefinition = definition;
   const changeDefinition = (next: AgentDefinition) => { setDefinition(next); setSaveState("unsaved"); };
   const updateIdentity = (field: "name" | "description", value: string) => changeDefinition({ ...definition, identity: { ...definition.identity, [field]: value } });
-  const updateProvider = (provider: string) => changeDefinition({
-    ...definition,
-    model: provider === "deepseek"
-      ? { provider, model: "deepseek-v4-flash-vision-exp", credential_ref: "secret://workspace/deepseek-primary" }
-      : { provider, model: "gpt-4.1-mini", credential_ref: "secret://workspace/openai-primary" },
-  });
+  const catalog = providerCatalogError ? [] : providers;
+  const selectedProvider = catalog.find((item) => item.id === definition.model.provider);
+  const choices = modelChoices(selectedProvider, definition.model.model);
+  const updateProvider = (id: string) => {
+    const provider = catalog.find((item) => item.id === id);
+    if (!provider) return;
+    changeDefinition({ ...definition, model: {
+      provider: id,
+      model: provider.default_model,
+      credential_ref: id === "deepseek" ? "secret://workspace/deepseek-primary"
+        : id === "openai-compatible" ? "secret://workspace/openai-primary" : null,
+    } });
+  };
+  const updateModel = (model: string) => changeDefinition({ ...definition, model: { ...definition.model, model } });
   const notify = (message: string) => { setToast(message); window.setTimeout(() => setToast(null), 2200); };
   const toggleKnowledge = (sourceId: string) => {
     const isBound = definition.knowledge.includes(sourceId);
@@ -101,15 +118,21 @@ export function AgentBuilderView({
     changeDefinition({ ...definition, knowledge, tools });
   };
 
-  async function save(publish = false) {
+  async function save(startChat = false) {
+    if (startChat && saveState === "saved") {
+      onStartChat(currentAgent.id);
+      return;
+    }
     setSaving(true);
     setSaveState("saving");
     try {
       await alcuinApi.saveAgent(currentAgent.id, currentDefinition);
-      if (publish) await alcuinApi.publishAgent(currentAgent.id);
       setSaveState("saved");
-      notify(t(publish ? "Agent ready in Studio" : "Agent changes saved"));
-      await onChanged();
+      if (startChat) onStartChat(currentAgent.id);
+      else {
+        notify(t("Agent changes saved"));
+        await onChanged();
+      }
     } catch (error) {
       setSaveState("error");
       notify(error instanceof Error ? error.message : t("Unable to save agent"));
@@ -118,10 +141,26 @@ export function AgentBuilderView({
     }
   }
 
+  async function publishSavedAgent() {
+    setSaving(true);
+    try {
+      await alcuinApi.publishAgent(currentAgent.id);
+      await onChanged();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : t("Unable to save agent"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return <div className="builder-surface">
     <header className="wide-header">
-      <div><div className="breadcrumbs"><span>{t("Agents")}</span><ChevronRight size={12} /><label className="builder-agent-switch"><select aria-label={t("Select agent")} value={agent.id} onChange={(event) => onSelectAgent(event.target.value)}>{agents.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronRight size={11} /></label></div><div className="title-row"><h1>{t("Agent Builder")}</h1><StatusPill status={agent.status} /><span className={`save-indicator ${saveState}`}>{t(saveState === "saved" ? "Saved" : saveState === "unsaved" ? "Unsaved changes" : saveState === "saving" ? "Saving…" : "Save failed")}</span></div><p>{t("Define how this Agent thinks, what it can use, and where it must stop.")}</p></div>
-      <div className="header-actions"><button className="button secondary" onClick={onCreateAgent}><Plus size={14} />{t("New agent")}</button><button className="button secondary" disabled={saving || saveState === "saved"} onClick={() => void save()}><Save size={14} />{t("Save changes")}</button><button className="button dark" disabled={saving} onClick={() => void save(true)}><Play size={13} fill="currentColor" />{t("Use in Studio")}</button></div>
+      <div><div className="breadcrumbs"><Link href="/agents">{locale === "zh" ? "助手" : "Assistants"}</Link><ChevronRight size={12} /><label className="builder-agent-switch"><select aria-label={t("Select agent")} value={agent.id} onChange={(event) => onSelectAgent(event.target.value)}>{agents.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronRight size={11} /></label></div><div className="title-row"><h1>{t("Agent Builder")}</h1><StatusPill status={agent.status} /><span className={`save-indicator ${saveState}`}>{t(saveState === "saved" ? "Saved" : saveState === "unsaved" ? "Unsaved changes" : saveState === "saving" ? "Saving…" : "Save failed")}</span></div><p>{t("Define how this Agent thinks, what it can use, and where it must stop.")}</p></div>
+      <div className="header-actions">
+        <button className="button secondary" onClick={onCreateAgent}><Plus size={14} />{t("New agent")}</button>
+        <button className="button secondary" disabled={saving || saveState === "saved"} onClick={() => void save()}><Save size={14} />{t("Save changes")}</button>
+        <button className="button dark" disabled={saving} onClick={() => void save(true)}><MessageSquare size={15} />{t("Start a conversation")}</button>
+      </div>
     </header>
     <div className="builder-body">
       <aside className="builder-nav">
@@ -138,33 +177,35 @@ export function AgentBuilderView({
         {active === "instructions" && <div className="form-stack"><label className="field"><span>{t("System instructions")}</span><textarea className="instruction-editor" rows={14} value={definition.instructions} onChange={(event) => changeDefinition({ ...definition, instructions: event.target.value })} /><small>{t("{count} / 20,000 characters", { count: definition.instructions.length.toLocaleString() })}</small></label><div className="editor-tip"><Sparkles size={15} /><span>{t("These instructions are included in every conversation with this Agent.")}</span></div></div>}
         {active === "model" && <div className="form-stack">
           <label className="field">
-            <span>{t("Provider adapter")}</span>
+            <span>{t("Model provider")}</span>
             <select value={definition.model.provider} onChange={(event) => updateProvider(event.target.value)}>
-              <option value="deepseek">DeepSeek</option>
-              <option value="openai-compatible">{t("Generic OpenAI-compatible")}</option>
+              {!selectedProvider && <option value={definition.model.provider}>{definition.model.provider}</option>}
+              {catalog.map((provider) => {
+                const name = providerName(provider);
+                return <option key={provider.id} value={provider.id}>
+                  {name === "Generic OpenAI-compatible" ? t(name) : name}{provider.configured ? "" : ` · ${t("API key not configured")}`}
+                </option>;
+              })}
             </select>
-            <small>{t("Provider-specific protocols stay behind the stable AgentRuntime interface.")}</small>
+            <small>{selectedProvider ? t(selectedProvider.configured ? "API key configured" : "API key not configured")
+              : t("Provider configuration unavailable")}</small>
           </label>
           <label className="field">
-            <span>{t("Model identifier")}</span>
-            {definition.model.provider === "deepseek" ? (
-              <select value={definition.model.model} onChange={(event) => changeDefinition({ ...definition, model: { ...definition.model, model: event.target.value } })}>
-                <option value="deepseek-v4-flash-vision-exp">DeepSeek V4 Flash Vision (Experimental)</option>
-                <option value="deepseek-v4-flash">DeepSeek V4 Flash</option>
-                <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
+            <span>{t("Model")}</span>
+            {selectedProvider && definition.model.provider === "deepseek" ? (
+              <select value={definition.model.model} onChange={(event) => updateModel(event.target.value)}>
+                {choices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </select>
             ) : (
-              <input value={definition.model.model} onChange={(event) => changeDefinition({ ...definition, model: { ...definition.model, model: event.target.value } })} />
+              <input list="builder-model-choices" value={definition.model.model} onChange={(event) => updateModel(event.target.value)} />
             )}
           </label>
-          {definition.model.model === "deepseek-v4-flash-vision-exp" && (
-            <div className="editor-tip"><Eye size={15} /><span>{t("Vision enabled · PNG, JPEG, WebP, or GIF · up to 4 images, 5 MiB each.")}</span></div>
+          <datalist id="builder-model-choices">
+            {choices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </datalist>
+          {selectedProvider?.models.find((item) => item.id === definition.model.model)?.input_modalities.includes("image") && (
+            <div className="editor-tip"><Eye size={15} /><span>{t("Vision enabled · PNG, JPEG, or WebP · up to 4 images, 5 MiB each.")}</span></div>
           )}
-          <label className="field">
-            <span>{t("Credential reference")}</span>
-            <div className="secret-input"><LockKeyhole size={14} /><input value={definition.model.credential_ref ?? ""} readOnly /></div>
-            <small>{t("Paste the real key into .env; definitions store only this Secret Reference.")}</small>
-          </label>
         </div>}
         {active === "capabilities" && <Capabilities definition={definition} tools={tools} onChange={changeDefinition} />}
         {active === "skills" && <SkillBindings definition={definition} skills={skills} error={customizationError} onChange={changeDefinition} />}
@@ -184,7 +225,10 @@ export function AgentBuilderView({
         {active === "rules" && <RuleBindings definition={definition} rules={rules} error={customizationError} onChange={changeDefinition} />}
         {active === "policies" && <div className="form-stack"><div className="policy-card"><ShieldCheck size={18} /><div><strong>{t("Mutating tools")}</strong><p>{t("External write operations pause the run and create an explicit approval event.")}</p></div><select value={definition.policies.mutating_tools} onChange={(event) => changeDefinition({ ...definition, policies: { ...definition.policies, mutating_tools: event.target.value as "ask" | "deny" | "auto" } })}><option value="ask">{t("Ask every time")}</option><option value="deny">{t("Always deny")}</option><option value="auto">{t("Allow automatically")}</option></select></div><div className="policy-card"><LockKeyhole size={18} /><div><strong>{t("Sensitive values")}</strong><p>{t("Credentials remain scoped secret references and are redacted from execution events.")}</p></div><StatusPill status="enabled" /></div></div>}
         {active === "output" && <div className="form-stack"><label className="field"><span>{t("Output kind")}</span><select value={String(definition.output_schema.type ?? "artifact")} onChange={(event) => changeDefinition({ ...definition, output_schema: { ...definition.output_schema, type: event.target.value } })}><option value="artifact">artifact</option><option value="structured data">{t("structured data")}</option><option value="message only">{t("message only")}</option></select></label><label className="field"><span>{t("Output schema")}</span><textarea className="code-editor" rows={8} value={JSON.stringify(definition.output_schema, null, 2)} readOnly /></label></div>}
-        <div className="advanced-toggle"><button onClick={() => setAdvanced((value) => !value)}><Settings2 size={14} />{t("Advanced definition JSON")}<ChevronRight className={clsx(advanced && "rotate")} size={13} /></button>{advanced && <pre>{JSON.stringify(definition, null, 2)}</pre>}</div>
+        <div className="advanced-toggle"><button aria-expanded={advanced} onClick={() => setAdvanced((value) => !value)}><Settings2 size={14} />{t("Advanced options")}<ChevronRight className={clsx(advanced && "rotate")} size={13} /></button>{advanced && <>
+          <button disabled={saving || saveState !== "saved" || agent.current_version_id === agent.published_version_id} onClick={() => void publishSavedAgent()}><Upload size={14} />{t("Publish for embedding")}</button>
+          <pre>{JSON.stringify(definition, null, 2)}</pre>
+        </>}</div>
       </section>
       <aside className="builder-preview">
         <div className="preview-label">{t("Live identity preview")}</div><div className="agent-preview-card"><span className="preview-mark">A</span><h3>{definition.identity.name}</h3><p>{definition.identity.description}</p><div className="preview-meta"><span><BrainCircuit size={12} />{definition.model.model}</span><span><Blocks size={12} />{t("{count} extension", { count: definition.extensions.length })}</span></div></div>

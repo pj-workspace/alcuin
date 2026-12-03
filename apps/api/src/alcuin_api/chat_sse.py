@@ -42,6 +42,18 @@ def project_execution_event(event: dict[str, Any]) -> list[dict[str, Any]]:
             "mutating": payload.get("mutating", False),
         }]
     if event_type == EventType.TOOL_COMPLETED:
+        if payload.get("tool") == "web.search" and payload.get("source") == "user_web_query":
+            outcome = payload.get("outcome")
+            count = payload.get("result_count")
+            if (outcome in ("results", "empty", "unavailable", "cancelled")
+                    and type(count) is int and 0 <= count <= 5 and type(payload.get("degraded")) is bool):
+                return [{
+                    **common, "type": "tool-result", "name": "web.search", "source": "user_web_query",
+                    "call_id": payload.get("call_id"),
+                    "status": {"results": "success", "empty": "success", "unavailable": "failed", "cancelled": "cancelled"}[outcome],
+                    "outcome": outcome, "result_count": count, "degraded": payload["degraded"],
+                }]
+            return []
         return [{
             **common,
             "type": "tool-result",
@@ -67,5 +79,6 @@ def project_execution_event(event: dict[str, Any]) -> list[dict[str, Any]]:
     if event_type == EventType.RUN_CANCELLED:
         return [{**common, "type": "cancelled", **payload}]
     if event_type == EventType.RUN_COMPLETED:
-        return [{**common, "type": "done"}]
+        mode = payload.get("mode")
+        return [{**common, "type": "done", **({"mode": mode} if mode in ("provider", "local_preview", "tool_receipt") else {})}]
     return []

@@ -94,3 +94,36 @@ export function quotedWords(article: HTMLElement, role: SelectedMessage["role"],
   range.setEnd(text, to);
   return [range];
 }
+
+export type ReadingPosition = {
+  threadId: string; scrollTop: number; runId?: string; offset?: number;
+  blockStart?: number; blockOffset?: number;
+};
+
+export function captureChatPosition(threadId: string | null, timeline = document.querySelector<HTMLElement>(".conversation-scroll")): ReadingPosition | undefined {
+  if (!threadId || timeline?.dataset.threadId !== threadId || !timeline.clientHeight) return;
+  const bounds = timeline.getBoundingClientRect();
+  const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + 24);
+  const turn = hit?.closest<HTMLElement>(".conversation-turn[data-run-id]");
+  const block = hit?.closest<HTMLElement>(".assistant-output .markdown-answer [data-source-start]");
+  return { threadId, scrollTop: timeline.scrollTop, ...(turn && timeline.contains(turn) ? {
+    runId: turn.dataset.runId, offset: turn.getBoundingClientRect().top - bounds.top,
+    ...(block && turn.contains(block) ? { blockStart: Number(block.dataset.sourceStart), blockOffset: block.getBoundingClientRect().top - bounds.top } : {}),
+  } : {}) };
+}
+
+export function restoreChatPosition(timeline: HTMLElement, position: ReadingPosition) {
+  if (timeline.dataset.threadId !== position.threadId) return;
+  const turn = position.runId ? timeline.querySelector<HTMLElement>(`.conversation-turn[data-run-id="${CSS.escape(position.runId)}"]`) : null;
+  const block = turn && Number.isSafeInteger(position.blockStart)
+    ? turn.querySelector<HTMLElement>(`.assistant-output .markdown-answer [data-source-start="${position.blockStart}"]`) : null;
+  const anchor = block ?? turn;
+  const offset = block ? position.blockOffset : position.offset;
+  const top = anchor && offset !== undefined
+    ? timeline.scrollTop + anchor.getBoundingClientRect().top - timeline.getBoundingClientRect().top - offset
+    : position.scrollTop;
+  const target = Math.max(0, Math.min(top, timeline.scrollHeight - timeline.clientHeight));
+  if (Math.abs(timeline.scrollTop - target) <= 1) return false;
+  timeline.scrollTo({ top: target, behavior: "instant" });
+  return true;
+}

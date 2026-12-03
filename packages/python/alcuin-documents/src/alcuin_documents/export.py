@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from io import BytesIO
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 from docx import Document
@@ -28,7 +28,9 @@ DOCX_MEDIA_TYPE = (
 MAX_EXPORT_CHARS = 1_000_000
 _CITATION = re.compile(r"\[\[cite:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\]\]")
 _CITATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
-_PRIVATE_LOCATORS = ("attachment://", "conversation://")
+_PRIVATE_LOCATORS = ("answer://", "attachment://", "conversation://", "knowledge://")
+_CITATION_LINKS = ("alcuin-citation:", "#alcuin-citation-")
+Locale = Literal["en", "zh"]
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
@@ -37,12 +39,13 @@ class DocumentExportError(ValueError):
 
 
 def export_artifact_markdown(
-    content: str, *, citations: Sequence[Mapping[str, Any]] = ()
+    content: str, *, citations: Sequence[Mapping[str, Any]] = (),
+    locale: Locale | None = None, incomplete_notice: str | None = None,
 ) -> str:
     """Keep Markdown source intact while making exact evidence markers portable."""
     if len(content) > MAX_EXPORT_CHARS:
         raise DocumentExportError("Artifact exceeds the document export limit")
-    registry = _Citations(citations)
+    registry = _Citations(citations, locale)
 
     def escape(value: object) -> str:
         single_line = re.sub(r"\s+", " ", _clean(value)).strip()
@@ -54,8 +57,8 @@ def export_artifact_markdown(
             return registry.unresolved(identifier)
         registry.used.add(identifier)
         number = registry.numbers[identifier]
-        href = _safe_link(str(record.get("locator") or record.get("url") or ""))
-        if href and not _is_conversation(record):
+        href = _source_url(record)
+        if href:
             return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
         return f"[{number}]"
 
@@ -90,12 +93,15 @@ def export_artifact_markdown(
                 # nested emphasis and autolinks. Capture its original source span.
                 token = next(t for t in current.tokens[first_token:] if t.type == "link_open")
                 href = token.attrGet("href") or ""
-                if href.lower().startswith(_PRIVATE_LOCATORS):
-                    replacements.append((start, current.pos, registry.private_locator_marker(href)))
-                elif href.lower().startswith("alcuin-citation:"):
-                    identifier = href.split(":", 1)[1]
-                    replacement = marker(identifier) if _CITATION_ID.fullmatch(identifier) else "[来源未提供]"
+                if href.lower().startswith((*_PRIVATE_LOCATORS, *_CITATION_LINKS)):
+                    identifier = registry.link_id(href)
+                    replacement = marker(identifier) if identifier else registry.unresolved_locator(href)
                     replacements.append((start, current.pos, replacement))
+                else:
+                    identifier = registry.link_id(href)
+                    if identifier:
+                        registry.used.add(identifier)
+                        replacements.append((current.pos, current.pos, " " + marker(identifier)))
                 return True
             return parse
 
@@ -120,7 +126,7 @@ def export_artifact_markdown(
     cursor = 0
     for token in blocks:
         private_definition = token.type == "definition" and token.meta["url"].lower().startswith(
-            (*_PRIVATE_LOCATORS, "alcuin-citation:")
+            (*_PRIVATE_LOCATORS, *_CITATION_LINKS)
         )
         if not token.map or (token.type != "inline" and not private_definition):
             continue
@@ -133,33 +139,36 @@ def export_artifact_markdown(
         cursor = end
     parts.append("".join(lines[cursor:]))
     result = "".join(parts)
+    if incomplete_notice:
+        result = f"> {escape(incomplete_notice)}\n\n" + result
     if not registry.used:
         return result
-    heading = "引用来源" if re.search(r"[\u4e00-\u9fff]", content) else "Sources"
+    chinese = locale == "zh" if locale else bool(re.search(r"[\u4e00-\u9fff]", content))
+    heading = "引用来源" if chinese else "Sources"
     references = []
+    include_excerpts = registry.has_used_reference()
     for identifier, record in registry.records.items():
         if identifier not in registry.used:
             continue
+        if _is_answer(record):
+            references.append(f"- [{registry.numbers[identifier]}] " + ("已确认的回答" if chinese else "Confirmed answer"))
+            continue
         label = escape(record.get("label") or record.get("title") or identifier)
-        locator = str(record.get("locator") or record.get("url") or "")
-        attachment = _is_attachment(record)
-        conversation = _is_conversation(record)
-        if attachment or conversation:
-            locator = ""
-        href = _safe_link(locator)
-        location = (
-            f"<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>" if href else escape(locator)
-        )
-        if conversation:
-            details = _conversation_details(record, zh=heading == "引用来源")
-            if details:
-                label += " · " + escape(details)
-        elif attachment:
-            label += _attachment_pages(record)
-        reference = f"- [{registry.numbers[identifier]}] {label}" + (f" — {location}" if location else "")
+        quoted_source = _is_attachment(record) or _is_conversation(record) or _is_knowledge(record)
+        href = _source_url(record)
+        details = _source_details(record, chinese, locale)
+        if details:
+            label += " · " + escape(details)
+        reference = f"- [{registry.numbers[identifier]}] {label}"
+        if href:
+            reference += f" — <{quote(href, safe='/:?&=#@!$%()*+,;[]')}>"
+        retrieved_at = record.get("retrieved_at")
+        if retrieved_at:
+            reference += f" · {escape(retrieved_at)}"
         snippet = record.get("snippet")
-        if (attachment or conversation) and isinstance(snippet, str) and snippet.strip():
-            quotation = "\n".join(f"  > {_quoted_excerpt_line(line)}" for line in snippet.splitlines())
+        if (quoted_source or include_excerpts) and isinstance(snippet, str) and snippet.strip():
+            escape_line = _quoted_excerpt_line if quoted_source else escape
+            quotation = "\n".join(f"  > {escape_line(line)}" for line in snippet.splitlines())
             reference += "\n\n" + quotation + "\n"
         references.append(reference)
     return result.rstrip() + f"\n\n## {heading}\n\n" + "\n".join(references) + "\n"
@@ -173,6 +182,13 @@ def _quoted_excerpt_line(line: str) -> str:
     text = re.sub(r"^(\d{1,9})([.)])(?=\s|$)", r"\1\\\2", text)
     # Literal indentation and trailing spaces must not become code or a hard break.
     return re.sub(r"^[ \t]+|[ \t]+$", lambda m: "".join(f"&#{ord(c)};" for c in m[0]), text)
+
+
+def _is_answer(record: Mapping[str, Any]) -> bool:
+    metadata = record.get("metadata")
+    locator = str(record.get("locator") or record.get("url") or "")
+    return (isinstance(metadata, Mapping) and metadata.get("kind") == "human_answer"
+            or locator.lower().startswith("answer:"))
 
 
 def _is_attachment(record: Mapping[str, Any]) -> bool:
@@ -199,16 +215,56 @@ def _conversation_details(record: Mapping[str, Any], *, zh: bool) -> str:
     return " · ".join(value for value in (role, date) if isinstance(value, str) and value)
 
 
-def _attachment_pages(record: Mapping[str, Any]) -> str:
+def _is_knowledge(record: Mapping[str, Any]) -> bool:
     metadata = record.get("metadata")
-    if not isinstance(metadata, Mapping):
-        return ""
-    first, last = metadata.get("page_number"), metadata.get("page_end")
+    return (isinstance(metadata, Mapping) and metadata.get("kind") == "knowledge"
+            or str(record.get("locator") or "").lower().startswith("knowledge://"))
+
+
+def _source_url(record: Mapping[str, Any]) -> str | None:
+    if _is_answer(record) or _is_attachment(record) or _is_conversation(record):
+        return None
+    locator = record.get("locator") or record.get("url")
+    if _is_knowledge(record):
+        metadata = record.get("metadata")
+        locator = metadata.get("source_uri") if isinstance(metadata, Mapping) else None
+    href = _safe_link(str(locator or ""))
+    return href if href and href.lower().startswith(("https://", "http://")) else None
+
+
+def _locator_key(value: str) -> str | tuple[str, str, int | None, str, str] | None:
+    if value.lower().startswith(_PRIVATE_LOCATORS):
+        return value
+    safe = _safe_link(value)
+    if not safe:
+        return None
+    parsed = urlsplit(safe)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port == (443 if parsed.scheme == "https" else 80):
+        port = None
+    # A fragment identifies a passage on the same page; the query can identify a different document.
+    return parsed.scheme, parsed.hostname, port, parsed.path or "/", parsed.query
+
+
+def _source_details(record: Mapping[str, Any], chinese: bool, locale: Locale | None) -> str:
+    if _is_conversation(record):
+        return _conversation_details(record, zh=chinese)
+    metadata = record.get("metadata")
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    first = meta.get("page_start") or meta.get("page_number") or meta.get("page") or record.get("page")
+    last = meta.get("page_end")
     if type(first) is not int or first < 1:
         return ""
-    if type(last) is int and last > first:
-        return f" · pp. {first}–{last}"
-    return f" · p. {first}"
+    multiple = type(last) is int and last > first
+    pages = f"{first}–{last}" if multiple else str(first)
+    if locale == "zh":
+        return f"第 {pages} 页"
+    return ("pp. " if multiple else "p. ") + pages
 
 
 def _clean(value: object) -> str:
@@ -340,7 +396,8 @@ def _hyperlink(
 
 
 class _Citations:
-    def __init__(self, records: Sequence[Mapping[str, Any]]) -> None:
+    def __init__(self, records: Sequence[Mapping[str, Any]], locale: Locale | None = None) -> None:
+        self.locale = locale
         self.records: dict[str, Mapping[str, Any]] = {}
         self.used: set[str] = set()
         self.ambiguous: set[str] = set()
@@ -364,15 +421,55 @@ class _Citations:
             else:
                 self.records[identifier] = record
 
-    def private_locator_marker(self, locator: str) -> str:
-        matches = [key for key, record in self.records.items() if record.get("locator") == locator]
-        if len(matches) != 1:
-            return "[来源不明确]" if matches else "[来源未提供]"
-        return self.resolve(f"[[cite:{matches[0]}]]")
+        self.locator_ids: dict[str | tuple[str, str, int | None, str, str], list[str]] = {}
+        for identifier, record in self.records.items():
+            locator = str(record.get("locator") or record.get("url") or "")
+            key = _locator_key(locator)
+            if key is not None:
+                self.locator_ids.setdefault(key, []).append(identifier)
 
-    def unresolved(self, identifier: str) -> str:
-        reason = "来源不明确" if identifier in self.ambiguous else "来源未提供"
-        return f"[{reason}: {identifier}]"
+    def has_used_reference(self) -> bool:
+        return any(
+            self.records[key].get("source_run_id") and self.records[key].get("source_event_id")
+            for key in self.used
+        )
+
+    def _locator_ids(self, href: str) -> list[str]:
+        key = _locator_key(href)
+        return self.locator_ids.get(key, []) if key is not None else []
+
+    def link_id(self, href: str) -> str | None:
+        for prefix in _CITATION_LINKS:
+            if href.lower().startswith(prefix):
+                identifier = href[len(prefix):]
+                return identifier if _CITATION_ID.fullmatch(identifier) else None
+        matches = self._locator_ids(href)
+        return matches[0] if len(matches) == 1 else None
+
+    def unresolved_locator(self, href: str) -> str:
+        return self.unresolved("", ambiguous=len(self._locator_ids(href)) > 1)
+
+    def unresolved(self, identifier: str, *, ambiguous: bool = False) -> str:
+        ambiguous = ambiguous or identifier in self.ambiguous
+        if self.locale == "en":
+            reason = "Ambiguous source" if ambiguous else "Source unavailable"
+        else:
+            reason = "来源不明确" if ambiguous else "来源未提供"
+        return f"[{reason}: {identifier}]" if identifier else f"[{reason}]"
+
+    def word_marker(self, paragraph: Paragraph, identifier: str) -> None:
+        if identifier not in self.records:
+            _add_text(paragraph, self.unresolved(identifier))
+            return
+        self.used.add(identifier)
+        number = self.numbers[identifier]
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("w:anchor"), f"AlcuinSource_{number}")
+        run = paragraph.add_run(f"[{number}]")
+        run.font.color.rgb = RGBColor.from_string("2451D1")
+        run.font.superscript = True
+        link.append(run._r)
+        paragraph._p.append(link)
 
     def resolve(self, text: str) -> str:
         def citation(match: re.Match[str]) -> str:
@@ -389,7 +486,10 @@ class _Citations:
             return
         chinese = any(re.search(r"[\u4e00-\u9fff]", str(record.get("label", "")))
                       for record in self.records.values())
+        if self.locale:
+            chinese = self.locale == "zh"
         document.add_heading("引用来源" if chinese else "Sources", level=1)
+        include_excerpts = self.has_used_reference()
         for identifier in self.records:
             if identifier not in self.used:
                 continue
@@ -402,25 +502,31 @@ class _Citations:
                 or identifier
             )
             paragraph = document.add_paragraph()
+            start = OxmlElement("w:bookmarkStart")
+            start.set(qn("w:id"), str(number))
+            start.set(qn("w:name"), f"AlcuinSource_{number}")
+            paragraph._p.append(start)
+            if _is_answer(record):
+                label = "已确认的回答" if chinese else "Confirmed answer"
             _add_text(paragraph, f"[{number}] {label}")
-            attachment = _is_attachment(record)
-            conversation = _is_conversation(record)
-            if conversation:
-                details = _conversation_details(record, zh=chinese)
-                if details:
-                    _add_text(paragraph, " · " + details)
-            elif attachment:
-                _add_text(paragraph, _attachment_pages(record))
-            page = None if attachment else record.get("page")
-            if page is not None:
-                _add_text(paragraph, f" · p. {page}")
-            locator = str(record.get("locator") or record.get("url") or "")
-            if locator and not (attachment or conversation):
+            end = OxmlElement("w:bookmarkEnd")
+            end.set(qn("w:id"), str(number))
+            paragraph._p.append(end)
+            if _is_answer(record):
+                continue
+            quoted_source = _is_attachment(record) or _is_conversation(record) or _is_knowledge(record)
+            details = _source_details(record, chinese, self.locale)
+            if details:
+                _add_text(paragraph, " · " + details)
+            href = _source_url(record)
+            if href:
                 paragraph.add_run(" — ")
-                _hyperlink(paragraph, locator, locator)
+                _hyperlink(paragraph, href, href)
+            if record.get("retrieved_at"):
+                _add_text(paragraph, f" · {record['retrieved_at']}")
             snippet = record.get("snippet")
-            if (attachment or conversation) and isinstance(snippet, str) and snippet.strip():
-                _add_text(document.add_paragraph(style="Quote"), snippet)
+            if (quoted_source or include_excerpts) and isinstance(snippet, str) and snippet.strip():
+                _add_text(document.add_paragraph(style="Quote" if quoted_source else None), snippet)
 
 
 def _inline(
@@ -437,29 +543,30 @@ def _inline(
             strike = token.type.endswith("open")
         elif token.type == "link_open":
             href = token.attrGet("href") or ""
-            if href.lower().startswith(("alcuin-citation:", *_PRIVATE_LOCATORS)):
-                if href.lower().startswith(_PRIVATE_LOCATORS):
-                    marker = citations.private_locator_marker(href)
+            if href.lower().startswith((*_CITATION_LINKS, *_PRIVATE_LOCATORS)):
+                identifier = citations.link_id(href)
+                if identifier:
+                    citations.word_marker(paragraph, identifier)
                 else:
-                    identifier = href.removeprefix("alcuin-citation:")
-                    marker = citations.resolve(f"[[cite:{identifier}]]") if _CITATION_ID.fullmatch(identifier) else "[来源未提供]"
-                _add_text(paragraph, marker, bold=bold, italic=italic)
-
+                    _add_text(paragraph, citations.unresolved_locator(href))
         elif token.type == "link_close":
+            if href and not href.lower().startswith((*_CITATION_LINKS, *_PRIVATE_LOCATORS)):
+                identifier = citations.link_id(href)
+                if identifier:
+                    _add_text(paragraph, " ")
+                    citations.word_marker(paragraph, identifier)
             href = None
-        elif href is not None and href.lower().startswith(("alcuin-citation:", *_PRIVATE_LOCATORS)):
+        elif href is not None and href.lower().startswith((*_CITATION_LINKS, *_PRIVATE_LOCATORS)):
             continue
+        elif token.type == "alcuin_citation":
+            citations.word_marker(paragraph, token.content)
         elif token.type in {"softbreak", "hardbreak"}:
             paragraph.add_run().add_break()
         elif token.type == "image":
             # Preserve the description as editable text; never fetch remote media.
             _add_text(paragraph, f"[Image: {token.content}]", italic=True)
         elif token.type in {"text", "code_inline", "html_inline"}:
-            text = (
-                token.content
-                if token.type == "code_inline" or href is not None
-                else citations.resolve(token.content)
-            )
+            text = token.content
             if href is not None:
                 _hyperlink(paragraph, text, href, bold=bold, italic=italic)
             else:
@@ -583,14 +690,26 @@ def _table(
     spacer.paragraph_format.line_spacing = Pt(3)
 
 
+def _word_citation(state: StateInline, silent: bool) -> bool:
+    if state.linkLevel or silent:
+        return False
+    match = _CITATION.match(state.src, state.pos, state.posMax)
+    if not match:
+        return False
+    state.push("alcuin_citation", "", 0).content = match[1]
+    state.pos = match.end()
+    return True
+
+
 def _markdown(
     document: DocumentObject, content: str, citations: _Citations, *, title: str
 ) -> None:
     parser = (
-        MarkdownIt("commonmark", {"html": False})
+        MarkdownIt("commonmark", {"html": True})
         .enable("table")
         .enable("strikethrough")
     )
+    parser.inline.ruler.before("link", "alcuin_citation", _word_citation)
     tokens = parser.parse(content)
     if (
         len(tokens) >= 3
@@ -659,6 +778,8 @@ def _markdown(
                 end += 1
             _table(document, tokens[index + 1 : end], citations)
             index = end
+        elif token.type == "html_block":
+            _add_text(document.add_paragraph(), token.content.rstrip("\n"))
         elif token.type == "hr":
             document.add_paragraph("―" * 24)
         index += 1
@@ -670,6 +791,8 @@ def export_artifact_docx(
     content: str,
     media_type: str = "text/markdown",
     citations: Sequence[Mapping[str, Any]] = (),
+    locale: Locale | None = None,
+    incomplete_notice: str | None = None,
 ) -> bytes:
     """Export editable text, headings, lists, tables and links using current-Run citations.
 
@@ -686,7 +809,9 @@ def export_artifact_docx(
     document.core_properties.title = _clean(title)[:255]
     document.core_properties.author = "Alcuin"
     document.add_heading(_clean(title) or "Untitled", level=0)
-    source_map = _Citations(citations)
+    if incomplete_notice:
+        document.add_paragraph(_clean(incomplete_notice), style="Subtitle")
+    source_map = _Citations(citations, locale)
     content = _clean(content)
     if media_type == "text/markdown":
         _markdown(document, content, source_map, title=title)

@@ -1,0 +1,40 @@
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.failure {
+  margin-block: 10px 2px;
+  padding: 10px 14px;
+  border-inline-start: 2px solid var(--line);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.failureDetail { display: flex; align-items: flex-start; gap: 8px; }
+.failureDetail svg { flex: none; margin-top: 3px; color: var(--muted); }
+.failureDetail strong { font-size: 14px; font-weight: 600; }
+.failureDetail p { margin: 3px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.reviseFailure {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px;
+  margin: 5px 0 0 24px; padding-inline: 0; border: 0; background: transparent;
+  color: var(--ultramarine); font: inherit; font-size: 13px; cursor: pointer;
+}
+.reviseFailure:hover { text-decoration: underline; }
+.reviseFailure:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 3px; }
+@media (pointer: coarse) { .reviseFailure { min-height: 44px; } }
+
+.traceCount {
+  display: inline-block;
+  margin-inline-start: 8px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.2;
+}

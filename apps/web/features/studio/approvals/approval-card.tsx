@@ -1,10 +1,12 @@
 "use client";
 
-import { Check, ChevronDown, LoaderCircle, MessageSquareText, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, CircleMinus, Clock3, LoaderCircle, MessageSquareText, ShieldCheck, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { approvalParameterHint, approvalPreviewTitle, argumentFields, type ApprovalDecision, type ApprovalRecord } from "./approval-model";
 import { useI18n } from "@/shared/lib/i18n";
+
+import "../questions/interaction-card.css";
 
 export const approvalStateLabels = {
   pending: "Your confirmation is needed",
@@ -13,6 +15,11 @@ export const approvalStateLabels = {
   succeeded: "Action completed",
   failed: "Action failed",
   unavailable: "This confirmation is closed",
+} as const;
+
+const stateIcons = {
+  pending: ShieldCheck, approved: Clock3, denied: CircleMinus,
+  succeeded: Check, failed: CircleAlert, unavailable: CircleMinus,
 } as const;
 
 export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial, onDecision }: {
@@ -26,6 +33,7 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
   const id = useId();
   const [note, setNote] = useState("");
   const [reasonOpen, setReasonOpen] = useState(false);
+  const reasonToggle = useRef<HTMLButtonElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (reasonOpen) noteRef.current?.focus();
@@ -36,7 +44,8 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
   const headingRef = useRef<HTMLElement | null>(null);
   const focusReceipt = useRef(false);
   const cardRef = useRef<HTMLElement>(null);
-  const [detailsOpen, setDetailsOpen] = useState(pending);
+  const [disclosure, setDisclosure] = useState<{ pending: boolean; open: boolean }>();
+  const detailsOpen = disclosure?.pending === pending ? disclosure.open : pending;
   useEffect(() => {
     // Keep keyboard users at the receipt when the clicked button disappears.
     // Loading an older receipt must not steal focus from the conversation.
@@ -72,10 +81,11 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
   };
   const date = record.decidedAt ? new Date(record.decidedAt) : null;
   const dateLabel = date && Number.isFinite(date.getTime()) ? date.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
+  const StateIcon = stateIcons[record.state];
   return (
-    <section ref={cardRef} className="action-confirmation" data-approval-id={record.id} data-state={record.state} aria-labelledby={`${id}-title`} aria-busy={Boolean(submitting)}>
-      <div className="action-confirmation-heading">
-        <ShieldCheck size={18} aria-hidden />
+    <section ref={cardRef} className="action-confirmation interaction-card" data-approval-id={record.id} data-state={record.state} aria-labelledby={`${id}-title`} aria-busy={Boolean(submitting)}>
+      <div className="action-confirmation-heading interaction-heading">
+        <StateIcon size={18} aria-hidden />
         <div>
           <strong id={`${id}-title`} ref={headingRef} tabIndex={-1} role="status" aria-describedby={actionTitle ? `${id}-action` : undefined}>{t(approvalStateLabels[record.state])}</strong>
           {actionTitle && <p className="action-confirmation-title" id={`${id}-action`}>{actionTitle}</p>}
@@ -84,7 +94,7 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
         {dateLabel && <time dateTime={record.decidedAt}>{dateLabel}</time>}
       </div>
       {showDetails && <>
-        <button type="button" className="action-details-toggle" aria-expanded={detailsOpen} aria-controls={`${id}-details`} onClick={() => setDetailsOpen(!detailsOpen)}>
+        <button type="button" className="action-details-toggle" aria-expanded={detailsOpen} aria-controls={`${id}-details`} onClick={() => setDisclosure({ pending, open: !detailsOpen })}>
           <span>{taskStep && actionTitle ? (locale === "zh" ? "操作详情" : "Action details") : record.tool || t("Action details")}</span><ChevronDown size={15} aria-hidden />
         </button>
         <div id={`${id}-details`} className="action-details-motion" data-open={detailsOpen} inert={!detailsOpen}>
@@ -98,13 +108,19 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
       </>}
       {record.note && <blockquote className="action-decision-note"><span>{t("Your reason")}</span><p>{record.note}</p></blockquote>}
       {pending && <div className="action-confirmation-form">
-        {taskStep && <button type="button" className="task-reason-toggle" aria-expanded={reasonOpen}
+        <button ref={reasonToggle} type="button" className="task-reason-toggle" aria-expanded={reasonOpen}
           aria-controls={`${id}-reason`} onClick={() => setReasonOpen(!reasonOpen)}>
           <MessageSquareText size={14} aria-hidden />{reasonLabel}
-        </button>}
-        <div id={`${id}-reason`} className="action-reason-editor" hidden={taskStep && !reasonOpen}>
+        </button>
+        <div id={`${id}-reason`} className="action-reason-editor" hidden={!reasonOpen}>
           <label htmlFor={`${id}-note`}>{t("Reason (optional)")}</label>
-          <textarea ref={noteRef} id={`${id}-note`} value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} rows={2} disabled={busy || Boolean(submitting)} aria-describedby={`${id}-hint`} />
+          <textarea ref={noteRef} id={`${id}-note`} value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} rows={2} onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setReasonOpen(false);
+            reasonToggle.current?.focus();
+          }} disabled={busy || Boolean(submitting)} aria-describedby={`${id}-hint`} />
           <small id={`${id}-hint`}>{t("Saved with your decision; does not change this action. Do not enter passwords.")}</small>
         </div>
         {error && <p className="action-confirmation-error" role="alert">{error}</p>}

@@ -130,6 +130,7 @@ class TaskStepDraft(StrictModel):
 class TaskCreate(StrictModel):
     goal: str = Field(min_length=1, max_length=4_000)
     steps: list[TaskStepDraft] = Field(default_factory=list, max_length=64)
+    provider_override: Literal["deepseek", "openai-compatible"] | None = None
     model_override: str | None = Field(
         default=None,
         min_length=1,
@@ -149,6 +150,7 @@ class TaskPlanProposalRequest(StrictModel):
     """Request an ephemeral plan; creating or starting a Task is a separate action."""
 
     goal: str = Field(min_length=1, max_length=4_000)
+    provider_override: Literal["deepseek", "openai-compatible"] | None = None
     model_override: str | None = Field(
         default=None,
         min_length=1,
@@ -369,6 +371,7 @@ class Task(StrictModel):
     workspace_id: str = Field(min_length=1, max_length=160)
     thread_id: str = Field(min_length=1, max_length=160)
     goal: str = Field(min_length=1, max_length=4_000)
+    provider_override: Literal["deepseek", "openai-compatible"] | None = None
     model_override: str | None = Field(default=None, min_length=1, max_length=200)
     reasoning_effort: ReasoningEffort | None = None
     status: TaskStatus

@@ -2,13 +2,34 @@
 
 Alcuin's current product center is the **Agent Foundation**: Studio, durable conversations and Tasks, Skills/Rules, deterministic context assembly, governed capabilities, source inspection, independent Artifacts, and persisted execution events. Agent snapshots and internal revisions support correctness; version-management product flows and quick embedding remain frozen.
 
+Studio shows the workspace’s designated chat assistant. In a workspace without one, read-only bootstrap returns a separate `default_chat_preview` with the platform starter definition and a workspace-specific reserved ID. The preview scopes local drafts across reloads. Visiting Studio or the assistant directory creates no agent, version or thread. First-thread creation or explicitly choosing **Customize Alcuin** materializes that reserved ID under the workspace lock. A partial unique index allows one designated assistant per workspace. Agents that already exist keep their IDs, and historical threads retain their original agent. Clients connected to an older API without the preview or a designated-agent marker use the legacy `POST /v1/studio/chat-agent` lookup.
+
+A workspace operator can branch from a completed chat reply using `POST /v1/threads/{id}/branches`. A stable `request_id` identifies retries for the selected `run_id`. A transaction pins the original agent version, records the selected message and saves a read-only prefix of visible user and assistant text. Each inherited entry has its original thread, run and message IDs. The history reader pages those entries with `GET /v1/threads/{id}/branch-history?after=…&limit=…`. A branch of a branch retains those original pointers.
+
+The runtime includes the inherited turns in the model’s role-ordered history and applies its usual context budget and compaction. New messages and runs belong to the child. Source-specific citation markers, attachment contents, private reasoning, tool traffic and pending approvals remain in the original conversation. Studio links back to that record to inspect the evidence.
+
+Operators can create a conversation directly with `POST /v1/threads` and
+`{}` (SDK `createThread()`). Without an `agent_id`, the store selects or
+initializes the workspace’s designated assistant and pins its version in the
+same transaction that creates the thread. An explicit `agent_id` still selects
+a custom assistant. For embedded sessions, omitting the ID selects the token’s
+published agent and version within the token’s workspace.
+
+The assistant directory at `/agents` opens a new conversation with the selected assistant. Creating an optional assistant asks for its name and optional guidance, uses the workspace chat model, and opens its empty conversation. The assistant starts with no extra tools or knowledge bindings. Its customization link opens `/agents?edit=<id>` for that workspace assistant. Agent Builder’s **Start a conversation** saves edits when present and opens an empty Studio conversation with the selected assistant. The first message creates the thread against the current saved definition. Publishing for an embed remains an explicit, separate action under advanced options.
+
+The sidebar reads the operator-only, workspace-scoped `GET /v1/pending-requests` for its **Waiting for you** section. It returns a total and the five oldest outstanding request pointers, including a task ID when applicable. Following a pointer opens its question or approval in Studio. The existing decision endpoint records the user’s response. The index exposes neither question text nor tool arguments.
+
 Studio’s workspace search reads persisted conversation text through `POST /v1/search/messages` with a JSON `query`. It returns up to 30 recent matches with the thread, run, speaker and an excerpt. The search term stays out of the URL and HTTP access-log path. Studio opens a result by thread, run and speaker. An in-memory phrase lets the reader highlight visible words on arrival. A direct link also works independently of that phrase.
+
+Workspace operators can restrict `POST /v1/search/messages` to one conversation by passing `thread_id` (SDK option `threadId`). The filter applies before the 30-hit limit. An unknown thread and a thread outside the workspace both return an empty list. Omit the field for workspace-wide search.
 
 Workspace operators can select up to four excerpts for a Chat Run. In selection mode (`quotable_only`), messages up to 240 Unicode code points are quoted in full. Longer messages use a bounded window around the search match. Each pointer identifies a persisted thread, run, speaker and half-open Unicode code-point range. Studio keeps pointers in the tab draft and rehydrates them through `POST /v1/search/messages/preview`. At submission, the API checks workspace ownership, source eligibility and the range again, then copies the original excerpt into an immutable user message part. This intentionally shares the selected words with the destination conversation’s readers. Other messages from the source thread stay outside the context. The preview and cross-thread import are operator operations.
 
 The draft reader calls `POST /v1/search/messages/context` with the same pointer. The operator-only response contains the verified reference, up to 800 Unicode code points on either side, and omission flags. Context is clipped at configured credentials and remains in the open reader. Adjusting an excerpt verifies the new pointer through the preview endpoint and updates that item in place. Submission still resolves the saved pointers independently.
 
 The context composer treats each selected excerpt as untrusted evidence for that Run. Its persisted `citation.created` event records the source thread, speaker, original time and range. Studio links the answer to the original visible words and back to its citation. Exported sources retain the quoted words and their attribution.
+
+Selecting text in a completed Studio reply uses the same message pointer. Studio maps the selection to the saved Markdown and compares it with the server preview before adding it to the draft. The reply’s source picker lets the user adjust passages, including selections that span multiple Markdown blocks.
 
 ## Canvas draft recovery
 
@@ -94,7 +115,7 @@ Private checkpoints are never returned by Thread/Run/SSE APIs. Images remain wor
 
 Studio scopes pending answer drafts by workspace, thread, run and input ID. Suggested answers store an option index. Ordinary custom answers use AES-GCM with scope-bound additional data and a per-write nonce. Ciphertext lives in session storage. IndexedDB holds a non-extractable key with a 24-hour lifetime, looked up through the tab’s key identifier. Recognized credential values, sensitive prompts, and browsers without the required storage keep edits in memory. This mechanism supports local recovery of ordinary answers. The answer submission API and its credential policy apply when the user sends the form.
 
-The composer links to the pending question without sending or clearing the text currently in the main message box. Question cards retain edits on submission failures and allow recovery retry. The card clears its draft when it observes a confirmed answer, skip, or terminal run. Keyboard users can select a suggestion, edit it, and continue at the saved receipt. The receipt precedes the resulting answer. English/Chinese labels and dark/light themes share the existing Studio system; 180ms GSAP opacity/translation transitions respect reduced motion and clean up on unmount. The Embed surface does not advertise this tool.
+The composer links to the pending question while preserving a separate next-message draft. Question cards reconcile ambiguous submission responses, allow recovery retry, and remove the local draft after a confirmed answer, skip, or terminal run. Keyboard users can select a suggestion, edit it, and continue at the saved receipt. A saved receipt uses the server-recorded answer and timestamp. The receipt precedes the resulting answer. English/Chinese labels and dark/light themes share the existing Studio system; 180ms GSAP opacity/translation transitions respect reduced motion and clean up on unmount. The Embed surface does not advertise this tool.
 
 For a Task step, a question puts the Task, step and attempt in `waiting_for_user`
 and the linked Run in `waiting_for_input`. The answer endpoint claims the same
@@ -135,9 +156,15 @@ failures remain explicit failed Runs requiring user verification, not automatic
 retries. Task, Embed, legacy approvals and explicitly requested one-off tools keep
 their previous adapter/receipt behavior; they do not gain model-loop continuation.
 
-### Mobile composer
+### Composer and model selection
 
-Below 701px, the composer keeps attachments, chat/plan mode, settings, and send on one row. The `mobile-composer-settings` feature provides a labelled, dismissible panel for model, reasoning effort, and context access, using the same controlled values and lock rules as desktop. Settings transitions are 180ms opacity/translation with reduced-motion support; controls use mobile touch sizes, desktop keyboard hints are hidden, and the Next development indicator is disabled. Desktop profile menus remain inline. Mobile keyboard/IME behavior is otherwise unchanged.
+The composer shows the effective model and, when supported, its reasoning level. Its picker reads the configured providers' catalogs, including each model's supported levels, default level and input modalities. A workspace operator can select a provider and model for a general chat. A dedicated assistant and an embedded session remain scoped to the assistant's provider. Provider and model identify a selection together, including when two providers advertise the same model ID.
+
+Chat requests can carry `provider_override`, `model_override` and `reasoning_effort`. The API validates them before creating a run. The selected provider, model and effort are recorded in `run.started`. Checkpoints preserve that choice through a clarification or approval. A confirmed task carries its selection into subsequent steps.
+
+Studio keeps the user's selection in the conversation draft for that browser tab and transfers it when the first message creates the thread. Reply model details read the originating run. A provider completion marker confirms that the chosen provider delivered output. Preview, direct tool and approval receipts show their respective origins. Older replies without that evidence show that model information is unavailable.
+
+On narrow screens the writing area has its own row above the toolbar. The model picker supports keyboard model selection and a stepped reasoning slider. Its transitions honor reduced motion. The add menu lists available attachments, tools, context and actionable extension forms.
 
 ## Implemented Pre-alpha Boundary
 
@@ -173,6 +200,8 @@ The Context Kernel persists immutable user and assistant Messages within Workspa
 
 Thread naming runs asynchronously after an accepted user message or confirmed Task goal. It considers only saved user text and Task goals, excludes attachment bodies, execution instructions, known credentials and obvious secret patterns, and invokes a capability-free title request with a 12-second deadline. Invalid or unavailable model output falls back to a short local excerpt. `title_status` distinguishes pending, generating, and ready; atomic Workspace-scoped claims and title comparison prevent duplicate generation or overwriting custom titles. `POST /v1/threads/{thread_id}/title/ensure` explicitly repairs an older placeholder or an expired claim. `GET /v1/threads/{thread_id}/title` returns only Thread metadata and never starts naming. Studio ensures naming for the selected conversation and polls this lightweight endpoint while generation is active; naming does not depend on Run SSE events or replaying messages, and it does not generate titles for every historical conversation in the background. Internal claim tokens and lease deadlines are excluded from Thread projections. These convenience titles are not a separate audit of the conversation's complete contents.
 
+The operator’s history list can show a temporary `display_title` for a pending conversation, derived locally from eligible saved input. Reading the list does not claim a naming job. `PATCH /v1/threads/{thread_id}/title` accepts `title` and the original stored `expected_title`. A successful edit marks the title ready and releases the automatic naming claim. Conflicts return 409 so Studio can retain the user’s draft and show the current saved title before retrying. Renaming a conversation preserves the identities and offsets used by existing citations.
+
 The HTTP API never exposes LangGraph state. Runtime adapters receive a normalized text-and-attachment request and emit ordered `ExecutionEvent` records. Provider events, MCP results, approval interrupts, and Artifact projections are translated at this boundary. DeepSeek vision uses native Chat Completions streaming and maps provider reasoning into `reasoning.delta` separately from visible `message.delta` output. Studio enables thinking by default, while headless clients can disable it per run.
 
 OpenAI-compatible Chat Completions runs use a bounded tool loop. Agent tool ids are resolved through an allow-listed `ToolExecutor`, projected to provider-safe function names, validated against JSON Schema, executed with mandatory Workspace/Run context and deadlines, and returned to the model as structured tool messages. Tool request, completion, citation, and approval events are emitted independently of provider payloads. The built-in registry is configuration-driven, so unavailable dependencies are not advertised to providers.
@@ -191,9 +220,9 @@ Studio memoizes unchanged Markdown independently of citation metadata and popove
 
 `artifact.updated` backs an independent Workspace-owned Artifact. Runtime persistence atomically stores content, an internal revision, and its Run event; unchanged replays are no-ops. Explicit answer/artifact delimiters separate chat from up to eight generated files per Run. The final-answer marker allows tool-free answer streaming without a synthetic completion tool. A legacy plain answer remains chat and is never mirrored automatically into the Canvas. Only persisted Artifact events populate the Canvas. Markdown, plain text, JSON, and self-contained HTML are supported with bounded content; incomplete JSON is persisted only after validation at its closing delimiter.
 
-The Artifact API supports Workspace-scoped list/get, optimistic edits after the source Run terminates, and downloads. HTML renders in a sandboxed iframe without same-origin privileges, network access, remote assets, or parent access; local inline controls are allowed. Downloaded HTML is a standalone file, and its later use outside Studio is not governed by Studio's iframe sandbox. `alcuin-documents` exports Markdown/plain text/JSON to native editable DOCX headings, lists, tables, code, and links without loading external resources. HTML-to-Word conversion and general binary generation are unsupported. Revision history, rollback, branching, and publishing remain paused product features.
+The Artifact API supports Workspace-scoped list/get, optimistic edits after the source Run terminates, and downloads. HTML renders in a sandboxed iframe without same-origin privileges, network access, remote assets, or parent access; local inline controls are allowed. Downloaded HTML is a standalone file, and its later use outside Studio is not governed by Studio's iframe sandbox. `alcuin-documents` exports Markdown/plain text/JSON to native editable DOCX headings, lists, tables, code, and links without loading external resources. HTML-to-Word conversion and general binary generation are unsupported. Artifact revision history, rollback, artifact branching, and publishing remain paused product features.
 
-`RunCitationRegistry` assigns exact `citation_id` values such as `s1` to bounded retrieved evidence, deduplicates canonical locators, and restores the same registry on approval continuation. Tool messages carry IDs, locators, and snippets; `citation.created` persists their public metadata. `[[cite:s1]]` markers resolve only against the current Run. Studio opens source details from inline references, and Word exports use the same registry numbering and append used sources. Unknown or ambiguous references must not resolve to an invented source. Knowledge document/chunk metadata supports source inspection but does not imply a PDF page. Citation identity is not an automatic proof that a source entails every claim.
+`RunCitationRegistry` assigns exact `citation_id` values such as `s1` to bounded retrieved evidence and restores the registry on approval continuation. Reused evidence retains its source event identity, so separate selections from the same address can be cited individually. Tool messages carry IDs, locators, and snippets; `citation.created` persists their public metadata. `[[cite:s1]]` markers resolve only against the current Run. Studio opens source details from inline references, and Word exports use the same registry numbering and append used sources. Unknown or ambiguous references must not resolve to an invented source. Knowledge document/chunk metadata supports source inspection but does not imply a PDF page. Citation identity is not an automatic proof that a source entails every claim.
 
 `apps/api/tasks` orchestrates explicit sequential Steps above Runs. PostgreSQL persists Tasks, Plans, Attempts, links to Runs, checkpoint transitions, idempotent commands, and dispatch leases. Operator controls include pause/resume/cancel/retry and queue/steer/interrupt guidance. Completed Run boundaries are reconciled after restart; uncertain in-flight work pauses for operator verification instead of silently repeating external effects. Task creation persists `model_override` and `reasoning_effort`, validates them with the shared chat catalog policy, and revalidates them before each new Step Run. Default values use the Thread's pinned Agent definition. Multi-agent execution and distributed exactly-once scheduling are not implemented.
 
@@ -254,6 +283,48 @@ stopped before any output). Context composition marks these Messages incomplete
 and carries the stop warning through compaction; it does not rewrite the saved
 answer or treat an interrupted response as proof that an external action finished.
 Retrying uncertain actions still requires verification and the applicable approval.
+
+When a Studio reply loses its live connection, the browser reads the same Run’s
+persisted events and reopens its stream from the last observed sequence. The
+input draft and partial reply stay in the conversation. After bounded retries,
+the reader can reconnect, or reconnect when the browser comes back online.
+Recovery reads the existing Run and never submits a new question or tool call.
+An interrupted Run retains its partial reply and a failure receipt. For questions
+that support revision, **Revise and retry** stages the original question for editing.
+Submitting the draft creates a new, linked turn.
+Thread detail includes the last failure event for each of the 50 newest failed
+Runs in the returned history. The projected payload carries only recognized
+failure codes and the recorded flag for an external action requiring verification.
+Subsequent model context marks a failed assistant message as incomplete. That
+qualification survives compaction while canonical stored text and existing
+summary digests stay intact.
+
+In a streaming Studio chat, typing a second message leaves it in the thread draft.
+**Stop and send** requests cancellation, waits for a confirmed terminal receipt,
+and submits the unchanged draft to the same conversation. A lost stop response,
+navigation, a pending human decision, or an edited draft leaves sending to the
+user. A run that finishes naturally during the confirmed stop can also be followed.
+The operator-only `followup_to_run_id` option on the ordinary Run creation
+endpoint is checked under the Thread row lock against the latest persisted
+user turn. A stale predecessor returns 409. A successful follow-up stores a
+`followup` pointer in its user Message so readers can reopen the earlier
+reply. The pointer stays out of the model prompt.
+
+An operator may also submit an explicitly revised question with
+`POST /v1/threads/{thread_id}/runs`, passing the new `input` and the
+original `revises_run_id` (SDK `revisesRunId`). The source must be a
+persisted user question in this conversation with a completed, failed, or
+cancelled Run. An active Task suspends revisions for its conversation. Once all
+Tasks are terminal, earlier ordinary questions become eligible again. Task step
+Runs remain ineligible. Thread history marks eligible user Messages with
+`can_revise_question`. An unavailable source returns HTTP 422 with code
+`question_revision_unavailable`; embedded clients cannot submit revisions.
+The new user Message includes a server-derived `question_revision` part
+with the original Run ID and a bounded excerpt. Both turns remain in the
+conversation. The excerpt is reference text in the budgeted model input.
+Attachments, public queries, evidence selections and requested tool actions
+from the source are not resubmitted. Explicit sources on the new question
+follow the ordinary Run checks.
 
 ### User-facing work records
 
@@ -355,6 +426,21 @@ containing block. A later revision opens with a notice. Returning to the
 comparison reopens the originating run in Chat. Canvas also retains the originating
 document and citation occurrence when navigating from a source back to its retrieval turn.
 
+The Studio composer scopes each draft to its Workspace, Agent and Thread. The first
+Thread creation transfers the new-conversation draft to the assigned Thread ID.
+Per-tab session storage holds message text, work mode and source pointers.
+Per-tab pointers contain names, staged upload IDs and any locally computed SHA-256,
+or the Canvas document ID and selected version. The tab stores no file bytes,
+microphone recordings or Canvas content in session storage. After reload,
+`GET /v1/attachments/{id}?staged=true` checks workspace ownership, availability,
+expiry and the optional `X-Alcuin-Expected-SHA256` header. The response carries
+metadata only. Studio fetches a saved document in its original thread and
+automatically restores an exact version match. A newer document requires review
+and explicit acceptance. Transient failures can be retried. Submission waits
+until every missing source is restored, replaced or explicitly removed.
+Run acknowledgement clears only the submitted text revision and accepted attachments,
+including when the operator has already switched conversations.
+
 See [ADR-0001](adr-0001-runtime-extension-contracts.md) for the contract decisions implemented by the prototype.
 See [ADR-0002](adr-0002-modular-package-boundaries.md) for the implemented package dependency rules and staged extraction order.
 See [ADR-0003](adr-0003-storage-ports.md) for the verified storage boundary and adapter strategy.
@@ -373,17 +459,40 @@ The image starts as a workspace-owned staged attachment with the configured atta
 
 Sending its attachment ID in a conversation Run binds the saved image to the user message. A sent image uses the ordinary attachment metadata and content reads, including after reopening the thread. A separately uploaded copy has its own attachment record and does not inherit generation metadata.
 
-An operator can edit a sent image with `POST /v1/threads/{thread_id}/attachments/{attachment_id}/image-edits` and the same prompt payload. The service resolves the source through the original user message’s workspace and thread binding. It sends a single JPEG, PNG or WebP plus the instruction to OpenAI. The response creates a new staged JPEG whose `generation.source` records the original attachment ID, thread ID, name and SHA-256. Studio keeps pending and completed edits separate for each original. Refresh can recover a completed preview from its staged ID in the same tab. When following the source of a sent edit, Studio requests full attachment content with `X-Alcuin-Expected-SHA256`. The API verifies the actual bytes and returns 412 if they differ. [OpenAI image edits](https://developers.openai.com/api/reference/resources/images/methods/edit)
+## Studio media actions
 
-## Studio live voice
+The operator-facing media routes use the configured official OpenAI provider independently of the conversation model. Each request checks workspace access before model invocation. Embed tokens cannot invoke these routes.
 
-The operator opens a call explicitly. Studio uses the provider catalog’s `realtime_voice` capability to offer the waveform in Chat. `POST /v1/media/realtime/sessions` accepts an audio SDP offer and a thread ID. The API checks workspace ownership, reads the thread’s pinned agent instructions, applicable rules and preferences, and includes visible text from the last eight messages, up to 1,000 characters per message. It exchanges the offer using the server-held credential and returns the SDP answer and effective voice model. Alcuin uses the unified WebRTC interface. [OpenAI WebRTC guide](https://developers.openai.com/api/docs/guides/realtime-webrtc)
+| Action | Input and result |
+| --- | --- |
+| `POST /v1/media/transcriptions` | A recording up to 10 MiB goes to `gpt-transcribe`. Only the returned text is placed in the editable composer; the API does not save the audio. |
+| `POST /v1/media/images` | A user-supplied prompt generates one 1024 × 1024 JPEG using `gpt-image-2.6-flare`. The prepared image uses the existing staged attachment lifecycle. Its metadata records the server-selected provider, model and original prompt. Attaching it to a sent message binds it to that thread. |
+| `POST /v1/runs/{id}/speech` | A completed run supplies its saved assistant text. The service requests one bounded section of audio from `gpt-realtime-2.1-mini` over Realtime and returns a WAV file. `X-Alcuin-Speech-Next` identifies the next character offset for an explicit follow-up request with `?start=`. |
+| `POST /v1/media/realtime/sessions` | The operator submits a thread ID and a browser WebRTC offer. Alcuin validates the thread and exchanges the offer with the official OpenAI Realtime calls endpoint using its server-held credential. The response contains the SDP answer and model. |
 
-Audio travels on the WebRTC track. The data channel carries transcription, turn detection and playback events. An explicit interruption silences playback immediately, cancels the targeted response and clears queued output. The microphone retains its mute state. On a temporary disconnect, Studio keeps the call open for up to ten seconds. A terminal disconnect, hang-up or navigation releases the microphone. Tool execution stays in the text conversation, with its normal approvals and run history.
+Studio shows the call control in Chat when the provider catalog reports `realtime_voice`. The API checks the same capability during negotiation. The configured `ALCUIN_REALTIME_MODEL` supplies the voice model and `ALCUIN_REALTIME_TRANSCRIPTION_MODEL` selects input transcription. Live voice uses a dedicated WebRTC audio track and data channel. [OpenAI WebRTC guide](https://developers.openai.com/api/docs/guides/realtime-webrtc)
 
-Completed turns remain available for review within the conversation in the current tab. An interrupted reply is excluded. The user can append checked turns to the composer or upload a labeled text excerpt as a regular attachment. An attachment is bound to the thread when its message is sent.
+The operator starts the microphone explicitly. At connection time, the service supplies the pinned agent instructions, applicable rules and preferences, plus public text from the last eight thread messages (up to 1,000 characters each). The model can respond to speech and yield on interruption. The voice session has no execution tools. Future spoken input does not trigger a new rules lookup inside an active call.
+
+**Interrupt reply** silences the local playback element immediately and keeps the microphone in its current state. Studio cancels active generation by response ID and clears buffered output over the connected data channel. It resumes audio on a new response’s playback-start event. An interrupted reply stays out of the reviewed transcript and exported source even if its final text arrives later. [OpenAI Realtime client events](https://developers.openai.com/api/reference/resources/realtime/client-events)
+
+Studio keeps the live transcript in page memory until the operator chooses turns and a destination. Adding turns to the draft produces editable text. Attaching them as a source creates a UTF-8 text file and uses the ordinary scoped staged upload and message binding. The file records the browser’s call-start time in UTC, model from the negotiated session, speakers, and positions in the reviewable transcript. This is a client-prepared excerpt. There is no server attestation of speaker identity or transcription accuracy. Hangup drops unfinished assistant replies because transcript events can precede playback. Muting disables the outgoing track; ending the call or leaving the conversation releases the microphone and closes the peer connection. Alcuin does not store call audio.
+
+Studio uses the existing microphone track for optional local level feedback. While listening, the orb samples the visible call at up to 30 Hz. Muting the microphone, assistant output, disconnection, a hidden tab, or reduced motion stops the meter. On a fresh server speech-start event for an enabled microphone during an active reply, the browser silences that reply locally. Server VAD handles cancellation and truncation. The transcript associates the interruption with the user item ID. A selected, completed turn retains that attribution in review, draft text and source exports. [OpenAI Realtime conversations](https://developers.openai.com/api/docs/guides/realtime-conversations)
 
 Studio tracks each highlight by live turn ID as partial text becomes final. Only completed user turns and assistant turns with completed playback are eligible for review. Closing the panel keeps eligible highlights, corrections and the current checkbox selection together in page memory for that call in its workspace, agent and thread. Reopening the review restores these independently, so editing a highlight preserves manual checkbox choices until the operator chooses **Select highlights**. Attaching a source uploads the checked turns with their effective wording and call metadata. Highlight state stays in the browser.
+
+If the peer disconnects while its data channel remains open, Studio allows up to ten seconds for the same call to recover. A failed connection, closed channel or expired timer ends the call and releases the microphone. When the panel closes or the operator starts another call after a disconnect, the composer keeps each call’s completed turns, original positions, model, start time and checkbox selection in the existing workspace/agent/thread draft scope. Temporary reviews use page memory only and survive switching conversations within Studio. The draft serializer omits the reviews, including their metadata. Only explicit addition to the draft persists selected text in session storage; attaching an excerpt initiates a workspace upload. Removing or using one review leaves other calls intact.
+
+Studio locates prose blockquotes against the saved Canvas document attached to the same completed turn. A unique verbatim match enables a jump to the original UTF-16 range in that immutable snapshot. Operators can also select a TXT, Markdown, PDF or DOCX attachment from the turn. The workspace API searches the file’s stored extracted text on demand and returns one excerpt and the total number of occurrences. Users can inspect each occurrence in context. Newly parsed PDFs retain character spans for each page containing text so a passage can point back to its physical pages, including after intervening blank pages. Older extractions without that mapping omit page numbers. Opening a passage preserves the conversation scroll position. Original downloads remain available separately.
+
+For web and knowledge follow-ups, the draft stores up to four unique run/event pointers. Studio restores each excerpt through `POST /v1/threads/{id}/citation-preview`. Submission rechecks workspace, thread and citation event, records canonical `citation_reference` message parts, and supplies the selected excerpts as reference data. The new run assigns its own citation IDs and emits events carrying the immediate source run/event IDs and the original retrieval time. A later follow-up preserves that time across hops. `POST /v1/threads/{id}/citation-origin` follows the recorded run/event pointers in the same workspace and thread, verifying the locator and excerpt at each hop. A verified root returns its original user question, reference and hop count. A broken, cyclic, or over-budget chain yields no attribution. Studio can focus that turn when it is present in the conversation timeline and restore the original reading position afterward. When an exported answer or document cites reused evidence, its Markdown or Word source notes include the corresponding excerpts. Reused entries retain their original timestamps.
+
+Studio opens retrieval records for first-hand and reused web and knowledge citations. Canvas return navigation captures the document ID, the source event, the occurrence of its marker and its relative position in the document panel. Studio selects the original document before restoring keyboard focus. An open editor keeps its draft. The source list can reopen the corresponding row when the marker came from that list.
+
+`POST /v1/threads/{id}/citation-passage` resolves the recorded origin on demand for a workspace operator with `run:read`. It verifies the knowledge locator and its chunk against the ready document in that workspace. The response contains the cited text and up to 400 characters of context on either side. Missing or ambiguous matches leave the saved excerpt available in the retrieval record.
+
+To follow up on a selected occurrence, Studio stages a thread-scoped attachment ID and a character range measured in Unicode code points. On submission the API checks the original user-message binding and resolves the range against the stored extraction. It persists an `attachment_passage` message part containing a bounded excerpt, original file digest, source message ID and available page numbers. The provider sees the excerpt as untrusted reference material alongside the operator’s question. A sent message can reopen that saved excerpt directly. Draft recovery requests a fresh authorized preview.
 
 ## Remaining Decisions
 

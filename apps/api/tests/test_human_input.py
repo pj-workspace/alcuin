@@ -81,7 +81,20 @@ def test_answer_resumes_same_run_without_replaying_tools_and_is_remembered(skip)
         tools = [m for m in payloads[-1]["messages"] if m["role"] == "tool"]
         assert [m["tool_call_id"] for m in tools] == ["read", "deferred", "question"]
         assert json.loads(tools[-2]["content"])["status"] == "deferred"
-        assert json.loads(tools[-1]["content"])["skip"] is skip
+        answer_result = json.loads(tools[-1]["content"])
+        assert answer_result["skip"] is skip
+        sources = [e["payload"] for e in done["events"] if e["type"] == "citation.created"
+                   and e["payload"].get("metadata", {}).get("kind") == "human_answer"]
+        if skip:
+            assert sources == [] and "evidence" not in answer_result
+        else:
+            source, = sources
+            assert answer_result["evidence"] == [source]
+            assert "independent verification" in answer_result["evidence_notice"]
+            assert source["metadata"]["input_id"] == question["input_id"]
+            assert source["snippet"] == body["answer"]
+            assert source["locator"] == f"answer://{thread['id']}/{run['id']}/{question['input_id']}"
+        assert all("[[cite:" not in e["payload"]["delta"] for e in done["events"] if e["type"] == "message.delta")
         assert body["answer"] in tools[-1]["content"]
         assert len([e for e in done["events"] if e["type"] == "run.started"]) == 1
         assert len([e for e in done["events"] if e["type"] == "tool.completed" and e["payload"]["tool"] == "ops.search_incidents"]) == 1

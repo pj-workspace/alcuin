@@ -25,7 +25,7 @@ export function AttachmentQuoteAction({ quote, attachments }: { quote: string; a
     }
   }, [selected, chooser]);
   return <>
-    <button type="button" className={styles.quoteAction} aria-haspopup="dialog" onClick={(event) => {
+    <button type="button" className="document-passage-action" aria-haspopup="dialog" onClick={(event) => {
       const trigger = event.currentTarget;
       if (attachments.length === 1) setSelected({ file: attachments[0]!, trigger });
       else setChooser(trigger);

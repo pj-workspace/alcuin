@@ -156,10 +156,14 @@ def test_provider_status_never_returns_credentials() -> None:
             "medium",
             "high",
         ]
+        assert deepseek["models"][2]["default_reasoning_effort"] == "high"
         generic = next(
             item for item in response.json() if item["id"] == "openai-compatible"
         )
-        assert [model["id"] for model in generic["models"]] == ["gpt-4.1-mini"]
+        assert [model["id"] for model in generic["models"]] == [
+            "gpt-4.1-mini",
+            "gpt-5.4-mini",
+        ]
         assert generic["models"][0]["tier"] == "standard"
         assert "api_key" not in deepseek
         assert "test-provider-key" not in response.text
@@ -773,6 +777,13 @@ def test_embed_token_is_agent_and_origin_bound() -> None:
             json={"agent_id": "agt_operations", "context": {}},
         )
         assert allowed.status_code == 201
+        followup = client.post(
+            f"/v1/threads/{allowed.json()['id']}/runs",
+            headers=bearer,
+            json={"input": "Change direction", "followup_to_run_id": "run_other"},
+        )
+        assert followup.status_code == 403
+
         denied = client.post(
             "/v1/threads",
             headers={**bearer, "Origin": "https://evil.example"},

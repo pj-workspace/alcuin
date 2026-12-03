@@ -186,3 +186,19 @@ def test_fallback_extracts_a_topic_and_preserves_english_words():
         fallback_title("A conversation about a rather extensive Markdown document")
         == "A conversation about a rather extensive Markdown"
     )
+
+
+@pytest.mark.parametrize("greeting", ["你好啊！", "您好", "在吗？", "hI!", "Hey…", "Hello."])
+async def test_greeting_waits_for_a_substantive_request(greeting):
+    repo = NamingRepository(greeting)
+    namer = service(repo)
+    assert namer.ensure("ws", "thread")["title_status"] == "pending"
+    assert repo.claim is None and not namer.workers
+    repo.text = "在吗这个词怎么翻译？"
+    assert namer.ensure("ws", "thread")["title_status"] == "generating"
+    await settle(namer)
+    assert repo.thread["title"] == "在吗这个词怎么翻译"
+
+
+def test_short_question_after_salutation_keeps_its_subject():
+    assert fallback_title("你好，怎么导出？") == "怎么导出"

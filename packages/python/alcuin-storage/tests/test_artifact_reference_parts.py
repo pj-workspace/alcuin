@@ -47,6 +47,23 @@ def test_existing_inline_data_and_nested_data_url_guards_remain(part):
         SqlRepository._validate_persisted_parts([reference(), part])
 
 
+@pytest.mark.parametrize("changes", [
+    {"match": b"binary"}, {"match": {"data_url": "data:forged"}},
+    {"data_url": "data:image/png;base64,AAAA"}, {"before": "x" * 241},
+    {"match": "x" * 16_385}, {"start": False}, {"end": 0},
+    {"source_message_id": "data:forbidden"},
+])
+def test_passage_snapshot_requires_bounded_text_and_strict_provenance_fields(changes):
+    part = {
+        "type": "attachment_passage", "attachment_id": "att_1", "start": 0, "end": 10,
+        "name": "example.txt", "source_message_id": "msg_1", "sha256": "a" * 64,
+        "before": "", "match": "data: text", "after": "", "page_start": None, "page_end": None,
+    }
+    SqlRepository._validate_persisted_parts([part])
+    with pytest.raises(ValueError):
+        SqlRepository._validate_persisted_parts([{**part, **changes}])
+
+
 def test_selection_validated_against_immutable_snapshot():
     part = reference(content="A🐈选", content_type="text/markdown", selection={"start": 1, "end": 3})
     SqlRepository._validate_persisted_parts([part])

@@ -18,8 +18,12 @@ class PlanningRepository:
     # No persistence methods: an accidental write fails the fixture.
     def get_thread(self, workspace_id, thread_id):
         if (workspace_id, thread_id) == ("ws_one", "thread_one"):
-            return {"id": thread_id, "agent_version_id": "version_one", "context": {}}
+            return {"id": thread_id, "agent_id": "agent_one", "agent_version_id": "version_one", "context": {}}
         return None
+
+    def get_agent(self, workspace_id, agent_id):
+        assert (workspace_id, agent_id) == ("ws_one", "agent_one")
+        return {"is_chat_default": True}
 
     def get_agent_version(self, workspace_id, version_id):
         assert workspace_id == "ws_one" and version_id == "version_one"
@@ -49,8 +53,8 @@ class PlanningRepository:
         return []
 
 
-def client_for(handler, *, key="test-key", scope=None):
-    settings = Settings(_env_file=None, deepseek_api_key=key, openai_api_key="")
+def client_for(handler, *, key="test-key", openai_key="", scope=None):
+    settings = Settings(_env_file=None, deepseek_api_key=key, openai_api_key=openai_key, provider_mode="chat_completions")
     repository = PlanningRepository()
     planner = TaskPlanner(repository, settings, transport=httpx.MockTransport(handler))
     service = TaskService(repository, settings=settings, planner=planner)
@@ -293,3 +297,17 @@ def test_workspace_rules_are_resolved_in_planning_context(monkeypatch):
     with client_for(handler) as client:
         response = client.post(URL, json={"goal": "Make a plan"})
     assert response.status_code == 200, response.text
+
+
+def test_read_only_plan_uses_selected_provider_and_model():
+    def handler(request):
+        assert request.url.host == "api.openai.com"
+        body = json.loads(request.content)
+        assert body["model"] == "gpt-5.4-mini" and body["reasoning_effort"] == "xhigh"
+        return stream_response(json.dumps(PLAN))
+
+    with client_for(handler, openai_key="test-openai-key") as client:
+        result = client.post(URL, json={"goal": "Plan", "provider_override": "openai-compatible",
+                                        "model_override": "gpt-5.4-mini", "reasoning_effort": "xhigh"})
+    assert result.status_code == 200, result.text
+    assert result.json()["steps"] == PLAN["steps"]

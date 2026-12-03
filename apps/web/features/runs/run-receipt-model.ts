@@ -1,6 +1,7 @@
 import type { ExecutionEvent, Run } from "@alcuin/contracts";
 
 import { approvalPreviewTitle, approvalRecords } from "../studio/approvals/approval-model.ts";
+import { isHumanAnswerCitation } from "../studio/citations/citation-model.ts";
 import { questionRecords } from "../studio/questions/question-model.ts";
 
 export const RUN_FILTERS = ["all", "active", "needs_attention", "completed", "failed", "cancelled"] as const;
@@ -60,7 +61,7 @@ export interface ToolReceipt {
   status: ReceiptStatus;
   permission?: "pending" | "approved" | "denied";
 }
-export interface ReceiptCitation { id: string; title: string; url: string | null; documentId?: string; pageNumber?: number; chunkIndex?: number }
+export interface ReceiptCitation { id: string; title: string; url: string | null; confirmedAnswer?: boolean; documentId?: string; pageNumber?: number; chunkIndex?: number }
 export interface RunReceipt { items: ReceiptItem[]; tools: ToolReceipt[]; citations: ReceiptCitation[] }
 export interface ReceiptArtifact { id: string; title: string; kind: string }
 
@@ -218,6 +219,11 @@ export function buildRunReceipt(run: Run, events: readonly ExecutionEvent[]): Ru
       if (citationIds.has(citationId)) continue;
       citationIds.add(citationId);
       const meta = p.metadata && typeof p.metadata === "object" ? p.metadata as Record<string, unknown> : {};
+      if (isHumanAnswerCitation(meta, typeof p.locator === "string" ? p.locator : "")) {
+        citations.push({ id: citationId, title: "Confirmed answer", url: null, confirmedAnswer: true });
+        items.push({ ...base, kind: "citation", label: "Source recorded", status: "recorded", name: "Confirmed answer" });
+        continue;
+      }
       const url = safeUrl(p.locator) ?? (meta.kind === "knowledge" ? safeUrl(meta.source_uri) : null);
       const title = text(p.label) ?? text(p.source) ?? "Source";
       const documentId = id(meta.document_id);
@@ -258,7 +264,11 @@ export function exportRunReceiptMarkdown(run: Run, events: readonly ExecutionEve
   }
   if (!receipt.tools.length) lines.push(tr("No tool outcomes recorded."));
   lines.push("", `## ${tr("Sources")}`, "");
-  for (const citation of receipt.citations) {
+  for (const [index, citation] of receipt.citations.entries()) {
+    if (citation.confirmedAnswer) {
+      lines.push(`- [${index + 1}] ${tr("Confirmed answer")}`);
+      continue;
+    }
     const named = owned.some((event) => event.type === "citation.created" && (id(event.payload.citation_id) ?? event.id) === citation.id && (text(event.payload.label) || text(event.payload.source)));
     const locators = [`${tr("Citation ID")}: ${markdown(citation.id)}`];
     if (citation.documentId !== undefined) locators.push(`${tr("Document ID")}: ${markdown(citation.documentId)}`);
