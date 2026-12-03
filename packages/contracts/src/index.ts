@@ -21,6 +21,7 @@ export type MessageStatus = "pending" | "streaming" | "completed" | "failed" | "
 export interface TextMessagePart {
   type: "text";
   text: string;
+  source?: "requested_tool" | "embed";
 }
 
 /** Persisted messages contain resource references, never inline data URLs. */
@@ -116,7 +117,25 @@ export interface CitationPassage {
   after: string;
 }
 
-export type MessagePart = TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart;
+/** Server-verified link to the preceding reply in this conversation. */
+export interface FollowupMessagePart {
+  type: "followup";
+  run_id: string;
+}
+
+/** Search terms chosen by the user for this turn. */
+export interface WebQueryMessagePart {
+  type: "web_query";
+  query: string;
+}
+
+export interface QuestionRevisionMessagePart {
+  type: "question_revision";
+  run_id: string;
+  excerpt: string;
+}
+
+export type MessagePart = QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 
@@ -139,6 +158,7 @@ export interface ThreadMessage {
   role: "user" | "assistant";
   status: MessageStatus;
   parts: MessagePart[];
+  can_revise_question?: boolean;
   created_at: string;
   completed_at?: string | null;
 }
@@ -172,6 +192,7 @@ export interface AgentVersion {
 }
 
 export interface Agent {
+  is_chat_default?: boolean;
   id: string;
   workspace_id: string;
   slug: string;
@@ -580,6 +601,29 @@ export interface MessageSearchHit extends MessageReferencePointer {
   excerpt: string;
 }
 
+export interface ThreadBranchRequest {
+  /** Completed reply in the source chat, inclusive. */
+  run_id: string;
+  /** Reuse this ID when retrying the same user action. */
+  request_id: string;
+}
+
+export interface ThreadBranchOrigin {
+  thread_id: string;
+  thread_title?: string | null;
+  run_id: string;
+  message_id: string;
+}
+
+export interface ThreadBranchMessage {
+  sequence: number;
+  role: "user" | "assistant";
+  text: string;
+  source_thread_id: string;
+  source_run_id: string;
+  source_message_id: string;
+}
+
 export interface Thread {
   id: string;
   workspace_id: string;
@@ -589,7 +633,10 @@ export interface Thread {
   title: string;
   /** Optional for older servers; ready includes manually assigned titles. */
   title_status?: "pending" | "generating" | "ready";
+  /** Safe, read-only history label until the saved title is ready. */
+  display_title?: string;
   context: Record<string, unknown>;
+  branch_origin?: ThreadBranchOrigin | null;
   /** Optional while pre-kernel Threads are migrated. */
   context_revision?: number;
   /** Thread-local message sequence; unrelated to per-Run SSE event sequences. */
@@ -607,7 +654,24 @@ export interface CreateThreadPayload {
   context?: Record<string, unknown>;
 }
 
+export interface PendingRequestItem {
+  thread_id: string;
+  run_id: string;
+  kind: "question" | "approval";
+  request_id: string;
+  task_id?: string;
+  requested_at: string;
+}
+
+export interface PendingRequestIndex {
+  items: PendingRequestItem[];
+  total: number;
+}
+
 export interface Run {
+  can_revise_question?: boolean;
+  /** A saved, completed chat reply with a branchable transcript. */
+  can_branch?: boolean;
   id: string;
   workspace_id: string;
   thread_id: string;
@@ -630,10 +694,12 @@ export interface ThreadDetail {
   messages: ThreadMessage[];
   runs: Run[];
   /** Evidence for the most recent 50 message Runs; older Runs load on demand. */
+  failure_events?: ExecutionEvent[];
   citation_events?: ExecutionEvent[];
   /** Compact human decision records for the same recent message Runs. */
   approval_events?: ExecutionEvent[];
   input_events?: ExecutionEvent[];
+  web_lookup_events?: ExecutionEvent[];
 }
 
 export interface ContextAssemblyEntry {
@@ -754,7 +820,11 @@ export interface UpdateArtifactPayload {
   content?: string;
 }
 
+export type StudioAssistant = Pick<Agent, "id" | "workspace_id" | "is_chat_default" | "name" | "definition">;
+
 export interface BootstrapPayload {
+  /** Unmaterialized workspace default. Its reserved ID also scopes the first local draft. */
+  default_chat_preview?: StudioAssistant | null;
   workspace: { id: string; name: string; created_at: string };
   agents: Agent[];
   extensions: Extension[];
