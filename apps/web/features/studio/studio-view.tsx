@@ -339,17 +339,17 @@ export function StudioView({
     conversationModel.pending || conversationModel.failed) || planning || confirmingPlan;
   const stageEnabled = Boolean(passageThreadId && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
   const replyQuoteActions = useReplyQuoteActions(draftKey, stageEnabled ? passageThreadId : null, locale, promptRef);
-  const taskQuoteActions = useMemo(() => {
-    if (!replyQuoteActions || canvasSession.task?.workspace_id !== workspace.id
-        || canvasSession.task.thread_id !== replyQuoteActions.threadId) return null;
-    return {
-      ...replyQuoteActions,
-      focusComposer() {
-        flushSync(showConversation);
-        replyQuoteActions.focusComposer();
-      },
-    };
-  }, [replyQuoteActions, canvasSession.task?.workspace_id, canvasSession.task?.thread_id, workspace.id, showConversation]);
+  const closeQuotedStep = quoteReader.close;
+  const readerQuoteActions = useMemo(() => replyQuoteActions && ({
+    ...replyQuoteActions,
+    focusComposer() {
+      // Asking from a historical step goes to the draft. Only Back restores the source preview.
+      flushSync(() => { closeQuotedStep(false); showConversation(); });
+      replyQuoteActions.focusComposer();
+    },
+  }), [replyQuoteActions, closeQuotedStep, showConversation]);
+  const taskQuoteActions = !quoteReader.active && canvasSession.task?.workspace_id === workspace.id
+    && canvasSession.task.thread_id === readerQuoteActions?.threadId ? readerQuoteActions : null;
   const messageStageEnabled = Boolean(agent && (passageThreadId || !activeThreadId) && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
   useLayoutEffect(() => {
     onMessageDraftChange?.(messageStageEnabled ? draftKey : null);
@@ -1490,8 +1490,10 @@ export function StudioView({
       </TaskQuoteContext.Provider>
 
       <aside id="studio-canvas-panel" role="tabpanel" aria-labelledby="mobile-canvas-tab" aria-hidden={!visibleCanvas} inert={!visibleCanvas ? true : undefined} className={clsx("context-canvas", mobileSurface !== "canvas" && "mobile-surface-hidden")}>
-        {quoteReader.active && <TaskQuoteReader key={quoteReader.active.id} visit={quoteReader.active}
-          currentTask={taskSession.task} onBack={() => { quoteReader.close(); showConversation(); }} />}
+        {quoteReader.active && <ReplyQuoteContext.Provider value={readerQuoteActions}>
+          <TaskQuoteReader key={quoteReader.active.id} visit={quoteReader.active}
+            currentTask={taskSession.task} onBack={() => { quoteReader.close(); showConversation(); }} />
+        </ReplyQuoteContext.Provider>}
         <header className="canvas-header">
           <div className="canvas-tabs" role="tablist" aria-label={t("Canvas")}>
             <button id="canvas-tab-artifact" role="tab" aria-controls="canvas-panel-artifact" aria-selected={canvasTab === "artifact"} className={clsx(canvasTab === "artifact" && "active")} onClick={() => selectCanvasTab("artifact")}>{t("Artifact")}</button>

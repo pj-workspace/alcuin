@@ -6,6 +6,7 @@ import { ChevronRight, ListChecks, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
+import { AskAboutQuote } from "./ask-about-quote";
 import { composerDrafts, messagePointerKey, type DraftMessageReference } from "./composer-draft-store";
 import { messageReferenceHref, type MessageReturnLocation } from "./message-search-location";
 import { replyExcerptPreview } from "./citations/portable-citations";
@@ -14,7 +15,9 @@ import { MessageSourceReader } from "./message-source-reader";
 import { useTaskQuote } from "./tasks/task-quote-context";
 import styles from "./message-excerpts.module.css";
 
-export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision }: { pairedRevision?: string; draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation }) {
+export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, canRequote }: {
+  pairedRevision?: string; draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation; canRequote?: boolean;
+}) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const [expanded, setExpanded] = useState(false);
@@ -41,11 +44,14 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision }: 
       <span className={styles.preview}>{preview}</span>
     </summary>
     {expanded ? <QuotedPassage active pointer={part} text={part.excerpt}/> : <blockquote>{part.excerpt}</blockquote>}
-    {step && <button type="button" className={styles.viewStep} aria-controls="studio-canvas-panel"
-      onClick={event => step.view(event.currentTarget)}>
-      <ListChecks size={15} aria-hidden />{zh ? "查看这一步" : "View step"}
-    </button>}
-    {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
+    <div className={styles.actions}>
+      {expanded && canRequote && <AskAboutQuote part={part} />}
+      {step && <button type="button" className={styles.viewStep} aria-controls="studio-canvas-panel"
+        onClick={event => step.view(event.currentTarget)}>
+        <ListChecks size={15} aria-hidden />{zh ? "查看这一步" : "View step"}
+      </button>}
+      {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
+    </div>
   </details>;
 }
 

@@ -100,9 +100,7 @@ test("keeps source 1 scoped to its reply when adding evidence from a comparison"
   });
 });
 
-test("quotes two replies atomically, then gives each its own traceable source after reload", async ({ page, request, isMobile }, info) => {
-  test.setTimeout(100_000);
-  const label = (en: string, zh: string) => isMobile ? zh : en;
+async function comparisonExcerpts(request: APIRequestContext, label: (en: string, zh: string) => string) {
   const { thread, runsUrl, original, revised } = await seedComparison(request, label);
   const messages = async () => {
     const response = await request.get(api + "/threads/" + thread.id, { headers });
@@ -116,6 +114,14 @@ test("quotes two replies atomically, then gives each its own traceable source af
     expect(excerpt).toContain("[[cite:s1]]");
     return { thread_id: thread.id, run_id, role: "assistant", start: 0, end: [...excerpt].length, excerpt };
   });
+  const pointers = originals.map(({ thread_id, run_id, role, start, end }) => ({ thread_id, run_id, role, start, end }));
+  return { thread, runsUrl, original, revised, messages, originals, pointers };
+}
+
+test("quotes two replies atomically, then gives each its own traceable source after reload", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(100_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const { thread, runsUrl, original, revised, messages, originals, pointers } = await comparisonExcerpts(request, label);
   await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), label("en", "zh"));
   const posts: string[] = [];
   page.on("request", req => { if (req.method() === "POST" && req.url() === runsUrl) posts.push(req.url()); });
@@ -212,9 +218,7 @@ test("quotes two replies atomically, then gives each its own traceable source af
   await page.getByRole("button", { name: label("Send message", "发送消息"), exact: true }).click();
   const accepted = await receipt;
   expect(accepted.status()).toBe(202);
-  expect(accepted.request().postDataJSON().message_references).toEqual(originals.map(item => ({
-    thread_id: item.thread_id, run_id: item.run_id, role: item.role, start: item.start, end: item.end,
-  })));
+  expect(accepted.request().postDataJSON().message_references).toEqual(pointers);
   const run = await accepted.json();
   const turn = page.locator(`.conversation-turn[data-run-id="${run.id}"]`);
   const markers = turn.locator(".agent-turn .citation-inline");
@@ -266,4 +270,116 @@ test("quotes two replies atomically, then gives each its own traceable source af
   expect((await followup).postDataJSON()).toMatchObject({
     input: continuation, citation_references: [{ run_id: revised.run_id, event_id: revised.id }],
   });
+});
+
+test("reuses verified excerpts from a citation preview and source list without carrying over a previous source", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(90_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const activate = (control: Locator) => isMobile ? control.tap() : control.click();
+  const { thread, runsUrl, messages, originals, pointers } = await comparisonExcerpts(request, label);
+  const comparison = await request.post(runsUrl, { headers, data: {
+    input: label("What differs between these replies?", "两条回答各自的依据是什么？"), message_references: pointers,
+  } });
+  expect(comparison.status()).toBe(202);
+  const run: Run = await comparison.json();
+  await expect.poll(async () => {
+    const response = await request.get(api + "/runs/" + run.id, { headers });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).status;
+  }, { timeout: 30_000 }).toBe("completed");
+
+  const posts: string[] = [];
+  page.on("request", req => { if (req.method() === "POST" && req.url() === runsUrl) posts.push(req.url()); });
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), label("en", "zh"));
+  await page.goto("/studio?thread=" + thread.id);
+  const editor = page.getByRole("textbox", { name: label("Message input", "消息输入") });
+  const draft = label("Which details should I verify?", "哪些细节还需核实？");
+  await editor.fill(draft);
+  const answer = page.locator(`.conversation-turn[data-run-id="${run.id}"] .agent-turn`);
+  const evidence = page.locator("dialog.citation-preview");
+  const ask = (container: Locator) => container.getByRole("button", { name: label("Ask about this excerpt", "就这段追问"), exact: true });
+  const tray = page.locator("section[data-draft-key] details");
+  const preview = api + "/search/messages/preview";
+  await activate(answer.locator(".citation-inline").first());
+  await expect(ask(evidence)).toBeVisible();
+  await expect(evidence.locator(".citation-preview-passage")).toHaveCount(0);
+  await expect(evidence.getByRole("group", { name: label("Cited in this passage", "这段话的来源") })).toBeVisible();
+  await ask(evidence).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("excerpt-preview.png"), scale: "css", animations: "disabled" });
+
+  // Let the first verification succeed only after the reader has moved to source 2.
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let checked: unknown;
+  let checks = 0;
+  await page.route(preview, async route => {
+    const attempt = ++checks;
+    if (attempt > 2) return route.continue();
+    const response = await route.fetch();
+    const part = await response.json();
+    if (attempt === 2) return route.fulfill({ response, json: { ...part, excerpt: "!".repeat(part.end - part.start) } });
+    checked = part;
+    await pending;
+    await route.fulfill({ response });
+  });
+  try {
+    await activate(ask(evidence));
+    await expect.poll(() => checked).toMatchObject(originals[0]!);
+    await expect(evidence.getByRole("heading")).toHaveText(label("Original reply", "原回答"));
+    await activate(evidence.getByRole("button", { name: label("Next source", "下一个来源"), exact: true }));
+    await expect(evidence.getByRole("heading")).toHaveText(label("New reply", "新回答"));
+    await expect(evidence.locator(".citation-excerpt")).toContainText(originals[1]!.excerpt.replace("[[cite:s1]]", "1"));
+  } finally {
+    release();
+  }
+
+  // A matching pointer with different text must also leave the draft untouched.
+  await activate(ask(evidence));
+  await expect.poll(() => checks).toBe(2);
+  await expect(evidence.getByRole("alert")).toBeVisible();
+  await expect(tray).toHaveCount(0);
+  await expect(editor).toHaveValue(draft);
+  const retry = page.waitForRequest(req => req.url() === preview && req.method() === "POST");
+  await activate(ask(evidence));
+  expect((await retry).postDataJSON()).toEqual(pointers[1]);
+  await expect(evidence).toBeHidden();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(draft);
+  await expect(tray).toHaveCount(1);
+
+  const list = answer.locator(".citation-sources");
+  const toggle = list.locator(".citation-sources-toggle");
+  if (await toggle.getAttribute("aria-expanded") !== "true") await activate(toggle);
+  const rows = list.locator(".citation-source-row");
+  await activate(rows.nth(1));
+  const added = list.getByRole("button", { name: label("Added to question", "已加入提问"), exact: true });
+  await expect(added).toBeVisible();
+  await expect(ask(list)).toHaveCount(0);
+  await activate(added);
+  await expect(editor).toBeFocused();
+  await expect(tray).toHaveCount(1);
+  expect(checks).toBe(3);
+  await activate(rows.first());
+  await expect(list.getByRole("group", { name: label("Cited in this passage", "这段话的来源") })).toBeVisible();
+  await expect(ask(list)).toBeInViewport({ ratio: .98 });
+  await page.screenshot({ path: info.outputPath("ask-about-excerpt.png"), scale: "css", animations: "disabled" });
+  const verify = page.waitForRequest(req => req.url() === preview && req.method() === "POST");
+  await activate(ask(list));
+  expect((await verify).postDataJSON()).toEqual(pointers[0]);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(draft);
+  await expect(tray).toHaveCount(2);
+  expect(posts).toEqual([]);
+
+  const receipt = page.waitForResponse(r => r.url() === runsUrl && r.request().method() === "POST");
+  await activate(page.getByRole("button", { name: label("Send message", "发送消息"), exact: true }));
+  const accepted = await receipt;
+  expect(accepted.status()).toBe(202);
+  expect(posts).toEqual([runsUrl]);
+  const body = accepted.request().postDataJSON();
+  expect(body.input).toBe(draft);
+  expect(body.message_references).toEqual([pointers[1], pointers[0]]);
+  const sent: Run = await accepted.json();
+  const saved = (await messages()).find(message => message.run_id === sent.id && message.role === "user")!;
+  expect(saved.parts.filter(part => part.type === "message_reference")).toMatchObject([originals[1], originals[0]]);
 });

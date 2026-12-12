@@ -6,8 +6,8 @@ import { createPortal, flushSync } from "react-dom";
 
 import { useI18n } from "@/shared/lib/i18n";
 import { markdownSourceRange } from "@/shared/lib/markdown-dom-range";
-import { ReplyQuoteContext } from "./reply-quote-context";
-import { ReplyQuotePicker } from "./reply-quote-picker";
+import { ReplyQuoteContext, ReplyQuoteSources } from "./reply-quote-context";
+import { ReplyQuotePicker, replyQuoteLimit } from "./reply-quote-picker";
 import styles from "./reply-quote-action.module.css";
 
 type QuoteRange = { start: number; end: number };
@@ -30,12 +30,17 @@ export function replySelectionRange(root: Element, text: string, chosen: Range):
   if (!exact) return reselect;
   const raw = text.slice(exact.start, exact.end);
   const length = [...raw].length;
-  if (!raw.trim() || length > 1200 || /[\uD800-\uDBFF]$/u.test(raw) || /^[\uDC00-\uDFFF]/u.test(raw)) return reselect;
+  if (!raw.trim() || length > replyQuoteLimit || /[\uD800-\uDBFF]$/u.test(raw) || /^[\uDC00-\uDFFF]/u.test(raw)) return reselect;
   const start = [...text.slice(0, exact.start)].length;
   return { start, end: start + length };
 }
 
-type ActionProps = { threadId: string; runId: string; text: string; taskStep?: string; savedRangeRef?: RefObject<QuoteRange | undefined>; onOpen?(): void; onCancel?(): void };
+type ActionProps = {
+  threadId: string; runId: string; text: string; taskStep?: string;
+  defaultRange?: QuoteRange;
+  savedRangeRef?: RefObject<QuoteRange | undefined>;
+  onOpen?(): void; onCancel?(): void;
+};
 
 export function ReplyQuoteAction(props: ActionProps) {
   const context = useContext(ReplyQuoteContext);
@@ -43,7 +48,7 @@ export function ReplyQuoteAction(props: ActionProps) {
   return <AvailableQuoteAction {...props} context={context} />;
 }
 
-function AvailableQuoteAction({ text, runId, threadId, context, taskStep, savedRangeRef, onOpen, onCancel }: ActionProps & {
+function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaultRange, savedRangeRef, onOpen, onCancel }: ActionProps & {
   context: NonNullable<React.ContextType<typeof ReplyQuoteContext>>;
 }) {
   const { locale } = useI18n();
@@ -52,7 +57,8 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, savedR
   const trigger = useRef<HTMLButtonElement>(null);
   const pointerRange = useRef<QuoteRange | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
-  const [picker, setPicker] = useState<{ initialRange?: QuoteRange } | null>(null);
+  const sources = useContext(ReplyQuoteSources);
+  const [picker, setPicker] = useState<{ initialRange?: QuoteRange; sources: typeof sources } | null>(null);
 
   useLayoutEffect(() => () => { request.current?.abort(); }, [threadId, runId, text]);
 
@@ -67,7 +73,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, savedR
     const points = [...text];
     const expected = points.slice(start, end).join("");
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > points.length
-      || end <= start || end - start > 1200 || !expected.trim()) {
+      || end <= start || end - start > replyQuoteLimit || !expected.trim()) {
       throw new Error(locale === "zh" ? "请重新选择要引用的原文。" : "Select the original text to quote again.");
     }
 
@@ -84,11 +90,14 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, savedR
       onClick={event => {
         const initialRange = event.detail ? pointerRange.current : selectedSourceRange(event.currentTarget, text);
         pointerRange.current = undefined;
-        setPicker({ initialRange: initialRange ?? savedRangeRef?.current });
+        // Freeze the number labels while selecting, even if citation history finishes loading.
+        setPicker({ initialRange: initialRange ?? savedRangeRef?.current ?? defaultRange,
+          sources: sources.filter(source => source.runId === runId) });
         onOpen?.();
       }}>
       <Quote size={16} aria-hidden /><span>{label}</span>
     </button>
-    {picker && createPortal(<ReplyQuotePicker text={text} taskStep={taskStep} initialRange={picker.initialRange} onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
+    {picker && createPortal(<ReplyQuotePicker text={text} taskStep={taskStep} {...picker}
+      onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
   </>;
 }

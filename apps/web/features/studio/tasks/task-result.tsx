@@ -10,12 +10,13 @@ import { useI18n } from "@/shared/lib/i18n";
 import { CitationResponse } from "../citations/citation-response";
 import { hasCitationReferences } from "../citations/citation-cache";
 import { ReplyQuoteAction } from "../reply-quote-action";
+import { replyQuoteLimit } from "../reply-quote-picker";
 import { ReplySelectionShortcut } from "../reply-selection-shortcut";
 import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-list";
 import { guidanceForTask } from "./task-guidance";
 import { taskCopy } from "./task-copy";
 import { matchesStepReply, taskResultModel, type StepResult } from "./task-result-model";
-import { quotedResultStep, type ResultQuoteLanding } from "./task-result-quote";
+import { quotedResultStep, resultQuoteSelection, type ResultQuoteLanding } from "./task-result-quote";
 import { ResultQuoteLocation } from "./task-result-quote-landing";
 import "./task-result-reading.css";
 
@@ -60,6 +61,8 @@ function StepReply({ task, step, text, onLoaded, quoteLanding }: ReadingProps) {
   const zh = useI18n().locale === "zh";
   const [failed, setFailed] = useState(false);
   const { runId, completedReply, messageId, content } = step;
+  const selection = useMemo(() => quoteLanding && text
+    ? resultQuoteSelection(text, quoteLanding.part, replyQuoteLimit) : undefined, [quoteLanding, text]);
   const load = completedReply && step.needsFullText && !text && !failed;
   useEffect(() => {
     if (!load || !runId) return;
@@ -81,10 +84,11 @@ function StepReply({ task, step, text, onLoaded, quoteLanding }: ReadingProps) {
   const stepName = (zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`) + " · " + step.title;
   return <div className="task-result-reply" data-step-reply={runId} tabIndex={-1}>
     <StepInstructions task={task} step={step} />
-    {quoteLanding && text && <ResultQuoteLocation landing={quoteLanding} text={text} />}
+    {selection && text && <ResultQuoteLocation selection={selection} text={text} />}
     {text ? <CitationResponse content={text} events={noEvents} runId={runId} variant="artifact" withSourcePositions
       preloadSources={step.hasSources || hasCitationReferences(text)} onCopy={copyReply}
-      extraAction={<ReplyQuoteAction threadId={task.thread_id} runId={runId} text={text} taskStep={stepName} />} />
+      extraAction={<ReplyQuoteAction threadId={task.thread_id} runId={runId} text={text} taskStep={stepName}
+        defaultRange={selection?.range} />} />
       : <>
         <div role="status" className="task-reply-loading">
           {failed ? <>

@@ -67,6 +67,13 @@
   .task-result .assistant-actions { animation: task-result-enter 180ms var(--task-ease-out) both; }
 }
 
+[data-task-quote-reader] .task-result .assistant-actions {
+  position: sticky; bottom: 0; z-index: 1; padding-block: 6px;
+  background: var(--surface-strong); border-top: 1px solid var(--line-soft);
+}
+[data-task-quote-reader] .assistant-actions button[data-reply-quote-trigger] {
+  margin-inline-start: auto; background: var(--ultramarine-soft);
+}
 .task-result-quote-status:empty { display: none; }
 .task-result-quote-status:not(:empty) {
   margin-block: 10px; padding: 8px 12px; border-inline-start: 2px solid var(--ultramarine);

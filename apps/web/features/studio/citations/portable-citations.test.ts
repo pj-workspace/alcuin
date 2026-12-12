@@ -4,7 +4,7 @@ import type { ExecutionEvent } from "@alcuin/contracts";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { collectCitationSources } from "./citation-model.ts";
-import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, resolvePortableCitationMarkdown } from "./portable-citations.ts";
+import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, replyPickerSource, resolvePortableCitationMarkdown } from "./portable-citations.ts";
 
 function event(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `citation-${sequence}`, type: "citation.created", run_id: "run-copy", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
@@ -14,6 +14,27 @@ const webSources = collectCitationSources([
   event(1, { citation_id: "s1", locator: "https://example.com/reports/annual_(2026)#summary", label: "Annual report" }),
   event(2, { citation_id: "s2", locator: "https://example.com/second", label: "Second source" }),
 ]);
+
+test("quote selection maps whole citation numbers to saved Unicode offsets across repeated text", () => {
+  const raw = "原🌙文\r\n甲[[cite:s2]]甲[[cite:s1]][[cite:s2]]";
+  const { text, offsets } = replyPickerSource(raw, webSources, true);
+  assert.equal(text, "原🌙文\n甲[2]甲[1][2]");
+  assert.equal(offsets.length, text.length + 1);
+  const first = text.indexOf("[2]");
+  const second = text.indexOf("甲", first);
+  assert.deepEqual(offsets.slice(first + 1, second), [-1, -1]);
+  assert.equal([...raw].slice(offsets[first], offsets[second]).join(""), "[[cite:s2]]");
+  assert.equal([...raw].slice(offsets[second], offsets[text.length]).join(""), "甲[[cite:s1]][[cite:s2]]");
+  assert.equal(offsets[2], -1);
+});
+
+test("the picker never numbers an unresolved reference or converts literal code samples", () => {
+  const literal = "`[[cite:s1]]` and \\[[cite:s1]]\n\n~~~\n[[cite:s2]]\n~~~";
+  const raw = "[[cite:missing]]\n\n" + literal;
+  assert.equal(replyPickerSource(raw, webSources, true).text, "[引用]\n\n" + literal);
+  assert.equal(replyPickerSource(raw, [], false).text, "[Citation]\n\n" + literal);
+  assert.equal(replyPickerSource(raw, [], false).offsets.at(-1), [...raw].length);
+});
 
 test("native markers become portable links without rewriting headings, lists, tables or surrounding formatting", () => {
   const input = "# Findings\n\n- **First** [[cite:s1]]\n- Second [[cite:s2]]\n\n| Item | Evidence |\n| --- | --- |\n| A | [[cite:s1]] |";

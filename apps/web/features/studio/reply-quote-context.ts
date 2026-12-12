@@ -5,17 +5,20 @@ import { AlcuinApiError } from "@alcuin/sdk";
 import { createContext, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { composerDrafts, messagePointerKey } from "./composer-draft-store";
+import type { CitationSource } from "./citations/citation-model";
 
 type Quote = { pointer: MessageReferencePointer; expected: string };
 
 interface ReplyQuoteActions {
+  has(pointer: MessageReferencePointer, expected: string): boolean;
   addBoth(original: Quote, revised: Quote, signal: AbortSignal): Promise<void>;
   threadId: string;
   add(pointer: MessageReferencePointer, expected: string, signal: AbortSignal): Promise<void>;
-  focusComposer(): void;
+  focusComposer(pointer?: MessageReferencePointer): void;
 }
 
 export const ReplyQuoteContext = createContext<ReplyQuoteActions | null>(null);
+export const ReplyQuoteSources = createContext<CitationSource[]>([]);
 
 export function useReplyQuoteActions(
   draftKey: string, threadId: string | null, locale: "en" | "zh", input: RefObject<HTMLTextAreaElement | null>,
@@ -60,9 +63,32 @@ export function useReplyQuoteActions(
     }
     return {
       threadId,
+      has(pointer, expected) {
+        const key = messagePointerKey(pointer);
+        return composerDrafts.read(draftKey).messages.some(item =>
+          item.snapshot?.excerpt === expected && messagePointerKey(item.pointer) === key);
+      },
       add: (pointer, expected, signal) => verifyAndStage([{ pointer, expected }], signal),
       addBoth: (original, revised, signal) => verifyAndStage([original, revised], signal),
-      focusComposer() { if (active.current?.draftKey === draftKey && active.current.threadId === threadId) input.current?.focus(); },
+      focusComposer(pointer) {
+        const scope = active.current;
+        if (scope?.draftKey !== draftKey || scope.threadId !== threadId) return;
+        input.current?.focus();
+        if (!pointer) return;
+        // The draft may have several rows in a short, independently scrolling tray.
+        requestAnimationFrame(() => {
+          if (active.current !== scope) return;
+          const tray = input.current?.closest(".composer-wrap")?.querySelector<HTMLElement>("section[data-draft-key]");
+          if (tray?.dataset.draftKey !== draftKey) return;
+          const row = tray.querySelector(`[data-review-key="${CSS.escape(messagePointerKey(pointer))}"]`)?.closest("details");
+          if (!row) return;
+          row.querySelector("summary")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+          if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            row.animate([{ backgroundColor: "var(--ultramarine-soft)" }, { backgroundColor: "transparent" }],
+              { duration: 480, easing: "ease-out" });
+          }
+        });
+      },
     };
   }, [draftKey, threadId, input, locale]);
 }

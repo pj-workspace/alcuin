@@ -30,25 +30,32 @@ export type CitedTaskStep = {
   view(trigger: HTMLElement, reopen?: () => void): void;
 };
 
-export function useCitedTaskSteps(sources: CitationSource[], answerRunId: string | null | undefined, zh: boolean) {
+export type CitedReply = {
+  part: MessageReferencePart;
+  pairLabel?: string;
+  step?: CitedTaskStep;
+};
+
+export function useCitedReplies(sources: CitationSource[], answerRunId: string | null | undefined, zh: boolean, pairedRevision?: string) {
   // Only subscribe answers with conversation citations to the quote context. Other
   // responses should remain memoized when a new turn is streaming.
   const tasks = answerRunId && sources.some(item => item.messageReference) ? use(TaskQuoteContext) : null;
   return useMemo(() => {
-    const steps = new Map<string, CitedTaskStep>();
-    if (!tasks || !answerRunId) return steps;
+    const replies = new Map<string, CitedReply>();
+    if (!tasks || !answerRunId) return replies;
     for (const source of sources) {
       if (source.kind !== "conversation_message" || source.runId !== answerRunId) continue;
       const part = lookupTaskQuoteSource(tasks.sources, source);
       if (!part || part.thread_id !== tasks.threadId) continue;
       const origin = tasks.origins.get(part.run_id);
-      if (!origin) continue;
-      steps.set(source.eventId, {
+      const pairLabel = !pairedRevision ? undefined : part.run_id === pairedRevision
+        ? (zh ? "新回答" : "New reply") : (zh ? "原回答" : "Original reply");
+      replies.set(source.eventId, { part, pairLabel, step: origin && {
         label: zh ? `第 ${origin.ordinal + 1} 步` : `Step ${origin.ordinal + 1}`,
         title: origin.title,
         view: (trigger, reopen) => tasks.view(part, { kind: "source", trigger, reopen }),
-      });
+      } });
     }
-    return steps;
-  }, [tasks, sources, answerRunId, zh]);
+    return replies;
+  }, [tasks, sources, answerRunId, zh, pairedRevision]);
 }

@@ -10,7 +10,7 @@ export function quotedResultStep(threadId: string, steps: (StepResult | undefine
 
 export function resultQuoteOffsets(text: string, { start, end, excerpt }: MessageReferencePart) {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start
-    || end > text.length || !excerpt.trim()) return null;
+    || end > text.length || typeof excerpt !== "string" || !excerpt.trim()) return null;
 
   // Saved positions count code points. Markdown source runs use UTF-16.
   let index = 0, from = 0, to = 0;
@@ -21,4 +21,15 @@ export function resultQuoteOffsets(text: string, { start, end, excerpt }: Messag
   }
   if (index !== end || text.slice(from, to) !== excerpt) return null;
   return { from, to };
+}
+
+// A missing initial range would let the picker select the whole reply. Require
+// a fresh selection if the saved passage cannot be represented exactly.
+export function resultQuoteSelection(text: string, part: MessageReferencePart, limit: number) {
+  const offsets = resultQuoteOffsets(text, part);
+  const { start, end } = part;
+  const splitsNewline = (at: number) => text[at - 1] === "\r" && text[at] === "\n";
+  const range = offsets && end - start <= limit && !splitsNewline(offsets.from) && !splitsNewline(offsets.to)
+    ? { start, end } : { start: 0, end: 0 };
+  return { offsets, range };
 }

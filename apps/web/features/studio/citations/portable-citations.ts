@@ -1,5 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { ExecutionEvent } from "@alcuin/contracts";
+import { sourceSelectionMap } from "../message-source-selection.ts";
 
 import { citationIdFromHref, citationPageLabel, collectCitationSources, isInternalCitationUrl, resolveCitationSource, type CitationSource } from "./citation-model.ts";
 
@@ -72,6 +73,33 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
   }
   visit(tree);
   return { references, definitions };
+}
+
+// The picker displays a short citation number. Its two edges still identify
+// the entire saved marker, including after CRLF and non-BMP characters.
+export function replyPickerSource(content: string, sources: CitationSource[], zh: boolean) {
+  const raw = sourceSelectionMap("", "", content);
+  if (!raw.text.includes("[[cite:")) return raw;
+  const offsets: number[] = [];
+  let cursor = 0;
+  let text = "";
+  const copyTo = (end: number) => {
+    text += raw.text.slice(cursor, end);
+    while (cursor < end) offsets.push(raw.offsets[cursor++]!);
+  };
+  for (const marker of referencesInMarkdown(raw.text).references) {
+    if (marker.label !== undefined) continue;
+    const source = resolveCitationSource(marker.href, sources);
+    const label = source ? `[${source.number}]` : zh ? "[引用]" : "[Citation]";
+    copyTo(marker.start);
+    offsets.push(raw.offsets[marker.start]!);
+    for (let i = 1; i < label.length; i++) offsets.push(-1);
+    text += label;
+    cursor = marker.end;
+  }
+  copyTo(raw.text.length);
+  offsets.push(raw.offsets[cursor]!);
+  return { text, offsets };
 }
 
 // The collapsed preview is plain text. Keep the original source for range

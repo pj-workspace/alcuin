@@ -2,27 +2,30 @@
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/shared/lib/i18n";
-import { sentenceSelection, sourceSelectionMap } from "./message-source-selection";
+import { sentenceSelection } from "./message-source-selection";
+import type { CitationSource } from "./citations/citation-model";
+import { replyPickerSource } from "./citations/portable-citations";
 import styles from "./reply-quote-picker.module.css";
 
 type Range = { start: number; end: number };
 export const replyQuoteLimit = 1200;
 
-function initialSelection(source: ReturnType<typeof sourceSelectionMap>, initial?: Range): Range {
+function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?: Range): Range {
   const { text, offsets } = source;
   if (initial?.start === 0 && initial.end === 0) return { start: 0, end: 0 };
   if (initial && initial.start >= 0 && initial.end > initial.start && initial.end - initial.start <= replyQuoteLimit) {
     const start = offsets.indexOf(initial.start);
     const end = offsets.indexOf(initial.end);
     if (start >= 0 && end > start && text.slice(start, end).trim()) return { start, end };
+    return { start: 0, end: 0 };
   }
   if (offsets[offsets.length - 1] <= replyQuoteLimit) return { start: 0, end: text.length };
   const start = Math.max(0, text.search(/\S/u));
   const lineEnd = text.indexOf("\n", start);
   let end = start;
   const stop = lineEnd < 0 ? text.length : lineEnd;
-  while (end < stop) {
-    const next = end + (text.codePointAt(end)! > 0xffff ? 2 : 1);
+  for (let next = start + 1; next <= stop; next++) {
+    if (offsets[next] < 0) continue;
     if (offsets[next] - offsets[start] > replyQuoteLimit) break;
     end = next;
   }
@@ -56,8 +59,9 @@ function revealInitialSelection(input: HTMLTextAreaElement, start: number, end: 
   }
 }
 
-export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFinish, step, taskStep }: {
+export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
+  sources?: CitationSource[];
   step?: "original" | "revised";
   taskStep?: string;
 }) {
@@ -68,7 +72,7 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
   const submitting = useRef(false);
   const closing = useRef(false);
   const closeTimer = useRef<number | undefined>(undefined);
-  const source = useMemo(() => sourceSelectionMap("", "", text), [text]);
+  const source = useMemo(() => replyPickerSource(text, sources ?? [], zh), [text, sources, zh]);
   const rangeStart = initialRange?.start;
   const rangeEnd = initialRange?.end;
   const initial = useMemo(() => {
@@ -183,7 +187,7 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
       ? (zh ? "请选择一段，最多 1,200 字" : "Select up to 1,200 characters")
       : rangeStart === 0 && rangeEnd === 0 && length === 0
       ? (zh ? "请在原文中重新选择要引用的文字。" : "Select the text to quote again in the reply source.")
-      : start < 0 || end < 0 ? (zh ? "请选中完整字符。" : "Select complete characters.")
+      : start < 0 || end < 0 ? (zh ? "请完整选取字符或引用编号。" : "Select whole characters or citation numbers.")
       : length > replyQuoteLimit ? (zh ? `已选 ${length} 字，请缩短至 1200 字以内。` : `${length} characters selected. Shorten the quote to 1,200.`)
       : zh ? `已选 ${length} / 1200 字` : `${length} / 1,200 characters selected`}</p>
     </div>

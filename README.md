@@ -86,7 +86,7 @@ Alcuin is a working **pre-alpha prototype**. It currently includes:
 - Send follow-up instructions while a Task is running or waiting. Open **Your guidance** to withdraw a queued message, put it back in your draft for editing, or jump to the step that received it. Each new step or retry takes one queued message in order. The current step, pending questions and approvals stay unchanged.
 - Open **View task result** to read the full reply and check its sources. Expand an earlier step to see its reply and the guidance it received. Choose **Quote and ask** or select a passage to add it to your draft. You can combine up to four excerpts of 1,200 characters each before sending a question.
 - In the same chat, quotes from a completed task show the step number and title. Expand a quote in your draft or a sent message and choose **View step** to find the passage. **Back to quote** returns you to the same spot, even if a newer task is open.
-- When a reply cites a quoted step, open the number beside the claim or expand the sources below the answer. Choose **View step** to check the highlighted passage and its own sources. **Back to source** reopens that citation or returns to the expanded source row.
+- When a reply cites a quoted step, open the number beside the claim or expand the sources below the answer. Choose **View step** to check the highlighted passage and its own sources. **Back to source** reopens that citation or returns to the expanded source row. To change the excerpt, choose **Quote and ask** in the step. The picker starts with the highlighted words selected. Adjust the selection and choose **Add quote** to continue writing.
 - Workspace-scoped Agent creation and selection with versioned declarative definitions behind a FastAPI control plane
 - An authoritative Workspace Tool Catalog that exposes configured built-ins and installed Extension tools with runtime availability, mutation metadata, and contributing Extension ownership
 - A replaceable runtime boundary with a LangGraph ReAct demo adapter and an optional OpenAI-compatible streaming adapter
@@ -176,7 +176,9 @@ To compare decisions from different conversations, choose **Select excerpts** in
 
 To check the wording before sending, expand a draft excerpt and choose **Review original**. The current excerpt is highlighted in its message. Choose **Adjust excerpt**, select the words you want, then **Use selection**. To quote one sentence, place the cursor in it and choose **Select sentence**. Closing the reader without saving keeps your previous selection. For the full conversation, choose **Open original in new tab**. Your draft stays open.
 
-In the answer, select a citation to read the excerpt, its speaker and its original time. **Open original message** takes you to those words in context. **Back to citation** returns to the reference you were reading.
+In the answer, select a citation to read the excerpt, its speaker and its original time. Follow the original message link to see those words in context. **Back to citation** returns to the reference you were reading.
+
+To reuse an assistant excerpt from this chat, open its numbered citation, source row or the quote in your sent message. Choose **Ask about this excerpt**. Studio checks the original wording, adds it once and returns to your draft with your question intact. You decide when to send. After comparing two replies, look for **Original reply** and **New reply** to tell their sources apart.
 
 When you quote a reply, include its numbered citation to keep the source within reach. Expand the quote in your draft, sent message or follow-up answer. Under **Cited in this passage**, choose a source to check the original question, saved excerpt and retrieval time. For a document, choose **Read in context** to see the highlighted passage. **Go back** returns to the same source. If the source belongs to this chat, **Add to question** puts it in your draft for review.
 

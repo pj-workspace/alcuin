@@ -51,6 +51,8 @@ test("traces a quoted reply across chats without offering to add its web source 
   const parent = page.locator("dialog.citation-preview");
   const sources = parent.getByRole("group", { name: "Cited in this passage", exact: true });
   const source = sources.getByRole("button", { name: /City Archives visiting hours/ });
+  await expect(source).toBeVisible();
+  await expect(parent.getByRole("button", { name: "Ask about this excerpt", exact: true })).toHaveCount(0);
   await source.click();
   const origin = page.locator("dialog.citation-origin-dialog");
   await expect(origin.locator(".citation-origin-question dd")).toHaveText(question);

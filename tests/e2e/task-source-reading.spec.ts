@@ -68,7 +68,8 @@ async function createCompletedTask(request: APIRequestContext, zh: boolean, scen
   await expect.poll(async () => (await read()).status, { timeout: 30_000 }).toBe("completed");
   const task = await read();
   const records = await Promise.all(task.plan.steps.map(async step => {
-    const runId = step.attempts[0].run_id;
+    const runId = step.attempts[0]?.run_id;
+    if (!runId) throw new Error("Missing run for completed step " + step.title);
     const response = await request.get(api + "/runs/" + runId, { headers });
     expect(response.ok()).toBe(true);
     const { events } = await response.json() as { events: ExecutionEvent[] };
@@ -235,15 +236,16 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     }
     const trigger = result.locator(`[data-step-reply="${quote.pointer.run_id}"]`)
       .getByRole("button", { name: zh ? "引用追问" : "Quote and ask", exact: true });
+    await expect(result.locator(`[data-step-reply="${quote.pointer.run_id}"] .citation-inline`)).toHaveAttribute("data-citation-number", "1");
     await activate(trigger);
-    await expect(raw).toHaveValue(quote.original);
+    await expect(raw).toHaveValue(quote.original.replace("[[cite:s1]]", "[1]"));
     if (i === 0) {
       await activate(picker.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }));
       await expect(picker).toBeHidden();
       await expect(trigger).toBeFocused();
       await expect(tray).toHaveCount(0);
       await activate(trigger);
-      await expect(raw).toHaveValue(quote.original);
+      await expect(raw).toHaveValue(quote.original.replace("[[cite:s1]]", "[1]"));
     }
     await raw.evaluate((el: HTMLTextAreaElement, pos) => el.setSelectionRange(pos, pos), quote.offset);
     for (const _ of quote.excerpt) await raw.press("Shift+ArrowRight");
@@ -295,6 +297,10 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     await expect(target.locator(":scope > header")).toContainText(quote.title);
     await expect(target.locator("[data-step-reply]")).toHaveCount(1);
     await expectStepHighlight(reply, quote.excerpt);
+    if (stage !== "draft") {
+      // The composer now supplies guidance to a different task. It must stay read-only for quotes.
+      await expect(reader.locator("[data-reply-quote-trigger]")).toHaveCount(0);
+    }
     if (fromSource) await expect(preview).toBeHidden();
     const backName = fromSource ? (zh ? "返回来源" : "Back to source") : (zh ? "返回引用" : "Back to quote");
     const back = reader.getByRole("button", { name: backName, exact: true });
@@ -465,10 +471,101 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
   await activate(markers.first());
   await expect(preview.locator(".citation-excerpt")).toHaveText(quotes[0].excerpt);
   await expect(viewStep(preview)).toHaveCount(0);
+  await expect(preview.getByRole("button", { name: zh ? "就这段追问" : "Ask about this excerpt" })).toHaveCount(0);
   await expect(preview.getByRole("link", { name: zh ? "查看原消息" : "Open original message" })).toBeVisible();
   await activate(preview.getByRole("button", { name: zh ? "下一个来源" : "Next source", exact: true }));
   await checkPreview(1);
   expect(submitted).toEqual([threadUrl + "/runs"]);
+});
+
+test("asks from a past step, adjusts the cited words and keeps the existing question", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(90_000);
+  const zh = isMobile;
+  const activate = (control: Locator) => zh ? control.tap() : control.click();
+  const { task, records } = await createCompletedTask(request, zh, "unicode");
+  const threadUrl = api + "/threads/" + task.thread_id;
+  const runs = threadUrl + "/runs";
+  const step = records[0]!;
+  const response = await request.get(runs + "/" + step.runId + "/reply", { headers });
+  expect(response.ok()).toBe(true);
+  const original: string = (await response.json()).text;
+  const excerpt = zh ? "值班负责人" : "duty lead";
+  const more = zh ? "签字确认" : " signs";
+  const offset = original.indexOf(excerpt + more);
+  expect(offset).toBeGreaterThan(0);
+  const start = [...original.slice(0, offset)].length;
+  expect(start).toBeLessThan(offset);
+  const pointer = { thread_id: task.thread_id, run_id: step.runId, role: "assistant", start, end: start + [...excerpt].length };
+  const quoted = await request.post(runs, { headers, data: {
+    input: zh ? "谁来交接？" : "Who handles the handover?", message_references: [pointer],
+  } });
+  expect(quoted.status()).toBe(202);
+  const run: Run = await quoted.json();
+  await expect.poll(async () => {
+    const result = await request.get(api + "/runs/" + run.id, { headers });
+    expect(result.ok()).toBe(true);
+    return (await result.json() as Run).status;
+  }, { timeout: 30_000 }).toBe("completed");
+  await page.addInitScript(mobile => {
+    localStorage.setItem("alcuin-locale", mobile ? "zh" : "en");
+    localStorage.setItem("alcuin-theme", mobile ? "light" : "dark");
+  }, zh);
+  const submitted: string[] = [];
+  page.on("request", req => { if (req.url() === runs && req.method() === "POST") submitted.push(req.url()); });
+  await page.goto("/studio?thread=" + task.thread_id);
+  const turn = page.locator(`.conversation-turn[data-run-id="${run.id}"]`);
+  const editor = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
+  const question = zh ? "确认前需要准备什么？" : "What should be ready before sign-off?";
+  await editor.fill(question);
+  const sent = turn.locator(".user-turn details");
+  await activate(sent.locator("summary"));
+  await activate(sent.getByRole("button", { name: zh ? "就这段追问" : "Ask about this excerpt" }));
+  await expect(editor).toBeFocused();
+  const tray = page.locator("section[data-draft-key]");
+  await expect(tray.locator("blockquote")).toHaveText(excerpt);
+  await activate(tray.getByRole("button", { name: zh ? "移除片段" : "Remove excerpt" }));
+  await activate(turn.locator(".agent-turn .citation-inline").first());
+  const preview = page.locator("dialog.citation-preview");
+  await expect(preview.getByRole("button", { name: zh ? "就这段追问" : "Ask about this excerpt" })).toBeVisible();
+  await activate(preview.getByRole("button", { name: zh ? "查看这一步" : "View step" }));
+  const reader = page.locator("[data-task-quote-reader]");
+  const trigger = reader.getByRole("button", { name: zh ? "引用追问" : "Quote and ask", exact: true });
+  await expectStepHighlight(reader.locator(".markdown-artifact"), excerpt);
+  await expect(reader.locator(".citation-inline")).toHaveAttribute("data-citation-number", "1");
+  await expect(trigger).toBeInViewport({ ratio: .98 });
+  await page.screenshot({ path: info.outputPath("ask-from-step.png"), animations: "disabled", scale: "css" });
+  const picker = page.getByRole("dialog", { name: zh ? "引用回复片段" : "Quote a reply" });
+  const field = picker.getByRole("textbox");
+  const selected = () => field.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd));
+  await activate(trigger);
+  await expect.poll(selected).toBe(excerpt);
+  await expect(field).toHaveValue(original.replace("[[cite:s1]]", "[1]"));
+  await activate(picker.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }));
+  await expect(trigger).toBeFocused();
+  await expect(tray).toHaveCount(0);
+  await activate(trigger);
+  await expect.poll(selected).toBe(excerpt);
+  for (const _ of more) await field.press("Shift+ArrowRight");
+  await expect.poll(selected).toBe(excerpt + more);
+  await activate(picker.getByRole("button", { name: zh ? "添加引用" : "Add quote", exact: true }));
+  await expect(reader).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(question);
+  await expect(tray.locator("blockquote")).toHaveText(excerpt + more);
+  await expect(tray.locator("summary")).toContainText(step.title);
+  expect(submitted).toEqual([]);
+  const sentRun = page.waitForResponse(res => res.url() === runs && res.request().method() === "POST");
+  await activate(page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }));
+  const accepted = await sentRun;
+  expect(accepted.status()).toBe(202);
+  expect(accepted.request().postDataJSON().message_references).toEqual([{ ...pointer, end: pointer.end + [...more].length }]);
+  const next: Run = await accepted.json();
+  const detail = await request.get(threadUrl, { headers });
+  expect(detail.ok()).toBe(true);
+  const saved = (await detail.json()).messages as ThreadMessage[];
+  expect(saved.find(m => m.run_id === next.id && m.role === "user")?.parts)
+    .toContainEqual(expect.objectContaining({ type: "message_reference", run_id: step.runId, excerpt: excerpt + more }));
 });
 
 test("reads and quotes the cited tail of a long step only when opened", async ({ page, request }, info) => {
@@ -516,7 +613,7 @@ test("reads and quotes the cited tail of a long step only when opened", async ({
   await expect(step.locator(".citation-inline")).toHaveAttribute("data-citation-event", earlier.event.id);
   await step.locator("[data-reply-quote-trigger]").click();
   const picker = page.getByRole("dialog", { name: zh ? "引用回复片段" : "Quote a reply" });
-  await expect(picker.getByRole("textbox")).toHaveValue(fullText);
+  await expect(picker.getByRole("textbox")).toHaveValue(fullText.replace("[[cite:s1]]", "[1]"));
   await expect(picker.getByRole("button", { name: zh ? "添加引用" : "Add quote" })).toBeDisabled();
   await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
   await expect(picker).toHaveCount(0);
@@ -554,10 +651,41 @@ test("reads and quotes the cited tail of a long step only when opened", async ({
   const fullReply = reader.locator(".markdown-artifact").filter({ hasText: passage });
   await expect(fullReply).toBeVisible();
   await expectStepHighlight(fullReply, passage);
+  const quote = reader.getByRole("button", { name: zh ? "引用追问" : "Quote and ask", exact: true });
+  await expect(quote).toBeInViewport({ ratio: .98 });
   await page.screenshot({ path: info.outputPath("long-step-return.png"), animations: "disabled", scale: "css" });
+  await quote.click();
+  const selected = picker.getByRole("textbox");
+  await expect.poll(() => selected.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(passage);
+  await picker.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }).click();
+  await expect(quote).toBeFocused();
   await reader.getByRole("button", { name: zh ? "返回引用" : "Back to quote" }).click();
   await expect(view).toBeFocused();
   await expect(tray.locator("blockquote")).toHaveText(passage);
   await expect(editor).toHaveValue("");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  // A displayed number is one whole source marker even at the end of a long selection.
+  await view.click();
+  await expect(reader.locator(".citation-inline")).toHaveAttribute("data-citation-event", earlier.event.id);
+  await quote.click();
+  const add = picker.getByRole("button", { name: zh ? "添加引用" : "Add quote", exact: true });
+  await selected.evaluate((el: HTMLTextAreaElement, word) => {
+    el.setSelectionRange(el.value.indexOf(word), el.value.lastIndexOf("[1]"));
+  }, passage);
+  await selected.press("Shift+ArrowRight");
+  await expect(add).toBeDisabled();
+  await selected.press("Shift+ArrowRight");
+  await selected.press("Shift+ArrowRight");
+  await expect(add).toBeEnabled();
+  const verified = page.waitForResponse(res => res.url().endsWith("/search/messages/preview"));
+  await add.click();
+  const end = fullText.lastIndexOf("[[cite:s1]]") + "[[cite:s1]]".length;
+  const expected = fullText.slice(fullText.indexOf(passage), end);
+  expect(await (await verified).json()).toMatchObject({
+    run_id: earlier.runId, start, end: start + [...expected].length, excerpt: expected,
+  });
+  await expect(editor).toBeFocused();
+  await expect(tray.locator("summary")).toHaveCount(2);
+  await expect(tray.locator("summary").last()).not.toContainText("[[cite:");
 });

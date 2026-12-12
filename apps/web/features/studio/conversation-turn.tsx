@@ -108,6 +108,7 @@ export const ConversationTurn = memo(function ConversationTurn({
               <CornerLeftUp size={13} aria-hidden="true" />{locale === "zh" ? "查看上一条回复" : "View previous reply"}
             </Link>}
             {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
+              canRequote={turn.hasSavedMessageReferences && !turn.optimistic && turn.status === "completed"}
               returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}
@@ -140,6 +141,7 @@ export const ConversationTurn = memo(function ConversationTurn({
                 original={originalReply} revised={turn} onCopy={onCopy} />}
             saveKind={savedReplyKind(turn)}
             quoteThreadId={turn.optimistic ? undefined : threadId}
+            pairedRevision={pairedRevision}
             running={running}
             assistantText={turn.assistantText}
             passageReference={turn.status === "completed" ? turn.passageReference : undefined}

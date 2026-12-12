@@ -3,7 +3,7 @@
 import type { MessageReferencePart, Task, TaskStepOrigin } from "@alcuin/contracts";
 import { AlcuinApiError } from "@alcuin/sdk";
 import { ArrowLeft, LoaderCircle, RotateCw } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import type { ConversationTurn } from "../thread-session-reducer";
@@ -58,10 +58,10 @@ export function useTaskQuoteReader(workspaceId: string, threadId: string | null,
         origins.set(step.runId, { task_id: task.id, step_id: step.id, ordinal: step.ordinal, title: step.title });
       }
     }
-    if (!origins.size) return null;
+    const sources = indexTaskQuoteSources(threadId, quoteTurns);
+    if (!origins.size && !sources.size) return null;
     return {
-      threadId, origins,
-      sources: indexTaskQuoteSources(threadId, quoteTurns),
+      threadId, origins, sources,
       view(part: MessageReferencePart, back: QuoteReturn) {
         const origin = origins.get(part.run_id);
         if (!origin || part.thread_id !== threadId || part.role !== "assistant") return;
@@ -70,13 +70,11 @@ export function useTaskQuoteReader(workspaceId: string, threadId: string | null,
       },
     };
   }, [threadId, workspaceId, quoteTurns, task, onOpen]);
-  return {
-    context, active,
-    close(restore = true) {
-      focus.current = restore ? active?.back ?? null : null;
-      setVisit(null);
-    },
-  };
+  const close = useCallback((restore = true) => {
+    focus.current = restore ? active?.back ?? null : null;
+    setVisit(null);
+  }, [active]);
+  return { context, active, close };
 }
 
 type Result = Task | "loading" | "unavailable" | "error";
@@ -112,7 +110,8 @@ export function TaskQuoteReader({ visit, currentTask, onBack }: {
   return <section data-task-quote-reader className={`task-canvas ${styles.reader}`}
     aria-label={zh ? "引用所在步骤" : "Quoted step"}
     onKeyDown={event => {
-      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog:modal, .citation-preview")) return;
+      if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)
+        || document.querySelector("dialog:modal, .citation-preview")) return;
       event.preventDefault();
       onBack();
     }}>
