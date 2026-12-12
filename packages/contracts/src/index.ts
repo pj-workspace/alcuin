@@ -623,6 +623,19 @@ export interface MessageSearchHit extends MessageReferencePointer {
   excerpt: string;
 }
 
+/** A workspace bookmark. Its exact text and citation positions come from the original reply. */
+export interface SavedPassage extends MessageSearchHit {
+  id: string;
+  saved_at: string;
+  role: "assistant";
+  citation_markers?: MessageReferencePart["citation_markers"] | null;
+}
+
+export interface SavedPassagePage {
+  items: SavedPassage[];
+  next_cursor: string | null;
+}
+
 export interface ThreadBranchRequest {
   /** Completed reply in the source chat, inclusive. */
   run_id: string;

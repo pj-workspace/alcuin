@@ -1229,6 +1229,37 @@ test("message search sends literal text in a private workspace-scoped request", 
   await client.searchMessages(query, signal, { threadId: "" });
 });
 
+test("saved passages send just the pointer, keep filters private and remove only the bookmark", async () => {
+  const signal = new AbortController().signal;
+  const pointer = { thread_id: "thread", run_id: "run", role: "assistant" as const, start: 5, end: 7 };
+  const passage = { ...pointer, id: "id/x", excerpt: "🌱叶", thread_title: "Plants",
+    created_at: "2026-12-01T08:30:00Z", saved_at: "2026-12-02T08:30:00Z" };
+  const calls: unknown[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_saved",
+    fetch: async (url, init) => {
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_saved");
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.signal, signal);
+      const path = String(url).slice("https://agents.example.test".length);
+      calls.push([init.method, path, init.body && JSON.parse(String(init.body))]);
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json(path.endsWith("/search") ? { items: [passage], next_cursor: null } : passage);
+    },
+  });
+  assert.deepEqual(await client.savePassage(passage, signal), passage);
+  assert.deepEqual((await client.searchSavedPassages("", signal)).items, [passage]);
+  await client.searchSavedPassages("🌱叶", signal, "before+opaque");
+  await client.removeSavedPassage(passage.id, signal);
+  await assert.rejects(client.removeSavedPassage("..", signal), TypeError);
+  assert.deepEqual(calls, [
+    ["POST", "/v1/saved-passages", pointer],
+    ["POST", "/v1/saved-passages/search", { query: "" }],
+    ["POST", "/v1/saved-passages/search", { query: "🌱叶", before: "before+opaque" }],
+    ["DELETE", "/v1/saved-passages/id%2Fx", undefined],
+  ]);
+});
+
 test("message preview and createRun send only ordered source pointers", async () => {
   const pointer = { thread_id: "thr/source", run_id: "run-one", role: "assistant" as const, start: 7, end: 10 };
   const second = { ...pointer, run_id: "run-two", role: "user" as const };

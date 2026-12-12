@@ -30,6 +30,8 @@ import type {
   PluginInstallResult,
   Rule,
   Run,
+  SavedPassage,
+  SavedPassagePage,
   Skill,
   Task,
   TaskCommand,
@@ -220,6 +222,18 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     }),
   searchMessages: (query: string, signal?: AbortSignal, options: { quotableOnly?: boolean; threadId?: string } = {}) =>
     request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify({ query, thread_id: options.threadId, quotable_only: options.quotableOnly || undefined }), signal, cache: "no-store" }),
+  savePassage: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
+    request<SavedPassage>("/v1/saved-passages", {
+      method: "POST", body: JSON.stringify(messagePointer(pointer)), signal, cache: "no-store",
+    }),
+  searchSavedPassages: (query = "", signal?: AbortSignal, before?: string) =>
+    request<SavedPassagePage>("/v1/saved-passages/search", {
+      method: "POST", body: JSON.stringify({ query, before }), signal, cache: "no-store",
+    }),
+  async removeSavedPassage(id: string, signal?: AbortSignal): Promise<void> {
+    if (!id || id === "." || id === "..") throw new TypeError("Invalid saved passage ID");
+    await send(`/v1/saved-passages/${resourceId(id)}`, { method: "DELETE", signal, cache: "no-store" });
+  },
   listPendingRequests: (signal?: AbortSignal) =>
     request<PendingRequestIndex>("/v1/pending-requests", { signal, cache: "no-store" }),
   listRuns: (signal?: AbortSignal, options?: { needsAttention?: boolean; before?: string }) => {
