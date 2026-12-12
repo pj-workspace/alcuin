@@ -323,8 +323,68 @@ def archive_visit_step(prompt: str) -> str:
     return prompt.partition("Current step:\n")[2].partition("\n")[0].strip()
 
 
+BOOK_FAIR_REPLIES = {
+    "请排一份周六河畔书市的全天日程。": """📚 周六河畔书市从早上九点开放到傍晚六点。建议把旧书交换和签售放在上午，下午留给手工体验和河边朗读会。下面按现场工作人员到场的顺序来排。
+
+早上七点半，布置组从仓库取出折叠桌和遮阳棚，沿河堤慢行道把物资送到各个摊位。先摆靠近桥头的三排桌子，再从里往外铺桌布。最外面一排先空着，方便送书的小推车进出。
+
+八点，第一班志愿者在钟楼西门集合，领取胸牌和摊位图。带队人用十分钟带大家走一遍从公交站到入口的路线。没赶上集合的同学直接到入口旁边的蓝色帐篷签到，那里留有一份分工表。
+
+八点半，摊主进场。每人先领两张空白价签和一支粗头笔，把摊位号写在桌布靠通道的一侧。参加旧书交换的摊主还可以领一面绿色小旗，插在最显眼的书箱里，方便读者远远就能看见。
+
+九点开市。迎宾组分两队，一队在桥头发纸质地图，另一队在旧书交换区说明规则。带书来的读者可以先换一张书票，再慢慢挑喜欢的书。暂时没挑到也没关系，书票当天闭市前都能用。
+
+九点四十分，儿童绘本角开讲。第一场选一个短故事，读完请孩子们画出最喜欢的角色。旁边的小桌上备好彩铅和硬纸板，画完的作品可以夹在长绳上，也可以直接带回家。下一场十点二十分开始。
+
+十点半，独立书店的店主在石桥下分享如何修补一本散页的旧书。请提前留出靠前的两排座位给想看清装订细节的读者。分享结束后预留十五分钟提问，再把样书移到后排供大家翻阅。
+
+十一点十五分，作者签售开始。队伍沿着花坛外侧排，正对舞台的通道留给来往读者。想合影的读者可以先把手机交给引导员。最后一位读者离开后，收好桌上的签字笔和剩余明信片。
+
+中午十二点，两班工作人员轮流到茶室吃饭，每班四十分钟。换班前先清点寄存的背包和未领走的书袋，把取件号码写在交接本上。摊主如果需要临时离开，可以请相邻摊位帮忙照看桌面。
+
+下午一点半，手工区开始制作植物书签。每桌放两套压花材料，先做一张样品给读者看。成品需要平放晾干二十分钟，记得在垫纸上写下领取时间，大家可以趁这段时间去逛逛插画摊。
+
+两点半，沿河散步的第一组从石桥出发。领队带大家找出老照片里的三处街景，再到柳树下听一段关于码头的回忆。全程大约三十五分钟，结束时沿原路回到书市，不需要另找接驳车。
+
+三点一刻，各摊位开始整理准备捐出的旧书，按绘本、文学和工具书分别装箱。把箱号和册数写在侧面，封箱前请同伴再核对一遍。还在展示的书继续留在桌上，等闭市后再统一处理。
+
+下午三点半，志愿者在钟楼东门交接剩余书箱。早班带上清单，晚班带两辆小推车，双方核对箱号后一起签字。第一趟先把绘本送去社区阅览室，第二趟再送文学和工具书，避免混放。
+
+四点，河边朗读会开始。每位读者可以选一页喜欢的文字，先报书名，再用三分钟读给大家听。主持人在两段朗读之间留一点空白，让路过的人也有时间找座位坐下来。
+
+五点一刻，广播提醒大家去手工区取回书签，到寄存处领回随身物品。最后四十五分钟留给自由选书和摊主交流。六点闭市后，请各组把桌椅送回仓库，最后一起到石桥边合影。""",
+    "Plan a full day at the riverside book fair on Saturday.": """📚 The riverside book fair opens at nine on Saturday and runs until six. Start with the book swap while the tables are full and leave the afternoon free for workshops and readings.
+
+At 7:30 am the setup crew brings folding tables down the river path. Start at the bridge and work back toward the entrance so the carts have room to turn.
+
+At 8 am, volunteers meet at the west gate of the clock tower. Pick up a badge and a stall map before walking the route from the bus stop with the team lead.
+
+At 9 am the book swap opens. Readers can trade each book they bring for a ticket and spend it at any stall flying a green flag. Tickets are good until closing time.
+
+At 10:30 am a bookseller will show how to bind loose pages. Save the front two rows for visitors who want to see the stitching and pass the sample books around afterward.
+
+At noon, take lunch in two shifts. Check the bag numbers at the welcome desk with your replacement before heading to the tea room.
+
+At 1:30 pm the bookmark workshop starts. Write the pickup time on the paper under each bookmark so visitors can browse the art stalls while the glue dries.
+
+At 2:30 pm the walking tour leaves from the stone bridge. Bring copies of the old photographs so readers can compare the waterfront today with the scenes in the pictures.
+
+At 3:15 pm stallholders pack the donated books. Label each box with its number and the number of books inside. Leave the display copies out until closing time.
+
+At 3:30 pm, volunteers hand over the remaining boxes at the east gate of the clock tower. Bring the inventory and two carts. Check the box numbers together before taking the picture books to the reading room.
+
+At 4 pm the riverside readings begin. Give each reader three minutes to share a favorite page. Leave a short pause between readers so new arrivals can find a seat.
+
+At 5:15 pm remind visitors to collect their bookmarks and bags. When the fair closes at six, return the chairs and tables to storage and meet at the stone bridge for a group photo.""",
+    "再列一下书市需要带的物品。": "带上胸牌、摊位图和记号笔。负责运书的同学还要带清单和两辆小推车。",
+    "What should we bring to the book fair?": "Bring badges, stall maps and markers. The book crew also needs the inventory and two carts.",
+}
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    if fair_reply := BOOK_FAIR_REPLIES.get(last_user.partition("\n")[0]):
+        return fair_reply
     visit_step = archive_visit_step(last_user)
     if visit_step in {"整理随身清单", "Make a packing list"}:
         return "- 老街地图\n- 铅笔和笔记本" if visit_step == "整理随身清单" else "- Old street map\n- Pencil and notebook"
@@ -540,6 +600,11 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
         reference = envelope.get("reply_reference") or {}
         excerpt = reference.get("excerpt", "")
         audience = envelope.get("answer", "")
+        if excerpt == "下午三点半，志愿者在钟楼东门交接剩余书箱。" and audience.startswith("管理层"):
+            return "请管理层安排志愿者下午三点半在钟楼东门交接剩余书箱。"
+        if (excerpt == "At 3:30 pm, volunteers hand over the remaining boxes at the east gate of the clock tower."
+                and audience.startswith("Management")):
+            return "Management should arrange the box handover at the east gate of the clock tower at 3:30 pm."
         if "提前十分钟到服务台登记" in excerpt and audience.startswith("管理层"):
             return "给管理层的开放安排简报\n\n阅读室周五下午两点开放。请安排服务台提前十分钟开始办理登记。"
         if "Register at the desk ten minutes beforehand." in excerpt and audience.startswith("Management"):
@@ -669,6 +734,8 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
             event = provider_tool_call("human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]})
         elif "先问我报告给谁看" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "这份报告主要写给谁看？", "options": ["技术团队", "管理层"]})
+        elif str(last_message.get("content") or "").partition("\n")[0] in BOOK_FAIR_REPLIES:
+            event = None
         elif reading_club_reply(str(last_message.get("content") or "")):
             # This local example needs no incident lookup or web search.
             event = None

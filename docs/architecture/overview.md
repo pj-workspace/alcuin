@@ -210,6 +210,21 @@ and Run read permissions. This private, non-cacheable response contains the
 server-saved passage after the source text, visibility and citation spans
 are checked again. A failed read can be retried independently of submission.
 
+The earlier-reply picker searches only the eligible turns already loaded
+in this chat. Query text and list position stay in the open picker. The
+list shows 24 rows at a time and maps each occurrence in the reply back
+to a separate range. A prompt-only match opens the associated reply
+without using the prompt as evidence. The list and in-reply search share
+a Markdown index that maps UTF-16 matches to half-open Unicode code point
+ranges in the stored reply. A match is a candidate until the server
+verifies the selected text.
+
+After verification, **View full reply** links to the source Run and range.
+The return link identifies the question by thread, Run and input ID.
+Studio checks for an ordinary question in the same loaded thread before
+offering the return action. Neither the answer nor the search text goes
+in the URL. Navigating to either location leaves both drafts in place.
+
 A pending question already suspends execution. Ordinary pause, interrupt and
 resume commands at that boundary return a conflict and preserve the pending
 input. The operator can answer, explicitly skip, or stop the Task. Stopping
