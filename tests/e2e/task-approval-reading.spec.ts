@@ -57,6 +57,7 @@ test("reading an earlier reply preserves the pending approval draft and remains 
   const reply = reader.locator(".markdown-artifact");
   const answer = "Checkout latency is recovering";
   await expect(reply).toContainText(answer);
+  await expect(reader.locator("[data-reply-quote-trigger]")).toHaveCount(0);
   await expect(canvas.locator(".action-confirmation-form:visible")).toHaveCount(0);
   await reader.locator("[data-return-to-step]").click();
   await expect(reader).toBeHidden();
