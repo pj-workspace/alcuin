@@ -15,6 +15,7 @@ from alcuin_core.contracts import (
     AgentDefinition,
     ExtensionManifest,
     KnowledgeSourceCreate,
+    MessageReferenceInput,
 )
 from alcuin_core.customization import (
     AgentRuleBinding,
@@ -327,7 +328,10 @@ class RuntimeRepository(
 
     def suspend_run_for_input(self, workspace_id: str, run_id: str, question: Record, continuation: Record) -> Record: ...
 
-    def answer_run_input(self, workspace_id: str, run_id: str, input_id: str, answer: Record) -> Record | None: ...
+    def answer_run_input(
+        self, workspace_id: str, run_id: str, input_id: str, answer: Record, *,
+        snapshot: Callable[[MessageReferenceInput], Record] | None = None,
+    ) -> Record | None: ...
 
     def list_thread_input_events(self, workspace_id: str, thread_id: str, run_ids: list[str]) -> list[Record]: ...
 

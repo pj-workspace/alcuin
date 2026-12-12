@@ -245,6 +245,15 @@ test("question answers preserve workspace scope and both compact question frames
   assert.equal(calls[0].url, "https://agents.example.test/v1/runs/run%2F1/inputs/input%2F1");
   assert.equal(new Headers(calls[0].init?.headers).get("X-Alcuin-Workspace"), "ws_review");
   assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { answer: "Engineering", skip: false });
+  const pointer = { thread_id: "visit", run_id: "hours", role: "assistant" as const, start: 2, end: 7, excerpt: "10 am" };
+  const snapshot = { ...pointer, thread_title: "Private draft", citation_markers: [], created_at: "yesterday" };
+  await client.answerInput("run/1", "input/1", "Registered members", false, snapshot);
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), {
+    answer: "Registered members", skip: false, step_reference: pointer,
+  });
+  assert.throws(() => client.answerInput("run/1", "input/1", "", true, pointer));
+  assert.throws(() => client.answerInput("run/1", "input/1", "Yes", false, { ...pointer, role: "user" }));
+  assert.equal(calls.length, 2);
   const common = { eventId: "e1", runId: "r1", sequence: 2, timestamp: "2026-09-22T00:00:00Z", input_id: "inp1" };
   const question = executionEventFromChatFrame({ ...common, type: "input-required", question: "Audience?", options: ["Engineering"] });
   const answer = executionEventFromChatFrame({ ...common, type: "input-answered", answer: "Engineering", skip: false });

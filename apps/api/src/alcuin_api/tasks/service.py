@@ -21,7 +21,7 @@ from alcuin_storage import ControlPlaneRepository, RepositoryConflict
 
 from ..config import Settings
 from ..run_profile import resolve_run_model_controls
-from ..security import redact_text, thread_title_secrets
+from ..security import answer_update_contains_credentials, redact_text, thread_title_secrets
 from .planning import TaskPlanner
 
 
@@ -147,7 +147,16 @@ class TaskService:
                     result[name] = clean(item)
             return result
 
-        return clean(task)
+        public = clean(task)
+        # A newly configured secret can invalidate a saved quote. Rewriting
+        # the excerpt in place would invalidate offsets and marker positions.
+        for receipt in public.get("clarifications", []):
+            if reference := receipt.get("step_reference"):
+                if answer_update_contains_credentials(reference["excerpt"], secrets):
+                    receipt["step_reference"] = None
+                else:
+                    reference["thread_title"] = redact_text(reference["thread_title"], secrets)[:300]
+        return public
 
     def public_event(self, event: dict[str, Any]) -> dict[str, Any]:
         return {**event, "payload": self._public_task(event["payload"])}

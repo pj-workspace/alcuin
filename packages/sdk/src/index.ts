@@ -512,10 +512,17 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         },
       }),
     }),
-  answerInput: (runId: string, inputId: string, answer: string, skip = false) =>
-    request(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}`, {
-      method: "POST", body: JSON.stringify({ answer, skip }),
-    }),
+  answerInput: (runId: string, inputId: string, answer: string, skip = false,
+    reference?: MessageReferencePointer & { excerpt: string }) => {
+    if (reference && (skip || reference.role !== "assistant")) {
+      throw new Error("Only an answer can include an earlier assistant reply.");
+    }
+    return request(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}`, {
+      method: "POST", body: JSON.stringify({ answer, skip,
+        step_reference: reference && { ...messagePointer(reference), excerpt: reference.excerpt },
+      }),
+    });
+  },
   decideApproval: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => {
     if (correction !== undefined && (decision !== "denied" || !correction.trim())) {
       throw new Error("A change request requires a denial and a non-empty instruction.");

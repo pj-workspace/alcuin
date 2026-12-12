@@ -1,9 +1,9 @@
 """User clarification contracts, separate from mutation permission decisions."""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from .contracts import StrictModel
+from .contracts import MessageReferenceInput, StrictModel
 
 
 class HumanQuestion(StrictModel):
@@ -21,13 +21,27 @@ class HumanQuestion(StrictModel):
         return self
 
 
+class StepReferenceInput(MessageReferenceInput):
+    role: Literal["assistant"]
+    excerpt: str = Field(min_length=1, max_length=1200, strict=True)
+
+    @model_validator(mode="after")
+    def validate_excerpt(self) -> "StepReferenceInput":
+        if len(self.excerpt) != self.end - self.start or not self.excerpt.strip():
+            raise ValueError("Excerpt does not match the selected range")
+        return self
+
+
 class HumanAnswer(StrictModel):
     answer: str = Field(default="", max_length=4_000)
     skip: bool = False
+    step_reference: StepReferenceInput | None = None
 
     @model_validator(mode="after")
     def validate_answer(self) -> "HumanAnswer":
         self.answer = self.answer.strip()
+        if self.skip and self.step_reference is not None:
+            raise ValueError("A step reference requires an answer")
         if self.skip == bool(self.answer):
             raise ValueError("Provide an answer or choose to continue without one")
         return self

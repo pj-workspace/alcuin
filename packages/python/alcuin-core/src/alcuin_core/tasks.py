@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal, Mapping
 from pydantic import Field, StringConstraints, model_validator
 from typing_extensions import TypedDict
 
-from .contracts import ReasoningEffort, StrictModel
+from .contracts import ReasoningEffort, SavedMessageReference, StrictModel
 
 
 class TaskStatus(StrEnum):
@@ -368,6 +368,7 @@ class TaskClarification(StrictModel):
     answer: str | None
     created_at: str
     answered_at: str | None
+    step_reference: SavedMessageReference | None = None
 
 
 _PREVIEW_CREDENTIAL = re.compile(

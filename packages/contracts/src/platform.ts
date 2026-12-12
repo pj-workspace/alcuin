@@ -1,3 +1,5 @@
+import type { MessageReferencePart } from "./index";
+
 export const AGENT_SCHEMA_VERSION = "2026-08-28" as const;
 
 export const EXECUTION_EVENT_TYPES = [
@@ -188,6 +190,8 @@ export interface TaskClarification {
   question: string;
   options: string[];
   answer: string | null;
+  /** The original excerpt attached by the person, verified separately from their own answer. */
+  step_reference?: MessageReferencePart | null;
   created_at: string;
   answered_at: string | null;
 }

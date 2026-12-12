@@ -2165,10 +2165,25 @@ def create_app(
         require_run_agent(scope, run)
         if scope.embed and repository.get_task_run_link(scope.workspace_id, run_id):
             raise HTTPException(status_code=403, detail="Task orchestration is unavailable to embedded sessions")
-        answer = payload.model_dump()
+        if payload.step_reference:
+            require_workspace_operator(scope)
+            scope.require("run:read")
+
+        def snapshot_step(pointer: MessageReferenceInput) -> dict:
+            part = snapshot_message_reference(scope, pointer)
+            if correction_contains_credentials(part["excerpt"], settings):
+                raise ValueError("Unsafe step reference")
+            if correction_contains_credentials(part["thread_title"], settings):
+                part["thread_title"] = "[REDACTED]"
+            return part
+
+        answer = payload.model_dump(exclude_none=True)
         answer["answer"] = redact_text(answer["answer"], configured_secrets(settings))
         try:
-            record = repository.answer_run_input(scope.workspace_id, run_id, input_id, answer)
+            record = repository.answer_run_input(
+                scope.workspace_id, run_id, input_id, answer,
+                snapshot=snapshot_step if payload.step_reference else None,
+            )
         except RepositoryConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
