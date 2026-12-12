@@ -46,6 +46,7 @@ import { ConversationStarters, StudioWelcome } from "@/features/studio/studio-we
 import entryStyles from "./studio-entry.module.css";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
 import { TaskProposalPanel } from "@/features/studio/tasks/task-proposal-panel";
+import { ProposalComposer, ProposalSummary } from "@/features/studio/tasks/proposal-conversation";
 import { ATTACHMENT_ACCEPT, ComposerAttachmentTray, useComposerAttachments, type AttachmentValidationIssue } from "@/features/studio/attachments";
 import { pairedAnswerId, pairedRevisionId } from "./message-source-selection";
 import { DraftExcerpts } from "./message-excerpts";
@@ -454,6 +455,8 @@ export function StudioView({
     ? t("Answer the question above or choose to skip")
     : state.phase === "waiting_for_approval"
     ? t("Resolve approval before sending another message")
+    : composerMode === "plan" && hasProposal && proposal.draft
+    ? (locale === "zh" ? "查看当前计划" : "Review current plan")
     : composerMode === "plan"
     ? (locale === "zh" ? "生成任务计划" : "Generate task plan")
     : t(blocked ? "Agent is running" : "Send message");
@@ -1002,6 +1005,7 @@ export function StudioView({
   }
 
   async function createTaskFromPrompt() {
+    if (hasProposal && proposal.draft) { openTaskCanvas(); return; }
     const value = prompt.trim();
     if (modelBlockReason || draft.questionRevision || draft.webSource || hasCitations || draft.passagePointer || !value || activeTask || taskSession.busy || blocked || planning || confirmingPlan) return;
     if (selectedReference) { setDocumentReferenceError("Document references are available in Chat, not in a Task or plan."); return; }
@@ -1036,7 +1040,7 @@ export function StudioView({
     promptRef.current?.focus();
   }
 
-  const confirmationBlocked = Boolean(hasCitations || draft.passagePointer || activeTask || blocked || taskSession.busy);
+  const confirmationBlocked = Boolean(proposal.refinement || proposal.requestText?.trim() || hasCitations || draft.passagePointer || activeTask || blocked || taskSession.busy);
   async function confirmPlan() {
     if (!proposal.draft || confirmationRef.current || confirmationBlocked) return;
     const viewScope = viewScopeRef.current;
@@ -1225,6 +1229,11 @@ export function StudioView({
   const blankConversation = !activeThreadId && !state.turns.length && !hasProposal && !taskSession.task;
   const simpleDraft = !mediaPanel && !draft.voiceReviews.length && !draft.messages.length && !draft.citations.length
     && !draft.passagePointer && !selectedReference && !draft.missingPointers.length && !draft.missingSources.length;
+  const planConversation = hasProposal && !activeTask && !taskDestination;
+  const planComposer = planConversation && proposal.draft && composerMode === "plan" && simpleDraft && !pendingRequest &&
+    !draft.questionRevision && !draft.webSource && !attachmentController.items.length && prompt.trim() === proposal.goal;
+  const planModel = proposal.model ? modelProfiles.find(item => item.model === proposal.model &&
+    item.provider === (proposal.profile.provider_override ?? binding?.provider))?.label ?? proposal.model : composerModelLabel;
   const entryLayout = blankConversation && simpleDraft && !canvasOpen && !state.error
     && !waitingForHistory && state.phase !== "loading";
   const assistantName = explicitAssistant || !agent.is_chat_default
@@ -1337,7 +1346,7 @@ export function StudioView({
             emptyState={waitingForHistory && state.phase === "error" ? <ConnectionNotice phase="history" onRetry={() => {
               timelineRef.current?.focus({ preventScroll: true });
               void session.refresh();
-            }} /> : taskSession.task ? <div className="task-conversation-start">
+            }} /> : planConversation ? <ProposalSummary proposal={proposal} onOpen={openTaskCanvas} /> : taskSession.task ? <div className="task-conversation-start">
               <div className="user-turn"><div className="user-message"><small>{locale === "zh" ? "任务目标" : "Task goal"}</small><p>{taskSession.task.goal}</p></div></div>
               {inlineTaskStatus}
             </div> : waitingForHistory || state.phase === "loading" ? <div className="panel-loading" role="status"><span className="micro-loader" />{locale === "zh" ? "正在打开对话…" : "Opening conversation…"}</div> : entryLayout || branchOrigin ? false : welcome}
@@ -1391,6 +1400,8 @@ export function StudioView({
           >{showJumpToLatest && latestTurn && <LatestReplyUpdate key={turnKey} id="desktop-latest-update" turn={latestTurn} zh={locale === "zh"} />}
             <ArrowDown size={14} aria-hidden="true" />{t("Back to latest")}</button>}
           {state.turns.length > 0 && inlineTaskStatus}
+          {planComposer ? <ProposalComposer proposal={proposal} model={planModel} onOpen={openTaskCanvas}
+            busy={confirmingPlan} onChat={() => setComposerMode("chat")} /> : <>
           <div className={clsx("composer studio-composer", pendingRequest && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
             {liveVoiceAvailable && mediaPanel?.type === "live" && mediaPanel.origin.key === draftKey && <LiveVoicePanel
               ensureThread={session.ensureThread}
@@ -1572,6 +1583,7 @@ export function StudioView({
               setPrompt(value);
               promptRef.current?.focus();
             }} />}
+          </>}
         </div>
       </section>
       </TaskQuoteContext.Provider>
@@ -1597,7 +1609,9 @@ export function StudioView({
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
             <ReplyQuoteContext.Provider value={taskQuoteActions}>
-              {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
+              {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan}
+                confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()}
+                onClose={() => { proposal.cancel(); closeCanvas(); }} /> : <TaskCanvas
                 session={canvasSession.state}
                 landing={taskLanding}
                 onOpenArtifact={taskReader.open}

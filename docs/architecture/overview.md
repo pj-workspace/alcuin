@@ -341,7 +341,23 @@ At startup the coordinator defers recovery of a Task with a live dispatch lease.
 
 `POST /v1/threads/{thread_id}/task-plan-proposals` accepts a goal and optional model controls, and returns an ephemeral proposal with 1–8 editable sequential steps plus the effective model and reasoning effort. The service checks Workspace ownership and `run:create`, resolves the pinned Agent instructions and authorized Rules/Skills/preferences, and lists only available bound tools as planning context. A separate capability-free instance of the existing provider adapter generates the JSON under input, output, and total-time bounds. It neither creates a Task nor persists a Run, message, or reasoning trace; it does not retrieve conversation history or execute tools. The operator must submit the reviewed steps through Task creation and explicitly start execution. Missing credentials return 503, invalid provider output returns 502, and planning timeout returns 504; manual plans remain available. Dynamic replanning and autonomous assignment remain roadmap work.
 
-New `task.created` and `task.plan.updated` events preserve the canonical goal and complete step title, description, and position snapshots, so confirmed plan content remains reconstructable after later edits. These fields are additive; historical events are not backfilled. Step attempts link to Runs, whose tool, citation, and Artifact events supply execution evidence. Proposal generation remains ephemeral: the original model draft, the changes made before confirmation, and authenticated editor attribution are not recorded by this plan snapshot feature.
+To revise a proposal, the same endpoint accepts an optional `refinement` containing
+an `instruction` (1–2,000 characters after trimming) and `steps` (1–8 current
+title/description pairs). The goal remains a top-level field controlled by the
+operator. The planner passes the complete draft and instruction as JSON in the
+user message. It rejects over-budget input before contacting the provider. The
+model can return steps only. A refinement has no Task ID and cannot change a
+running or paused Task.
+
+Studio keeps a suggestion separate from the editable draft. It derives change
+labels locally from the two sequences and shows the proposed order, old text
+and removals for review. These labels are presentation hints. They are never
+used as step identities or sent to the executor. Applying replaces the draft
+steps as a unit. A single undo snapshot survives until another suggestion is
+applied or the operator manually edits the draft. Closing the plan or leaving
+the thread invalidates outstanding requests and clears these temporary records.
+
+New `task.created` and `task.plan.updated` events preserve the canonical goal and complete step title, description, and position snapshots, so confirmed plan content remains reconstructable after later edits. Step attempts link to Runs, whose tool, citation, and Artifact events supply execution evidence. The snapshot does not retain the original model draft, pre-confirmation instructions or authenticated editor attribution. Historical events are not backfilled.
 
 A Task result records `summary_run_id` for the step that supplied its final summary. Each step summary resolves inline citations against its own Run. Studio validates the saved Run against the original step's attempts. Older snapshots need a unique matching summary to attribute the final text. An evidence row pairs its persisted citation event with the Run from that attempt. Both readers use the existing thread-scoped retrieval and passage endpoints, including their permission checks. For Task retrievals the origin record identifies the original task goal and step title.
 

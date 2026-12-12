@@ -1,10 +1,17 @@
 "use client";
 
-import type { TaskPlanProposalRequest, Thread } from "@alcuin/contracts";
+import type { TaskPlanProposal, TaskPlanProposalRequest, Thread } from "@alcuin/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
+import { planChanges, type PlanChange } from "./plan-changes";
 import type { TaskPlanDraft } from "./task-session-reducer";
+
+type Profile = Omit<TaskPlanProposalRequest, "goal" | "refinement">;
+type Refinement = { instruction: string } & (
+  | { phase: "editing" | "pending" | "error" | "same" }
+  | { phase: "preview"; result: TaskPlanProposal; changes: PlanChange[] }
+);
 
 type ProposalState = {
   scope: { agentId?: string; threadId: string | null } | null;
@@ -13,8 +20,15 @@ type ProposalState = {
   goal: string;
   model: string | null;
   error: string | null;
-  profile: Omit<TaskPlanProposalRequest, "goal">;
+  profile: Profile;
+  requestText?: string;
+  refinement?: Refinement;
+  undo?: { draft: TaskPlanDraft; instruction: string; profile: Profile; model: string | null };
 };
+
+function suggestedSteps(result: TaskPlanProposal) {
+  return result.steps.map((step, ordinal) => ({ ...step, id: `proposal:${ordinal}`, ordinal }));
+}
 
 const emptyState: ProposalState = { scope: null, phase: "idle", draft: null, goal: "", model: null, error: null, profile: {} };
 
@@ -51,7 +65,7 @@ export function useTaskProposal({ agentId, threadId, ensureThread }: {
     return () => { mountedRef.current = false; requestRef.current?.controller.abort(); };
   }, []);
 
-  const generate = useCallback(async (goal: string, profile: Omit<TaskPlanProposalRequest, "goal"> = {}) => {
+  const generate = useCallback(async (goal: string, profile: Profile = {}) => {
     const value = goal.trim();
     if (!value || !scopeRef.current.agentId) return;
     requestRef.current?.controller.abort();
@@ -78,7 +92,7 @@ export function useTaskProposal({ agentId, threadId, ensureThread }: {
         scope: { agentId: request.agentId, threadId: thread.id },
         phase: "review", goal: result.goal, model: result.model, error: null,
         profile: { provider_override: profile.provider_override, model_override: result.model, reasoning_effort: result.reasoning_effort },
-        draft: { goal: result.goal, steps: result.steps.map((step, ordinal) => ({ ...step, id: `proposal:${ordinal}`, ordinal })) },
+        draft: { goal: result.goal, steps: suggestedSteps(result) },
       });
     } catch (error) {
       if (!isCurrent()) return;
@@ -97,9 +111,70 @@ export function useTaskProposal({ agentId, threadId, ensureThread }: {
     draft: { goal: current.goal, steps: [{ id: "manual:0", ordinal: 0, title: "", description: "" }] },
   })), []);
 
+  // The proposal stays intact until the operator accepts the entire suggested
+  // sequence. Never reuse a request, draft or undo snapshot in a different chat.
+  function editRequest(instruction?: string) {
+    if (state.refinement?.phase === "pending") {
+      requestRef.current?.controller.abort();
+      requestRef.current = null;
+    }
+    setState(current => ({
+      ...current, refinement: { phase: "editing", instruction: instruction ?? current.refinement?.instruction ?? current.requestText ?? "" },
+    }));
+  }
+
+  async function previewChanges() {
+    const { draft, scope, refinement, profile } = state;
+    const instruction = (refinement?.instruction ?? state.requestText)?.trim();
+    if (!draft || !scope?.threadId || !instruction || requestRef.current || refinement?.phase === "preview") return;
+    const request = { ...scope, controller: new AbortController(), creating: false };
+    requestRef.current = request;
+    function show(next: Refinement) {
+      if (request.controller.signal.aborted || request !== requestRef.current || !mountedRef.current) return;
+      setState(current => current.draft === draft ? { ...current, refinement: next } : current);
+    }
+    show({ phase: "pending", instruction });
+    try {
+      const result = await alcuinApi.proposeTaskPlan(scope.threadId, {
+        ...profile, goal: draft.goal.trim(),
+        refinement: { instruction, steps: draft.steps.map(({ title, description }) => ({ title, description })) },
+      }, request.controller.signal);
+      const changes = planChanges(draft.steps, result.steps);
+      show(changes.every(change => change.kind === "unchanged")
+        ? { phase: "same", instruction }
+        : { phase: "preview", instruction, result, changes });
+    } catch {
+      show({ phase: "error", instruction });
+    } finally {
+      if (request === requestRef.current) requestRef.current = null;
+    }
+  }
+
+  function applyChanges() {
+    setState(current => {
+      const { draft, refinement, model, profile } = current;
+      if (!draft || refinement?.phase !== "preview") return current;
+      const { result, instruction } = refinement;
+      return {
+        ...current, draft: { ...draft, steps: suggestedSteps(result) }, refinement: undefined, requestText: undefined,
+        model: result.model, profile: { ...profile, model_override: result.model, reasoning_effort: result.reasoning_effort },
+        undo: { draft, instruction, model, profile },
+      };
+    });
+  }
+
   return {
     ...state, generate, cancel, writeManually,
-    changeDraft: (draft: TaskPlanDraft) => setState((current) => ({ ...current, draft })),
+    editRequest, previewChanges, applyChanges,
+    canRefine: Boolean(state.scope?.threadId && state.draft?.goal.trim() && state.draft.steps.every(step => step.title.trim())),
+    setRequestText: (requestText: string) => setState(current => ({ ...current, requestText })),
+    discardChanges: () => setState(current => ({ ...current, refinement: undefined, requestText: undefined })),
+    undoChanges: () => setState(current => {
+      if (!current.undo || current.refinement) return current;
+      const { draft, model, profile } = current.undo;
+      return { ...current, draft, model, profile, undo: undefined };
+    }),
+    changeDraft: (draft: TaskPlanDraft) => setState(current => current.refinement ? current : { ...current, draft, undo: undefined }),
   };
 }
 

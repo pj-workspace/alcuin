@@ -550,6 +550,34 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     )
 
 
+def reading_club_plan(messages: list[dict[str, Any]]) -> str | None:
+    """A deterministic example for the draft-only planning protocol."""
+    if not any(
+        message.get("role") == "system" and "You draft a task plan" in str(message.get("content"))
+        for message in messages
+    ):
+        return None
+    prompt = str(messages[-1].get("content"))
+    if "读书会" not in prompt:
+        return None
+    if prompt.startswith("{"):
+        draft = json.loads(prompt)["refinement"]
+        steps = draft["steps"]
+        if "核对" in draft["instruction"] and len(steps) == 3:
+            steps = [
+                steps[0],
+                {"title": "核对信息来源", "description": "逐项检查日期和出处，把暂时无法核实的信息单独列出。"},
+                {**steps[1], "description": "把已核实的信息写成一页简报，文末列出引用来源。"},
+            ]
+    else:
+        steps = [
+            {"title": "梳理活动信息", "description": "整理本期书目、活动时间和参与方式。"},
+            {"title": "起草读书会简报", "description": "写一份简报，介绍本期阅读主题和活动安排。"},
+            {"title": "准备海报文案", "description": "从简报中提炼一句活动宣传语。"},
+        ]
+    return json.dumps({"steps": steps}, ensure_ascii=False)
+
+
 @app.post("/v1/chat/completions", include_in_schema=False)
 async def chat_completions_fixture(request: Request) -> StreamingResponse:
     """Deterministic OpenAI-compatible stream that still exercises Alcuin's real tool loop."""
@@ -601,7 +629,11 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
             event = provider_tool_call("ops_search_incidents", {"query": prompt[:120]})
 
     async def stream() -> AsyncIterator[str]:
-        if event:
+        plan = reading_club_plan(messages)
+        if plan:
+            chunk = {"choices": [{"delta": {"content": plan}}]}
+            yield f"data: {json.dumps(chunk)}\n\n"
+        elif event:
             yield f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
         else:
             # Commit the final answer before streaming its body, just as the
