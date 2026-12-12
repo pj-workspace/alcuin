@@ -109,6 +109,39 @@ export function hasUnresolvedPortableCitations(content: string, sources: Citatio
   return referencesInMarkdown(content).references.some((reference) => !portableSource(reference.href, sources));
 }
 
+/** A single-step preview uses local numbers. Only the downloaded document can
+ * number the sources across all steps. No source excerpts or private locators. */
+export function stepReportPreview(content: string, sources: CitationSource[], zh: boolean) {
+  const { references, definitions } = referencesInMarkdown(content);
+  const used = new Map<string, number>();
+  const cited: { title: string; url: string | null; detail: string }[] = [];
+  const edits = references.map(({ start, end, href, label }) => {
+    const source = portableSource(href, sources);
+    if (!source) return { start, end, text: zh ? "（来源无法核对）" : " (source unavailable)" };
+    if (!used.has(source.key)) {
+      used.set(source.key, used.size + 1);
+      const title = source.kind === "human_answer" ? (zh ? "已确认的回答" : "Confirmed answer")
+        : source.kind === "conversation_message" ? (zh ? "此前的对话" : "Earlier conversation")
+        : source.title && source.title !== source.locator ? source.title
+        : source.publisher || (zh ? "引用来源" : "Source");
+      const url = source.kind === "web" ? source.url : null;
+      const detail = url ? new URL(url).hostname : citationPageLabel(source, zh);
+      cited.push({ title, url, detail: title !== detail ? detail : "" });
+    }
+    const name = label && source.kind !== "human_answer" && !isInternalCitationUrl(label) &&
+      !source.ids.includes(label) ? escapeLabel(label) + " " : "";
+    return { start, end, text: name + "\\[" + used.get(source.key) + "\\]" };
+  });
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const edit of [...edits, ...definitions].sort((a, b) => a.start - b.start)) {
+    parts.push(content.slice(cursor, edit.start), edit.text);
+    cursor = edit.end;
+  }
+  parts.push(content.slice(cursor));
+  return { markdown: parts.join(""), cited };
+}
+
 /** Resolve evidence only for the copied Run; an unavailable history is not fabricated. */
 export async function resolvePortableCitationMarkdown({ content, events, runId, locale = "en", loadSources }: {
   content: string;

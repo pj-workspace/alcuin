@@ -5,7 +5,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { collectCitationSources } from "./citation-model.ts";
 import { reviewMarkers, reviewSelection } from "./citation-selection.ts";
-import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, replyPickerSource, resolvePortableCitationMarkdown } from "./portable-citations.ts";
+import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, replyPickerSource, resolvePortableCitationMarkdown, stepReportPreview } from "./portable-citations.ts";
 
 function event(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `citation-${sequence}`, type: "citation.created", run_id: "run-copy", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
@@ -15,6 +15,17 @@ const webSources = collectCitationSources([
   event(1, { citation_id: "s1", locator: "https://example.com/reports/annual_(2026)#summary", label: "Annual report" }),
   event(2, { citation_id: "s2", locator: "https://example.com/second", label: "Second source" }),
 ]);
+
+test("step report previews show only cited titles in reading order, never private excerpts", () => {
+  const sources = [...webSources, { ...webSources[0], key: "answer", kind: "human_answer" as const, ids: ["s3"],
+    title: "Private prompt", snippet: "User answer", locator: "answer://private", url: null }];
+  const { markdown, cited } = stepReportPreview("**A** [[cite:s2]] [[cite:s3]] [[cite:s2]] `[[cite:s1]]` [[cite:missing]]", sources, true);
+  assert.deepEqual(cited, [
+    { title: "Second source", detail: "example.com", url: "https://example.com/second" },
+    { title: "已确认的回答", detail: "", url: null },
+  ]);
+  assert.equal(markdown, "**A** \\[1\\] \\[2\\] \\[1\\] `[[cite:s1]]` （来源无法核对）");
+});
 
 test("quote selection maps whole citation numbers to saved Unicode offsets across repeated text", () => {
   const raw = "原🌙文\r\n甲[[cite:s2]]甲[[cite:s1]][[cite:s2]]";

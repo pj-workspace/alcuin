@@ -83,12 +83,13 @@
 .task-canvas-progress strong { color: var(--ink); font-size: 14px; }
 .task-canvas-progress i { height: 3px; overflow: hidden; border-radius: 4px; background: var(--line-soft); }
 
-.task-canvas-tabs { height: 42px; display: flex; align-items: end; gap: 2px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); }
-.task-canvas-tabs button { position: relative; height: 35px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; color: var(--muted); background: transparent; font-size: 10.5px; font-weight: 620; transition: color var(--task-motion-fast) ease; }
-.task-canvas-tabs button::after { content: ""; position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ultramarine); transform: scaleX(0); transform-origin: center; transition: transform var(--task-motion-base) var(--task-ease-out); }
-.task-canvas-tabs button.active { color: var(--ink); }
-.task-canvas-tabs button.active::after { transform: scaleX(1); }
-.task-canvas-tabs button > span { min-width: 17px; height: 17px; display: grid; place-items: center; border-radius: 8px; color: var(--faint); background: var(--panel); font-size: 8px; }
+.task-canvas-tabs { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--line-soft); }
+.task-canvas-tabs nav { display: flex; align-self: stretch; min-width: 0; gap: 2px; }
+.task-canvas-tabs nav button { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; color: var(--muted); background: transparent; font-size: 13px; font-weight: 540; transition: color var(--task-motion-fast) ease; white-space: nowrap; }
+.task-canvas-tabs nav button::after { content: ""; position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ultramarine); transform: scaleX(0); transform-origin: center; transition: transform var(--task-motion-base) var(--task-ease-out); }
+.task-canvas-tabs nav button.active { color: var(--ink); }
+.task-canvas-tabs nav button.active::after { transform: scaleX(1); }
+.task-canvas-tabs nav button > span { min-width: 17px; height: 17px; padding-inline: 3px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); background: var(--panel); font-size: 11px; font-variant-numeric: tabular-nums; }
 .task-canvas-error { display: flex; align-items: center; gap: 8px; margin: 12px 16px 0; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--danger) 22%, var(--line)); border-radius: 8px; color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); font-size: 10px; animation: task-notice-enter var(--task-motion-base) var(--task-ease-out) both; }
 .task-canvas-error span { min-width: 0; flex: 1; }
 .task-canvas-error button { border: 0; color: inherit; background: transparent; font-size: 9px; font-weight: 700; }
@@ -260,7 +261,7 @@
   .task-inline-progress > span,
   .task-canvas-progress i > span,
   .task-inline-chevron,
-  .task-canvas-tabs button::after,
+  .task-canvas-tabs nav button::after,
   .task-control,
   .task-plan-toolbar button,
   .task-add-step,
@@ -289,6 +290,9 @@
 /* Size the plan against its own canvas, which can be narrow on a wide screen. */
 .task-canvas { container: task-canvas / inline-size; }
 @container task-canvas (max-width: 360px) {
+  .task-canvas-tabs { padding-inline: 6px; }
+  .task-canvas-tabs nav button { padding-inline: 6px; gap: 4px; }
+  .task-canvas-tabs nav button svg { display: none; }
   .task-canvas-header { gap: 10px; padding-block: 12px; }
   .task-canvas-progress { width: 54px; }
   .task-canvas-heading h2 { text-wrap: balance; overflow-wrap: anywhere; }
@@ -303,8 +307,6 @@
   .task-step-row button { min-height: 44px; }
   .task-step-copy strong { font-size: 13px; }
   .task-step-copy > span, .task-step-description { font-size: 12px; }
-  .task-canvas-tabs { height: 44px; }
-  .task-canvas-tabs button { height: 44px; font-size: 12px; }
   .task-step-detail .agent-question-options {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));

@@ -20,6 +20,7 @@ import { remainingTaskEvidence, taskDocuments, type OpenTaskArtifact } from "./t
 import { TaskDocumentList } from "./task-document-list";
 import { TaskPlanEditor } from "./task-plan-editor";
 import { TaskResult } from "./task-result";
+import { TaskReport } from "./task-report";
 import { answerStepLabel } from "./task-result-model";
 import type { TaskPlanDraft, TaskSessionState } from "./task-session-reducer";
 import { TaskStepDetail } from "./task-step-detail";
@@ -235,11 +236,15 @@ export function TaskCanvas({
         </div>
       </header>
 
-      <nav className="task-canvas-tabs" role="tablist" aria-label={copy.taskActivity}>
-        <button type="button" role="tab" aria-selected={tab === "plan"} className={clsx(tab === "plan" && "active")} onClick={() => setTab("plan")}><ListChecks size={13} />{copy.plan}<span>{task.plan.steps.length}</span></button>
-        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{documents.length + remainingEvidence.length + extraQuestions.length + receipts.length + guidance.length}</span></button>
-        <button type="button" role="tab" aria-selected={tab === "result"} className={clsx(tab === "result" && "active")} onClick={() => setTab("result")}><FileOutput size={13} />{copy.result}</button>
-      </nav>
+      <div className="task-canvas-tabs">
+        <nav role="tablist" aria-label={copy.taskActivity}>
+          <button type="button" role="tab" aria-selected={tab === "plan"} className={clsx(tab === "plan" && "active")} onClick={() => setTab("plan")}><ListChecks size={13} />{copy.plan}<span>{task.plan.steps.length}</span></button>
+          <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{documents.length + remainingEvidence.length + extraQuestions.length + receipts.length + guidance.length}</span></button>
+          <button type="button" role="tab" aria-selected={tab === "result"} className={clsx(tab === "result" && "active")} onClick={() => setTab("result")}><FileOutput size={13} />{copy.result}</button>
+        </nav>
+        {tab === "result" && !review.reader && <TaskReport
+          key={JSON.stringify([task.workspace_id, task.thread_id, task.id, task.plan.id])} task={task} replies={review.replies} />}
+      </div>
 
       {session.error && (
         <div className="task-canvas-error" role="alert">
