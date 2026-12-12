@@ -362,7 +362,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
         ):
             event = provider_tool_call(
                 "ops_update_ticket",
-                {"ticket_id": "INC-104", "status": "monitoring"},
+                {"ticket_id": "INC-105" if "inc-105" in prompt else "INC-104", "status": "monitoring"},
             )
         elif (
             any(term in prompt for term in ("web", "public", "联网"))

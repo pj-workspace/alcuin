@@ -778,7 +778,17 @@ pre.artifact-plain-content { padding: 14px; overflow: auto; border: 1px solid va
 .embed-events { display: flex; align-items: center; gap: 8px; margin: 0 clamp(25px, 3.5vw, 52px) 40px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }.embed-events > div { margin-right: auto; }.embed-events h2 { margin: 0; font-size: 10px; }.embed-events p { margin: 2px 0 0; color: var(--muted); font-size: 8px; }.embed-events code { padding: 5px 7px; border: 1px solid var(--line-soft); border-radius: 6px; color: var(--ultramarine); background: var(--surface-strong); font-size: 7.5px; }
 
 .toast { position: fixed; z-index: 120; right: 22px; bottom: max(22px, env(safe-area-inset-bottom)); max-width: min(28rem, calc(100vw - 44px)); padding: 10px 13px; border: 1px solid var(--line); border-radius: 9px; color: var(--surface-strong); background: var(--ink); box-shadow: var(--shadow); font-size: 13px; line-height: 1.5; animation: toast-in 180ms ease-out; }.toast-error { background: var(--danger); }
-@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+.studio-layout > .toast {
+  inset: max(8px, env(safe-area-inset-top)) auto auto 50%;
+  translate: -50% 0;
+  pointer-events: none;
+  width: max-content;
+  padding: 8px 14px;
+  border-radius: 12px;
+  animation-name: studio-toast-in;
+}
+@keyframes studio-toast-in { from { opacity: 0; transform: translateY(-5px); } }
+@media (prefers-reduced-motion: reduce) { .toast, .studio-layout > .toast { animation: none; } }
 .panel-empty { display: grid; justify-items: center; place-content: center; text-align: center; }.panel-empty h3 { margin: 10px 0 4px; font-family: var(--font-serif); font-size: 22px; font-weight: 400; }.panel-empty p { margin: 0; color: var(--muted); }
 
 /* Agent foundation: declarative Skills, Rules, preferences, and per-thread context. */

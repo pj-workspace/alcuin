@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExecutionEvent, TaskApproval } from "@alcuin/contracts";
 import { approvalDraftKey, createApprovalDrafts, reasonLimit } from "./approval-draft.ts";
-import { approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields, taskApprovalRecord } from "./approval-model.ts";
+import { actionFields, approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields, taskApprovalRecord } from "./approval-model.ts";
 
 const event = (sequence: number, type: string, payload: Record<string, unknown>): ExecutionEvent => ({ id: `e${sequence}`, run_id: "run1", sequence, type, payload, timestamp: "2026-09-22T01:00:00Z" });
 const required = event(1, "approval.required", { approval_id: "a1", tool: "records.update", call_id: "call1", arguments: { record_id: "R-1", status: "ready" } });
@@ -172,4 +172,52 @@ test("approval draft retention bounds both reason length and the number of reque
   assert.equal(drafts.read(key(0)).length, reasonLimit);
   assert.equal(drafts.read(key(1)), "");
   assert.equal(drafts.read(key(32)), "new");
+});
+
+test("a new proposal compares only a linked denial from this run and tool", () => {
+  const first = event(1, "approval.required", { ...required.payload, can_correct: true,
+    display_arguments: { id: "R-1", amount: 0, old: "A" }, arguments_partial: false });
+  const denial = event(2, "approval.decided", { approval_id: "a1", decision: "denied", correction: "Use R-2", note: "For review" });
+  const next = event(4, "approval.required", { ...required.payload, approval_id: "a2", corrected_from_approval_id: "a1",
+    display_arguments: { id: "R-2", amount: 0, active: false }, arguments_partial: false });
+  const [original, proposal] = approvalRecords([next, denial, first], "waiting_for_approval");
+  assert.equal(original.correction, "Use R-2");
+  assert.equal(original.note, "For review");
+  assert.equal(proposal.state, "pending");
+  assert.equal(proposal.revision?.instruction, "Use R-2");
+  assert.deepEqual(actionFields(proposal, "en"), [
+    { key: "id", label: "id", value: "R-2", before: "R-1", change: "changed" },
+    { key: "amount", label: "amount", value: "0" },
+    { key: "active", label: "active", value: "false", change: "added" },
+    { key: "old", label: "old", before: "A", change: "removed" },
+  ]);
+  const from = (other: ExecutionEvent) => approvalRecords([first, denial, other], "waiting_for_approval")[1].revision;
+  assert.equal(from({ ...next, run_id: "elsewhere" }), undefined);
+  for (const patch of [{ tool: "another" }, { corrected_from_approval_id: null }, { task_id: "t" },
+    { source: "extension.ui_block" }, { corrected_from_approval_id: "a3" }]) {
+    assert.equal(from({ ...next, payload: { ...next.payload, ...patch } }), undefined);
+  }
+  assert.equal(approvalRecords([first, denial, event(3, "approval.required", { approval_id: "intervening" }),
+    next], "waiting_for_approval")[2].revision, undefined);
+  assert.equal(approvalRecords([first, { ...denial, sequence: 5 }, next], "waiting_for_approval")[1].revision, undefined);
+  assert.equal(approvalRecords([first, { ...decided, payload: { ...decided.payload, correction: "bad" } },
+    next], "waiting_for_approval")[1].revision, undefined);
+});
+
+test("partial previews compare known values only and never guess additions or removals", () => {
+  const first = event(1, "approval.required", { ...required.payload, can_correct: true, display_arguments: { id: "A", name: "old" } });
+  const decision = event(2, "approval.decided", { approval_id: "a1", decision: "denied", correction: "Change target" });
+  const next = event(3, "approval.required", { ...required.payload, approval_id: "a2", corrected_from_approval_id: "a1",
+    display_arguments: { id: "B", status: "verified" }, arguments_partial: false });
+  const proposal = approvalRecords([first, decision, next], "waiting_for_approval")[1];
+  assert.equal(proposal.revision?.partial, true);
+  assert.deepEqual(actionFields(proposal, "en"), [
+    { key: "id", label: "id", value: "B", before: "A", change: "changed" },
+    { key: "status", label: "status", value: "verified" },
+  ]);
+  assert.equal(approvalRecords([first], "waiting_for_approval")[0].canCorrect, true);
+  for (const patch of [{ task_id: "t" }, { source: "extension.ui_block" }, { can_correct: "yes" }]) {
+    const record = approvalRecords([{ ...first, payload: { ...first.payload, ...patch } }], "waiting_for_approval")[0];
+    assert.equal(record.canCorrect, undefined);
+  }
 });

@@ -1,4 +1,4 @@
-// Reasons are private to the open page. Never retain the action payload or a receipt.
+// Drafts stay on the open page. Never retain the action payload or a receipt.
 const capacity = 32;
 export const reasonLimit = 500;
 
@@ -32,3 +32,5 @@ export function createApprovalDrafts() {
 }
 
 export const approvalDrafts = createApprovalDrafts();
+// Keep model-bound instructions separate from notes saved only in the record.
+export const correctionDrafts = createApprovalDrafts();

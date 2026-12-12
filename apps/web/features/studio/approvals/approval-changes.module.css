@@ -1,0 +1,25 @@
+.editor { min-width: 0; flex: 1 0 100%; scroll-margin-block: 20px; }
+.editor label { font-weight: 550; color: var(--ink); }
+.editor textarea { display: block; line-height: 1.55; }
+.editor small { font-size: 12px; line-height: 1.55; margin-block: 8px 12px; }
+.editor > div { align-items: center; flex-wrap: wrap; }
+.count { color: var(--muted); font-size: 12px; margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.summary { font-size: 12px; line-height: 1.5; color: var(--muted); margin-top: 8px; }
+.difference {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  vertical-align: top;
+  color: var(--ultramarine);
+}
+.difference > * { min-width: 0; overflow-wrap: anywhere; }
+.difference strong { font-weight: 560; }
+.difference svg { flex: none; }
+.previous { color: var(--muted); }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .editor { animation: open 180ms var(--ease-out); }
+  .difference strong { animation: open 200ms var(--ease-out); }
+  @keyframes open { from { opacity: 0; transform: translateY(4px); } }
+}

@@ -158,6 +158,10 @@ Moving between requests never submits a decision. If you start writing a reason,
 
 Choose **Review request** on a confirmation to compare the proposed change with your original message or the task goal and step. Expand a long message to read it in full. If some details are hidden, check the scope before you decide. **Back to confirmation** returns to your unsent reason.
 
+If the agent picked the wrong target, choose **Request changes** when available. Describe what to change and choose **Decline and send**. The original operation is declined. The agent receives your instruction in the same conversation. If it proposes another write, review it and decide again. For a revised proposal using the same tool, **Review request** shows your instruction and compares the visible values with the previous proposal.
+
+**Add a reason** saves a note in the decision record. It does not send instructions to the model. Unsent edits stay on the open page and clear on refresh.
+
 After you decide, **Action history** shows your choice and any matching execution receipt separately. Allowing an action does not guarantee it succeeded. A declined action ends at your decision.
 
 In a completed task, choose **View task result** and expand **Your answers and decisions**. If the task only involved questions or only involved confirmations, the heading names just that kind of record. You can check which questions you answered or skipped, why you allowed or declined an action, and whether an allowed action succeeded. Expand the action name to see any recorded details. **View reply** takes you to that step’s response. **Back to record** returns to your place without submitting anything.

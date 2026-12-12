@@ -59,6 +59,8 @@
 .content .tool bdi { font-family: ui-monospace, monospace; }
 .content .warning { align-items: center; color: var(--warning); }
 .history { padding: 18px 0; margin: 0; list-style: none; }
+.history:first-child { border-bottom: 1px solid var(--line-soft); }
+.content section:last-child { border-bottom: none; }
 .history li { display: grid; position: relative; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: baseline; gap: 4px 10px; font-size: 13px; }
 .history li:not(:last-child) { padding-bottom: 15px; }
 .history li:not(:last-child)::before { content: ""; position: absolute; background: var(--line); width: 1px; left: 7.5px; top: 21px; bottom: 1px; }
@@ -84,6 +86,11 @@
 @media (max-width: 370px) {
   .history li { grid-template-columns: 16px minmax(0, 1fr); }
   .history time { grid-column: 2; }
+}
+@media (max-height: 720px) {
+  .content section, .history { padding-block: 12px; }
+  .content dl > div { padding-block: 7px; }
+  .history li:not(:last-child) { padding-bottom: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .review, .sheet button { transition: none; }

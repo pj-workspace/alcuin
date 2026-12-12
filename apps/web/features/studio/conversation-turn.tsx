@@ -66,7 +66,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onReviseQuestion?: (runId: string, text: string) => void;
   onRewriteApplied: () => void;
   onOpenDocument: OpenReviewDocument;
-  onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
+  onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string, correction?: string) => Promise<void>;
   canvasApprovals?: readonly string[];
   canvasQuestions?: readonly string[];
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
@@ -167,7 +167,7 @@ export const ConversationTurn = memo(function ConversationTurn({
             const draftKey = approvalDraftKey(workspaceId, threadId, turn.runId!, record.id);
             return <ApprovalCard key={draftKey ?? JSON.stringify([workspaceId, turn.runId, record.id])} draftKey={draftKey} record={record} busy={busy}
               origin={!record.source && turn.confirmedInput ? { message: turn.confirmedInput } : undefined}
-              onDecision={(decision, note) => onDecision(turn.runId!, record.id, decision, note)} />;
+              onDecision={(decision, note, correction) => onDecision(turn.runId!, record.id, decision, note, correction)} />;
           })}
         </div>
       </article>

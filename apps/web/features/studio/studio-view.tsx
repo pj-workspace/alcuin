@@ -709,10 +709,10 @@ export function StudioView({
   };
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: string, duration = 4000) => {
     window.clearTimeout(toastTimer.current);
     setToast(message);
-    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+    toastTimer.current = window.setTimeout(() => setToast(null), duration);
   }, []);
   const beginQuestionRevision = useCallback((runId: string, text: string, model?: ComposerModel) => {
     if (stageScope.current !== draftKey) return;
@@ -1071,17 +1071,21 @@ export function StudioView({
     addFiles(event.dataTransfer.files);
   };
 
-  const onDecision = useCallback(async (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => {
+  const onDecision = useCallback(async (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => {
     const view = viewScopeRef.current;
     const pending = approvalsInFlight.current;
     if (view.key !== draftKey || pending.has(draftKey)) throw new Error(t("Unable to record your decision. Try again."));
     pending.add(draftKey);
     setBusyApprovals(new Set(pending));
     try {
-      await alcuinApi.decideApproval(runId, approvalId, decision, note);
+      await alcuinApi.decideApproval(runId, approvalId, decision, note, correction);
       if (viewScopeRef.current === view) await onRunCreated(runId);
       if (viewScopeRef.current.key === draftKey) await refreshThread();
-      if (viewScopeRef.current === view) showToast(t(decision === "approved" ? "Your permission was recorded" : "This action was declined"));
+      if (viewScopeRef.current === view) {
+        const message = correction ? "Action declined and changes requested"
+          : decision === "approved" ? "Your permission was recorded" : "This action was declined";
+        showToast(t(message), 2200);
+      }
     } catch (error) {
       // The server may have saved the decision before the connection failed.
       // Refresh first so the user cannot unknowingly submit it twice.

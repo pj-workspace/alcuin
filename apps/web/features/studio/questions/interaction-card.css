@@ -212,3 +212,17 @@
   font-variant-numeric: tabular-nums;
 }
 .interaction-card .action-fields :is(dt, dd) { overflow-wrap: anywhere; }
+.interaction-card .change-request-toggle {
+  color: var(--ultramarine);
+  font-weight: 500;
+}
+.interaction-card .unsent-change { flex-basis: 100%; margin-top: 0; }
+.interaction-card .action-correction { border-color: var(--ultramarine); }
+.interaction-card .action-confirmation-actions { flex-wrap: wrap; }
+.interaction-card .action-confirmation-actions .button { max-width: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .interaction-card .task-reason-toggle { transition: color 160ms ease; }
+}
+@media (hover: hover) {
+  .interaction-card .task-reason-toggle:hover { color: var(--ink); }
+}

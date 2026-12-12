@@ -50,7 +50,7 @@ export function ConversationTimeline({
   onReviseQuestion?: (runId: string, text: string) => void;
   onRewriteApplied: () => void;
   onOpenDocument: OpenReviewDocument;
-  onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => Promise<void>;
+  onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => Promise<void>;
   canvasApprovals?: ReadonlyMap<string, string[]>;
   canvasQuestions?: ReadonlyMap<string, string[]>;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;

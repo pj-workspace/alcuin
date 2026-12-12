@@ -6,7 +6,8 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
 import motion from "../attachments/attachment-dialog-motion.module.css";
-import { approvalPreviewTitle, argumentFields, type ApprovalRecord } from "./approval-model";
+import { actionFields, approvalPreviewTitle, type ApprovalRecord } from "./approval-model";
+import { ActionValue, ChangeSummary } from "./approval-changes";
 import styles from "./approval-review.module.css";
 
 export type ApprovalOrigin = { message: string } | { goal: string; step: string };
@@ -67,7 +68,8 @@ function ActionHistory({ record }: { record: ApprovalRecord }) {
       <Decision aria-hidden size={16} />
       <span>{allowed ? (zh ? "你允许了这一次操作" : "You allowed this once") : t("You declined this action")}</span>
       <Stamp date={record.decidedAt} />
-      {record.note && <p dir="auto">{record.note}</p>}
+      {record.note && <p dir="auto">{t("Your reason")} · {record.note}</p>}
+      {record.correction && <p dir="auto">{t("Your change request")} · {record.correction}</p>}
     </li>}
     {record.state !== "denied" && record.state !== "pending" &&
       <li data-stage="outcome" data-outcome={record.state}>
@@ -89,8 +91,7 @@ function ReviewSheet({ record, origin, trigger, onClose, title }: Props & {
   const { dialog, closing, close } = useAttachmentDialog(trigger, onClose);
   const labels = record.labels?.[locale];
   const action = labels?.title || approvalPreviewTitle(record.title, record.tool) || t("Action details");
-  const fields = argumentFields(record.arguments, labels?.fields);
-  const keys = Object.keys(record.arguments);
+  const fields = actionFields(record, locale);
   return <dialog ref={dialog} aria-labelledby={id} className={styles.sheet + " " + motion.dialog}
     data-closing={closing || undefined} data-approval-review={record.id}
     onCancel={event => { event.preventDefault(); close(); }}
@@ -102,9 +103,14 @@ function ReviewSheet({ record, origin, trigger, onClose, title }: Props & {
         <button type="button" onClick={close} aria-label={zh ? "关闭" : "Close"}><X size={18} aria-hidden /></button>
       </header>
       <div className={styles.content} tabIndex={0}>
+        {record.state !== "pending" && <ActionHistory record={record} />}
         {origin && "message" in origin ? <section>
           <h3>{zh ? "你的原话" : "Your message"}</h3>
           <OriginalText text={origin.message} />
+          {record.revision && <>
+            <h3>{t("Your change request")}</h3>
+            <OriginalText text={record.revision.instruction} />
+          </>}
         </section> : origin && "goal" in origin ? <section>
           <h3>{zh ? "任务目标" : "Task goal"}</h3>
           <OriginalText text={origin.goal} />
@@ -116,20 +122,25 @@ function ReviewSheet({ record, origin, trigger, onClose, title }: Props & {
             : record.source === "task" ? (zh ? "由任务步骤发起" : "Requested by a task step")
             : (zh ? "无法核对原消息" : "Original message unavailable")}</p>
         </section>}
+        {record.revision && !(origin && "message" in origin) && <section>
+          <h3>{t("Your change request")}</h3>
+          <OriginalText text={record.revision.instruction} />
+        </section>}
         <section>
           <h3>{t("Action details")}</h3>
           <p className={styles.action} dir="auto">{action}</p>
+          {record.revision && <ChangeSummary revision={record.revision} fields={fields} />}
           {fields.length > 0 && <dl>
-            {fields.map(({ label, value }, index) => <div key={keys[index]}>
-              <dt>{label}{labels?.fields?.[keys[index]] && label !== keys[index] && <code>{keys[index]}</code>}</dt>
-              <dd dir="auto">{value}</dd>
+            {fields.map(field => <div key={field.key} data-change={field.change}>
+              <dt>{field.label}{(record.revision || labels?.fields?.[field.key]) && field.label !== field.key && <code>{field.key}</code>}</dt>
+              <dd><ActionValue field={field} /></dd>
             </div>)}
           </dl>}
           {record.partial && <p className={styles.warning}><CircleAlert aria-hidden size={15} />
             {zh ? "部分操作内容无法显示。" : "Some action details are hidden."}</p>}
           {record.tool && <p className={styles.tool}>{zh ? "使用工具" : "Tool"} <bdi>{record.tool}</bdi></p>}
         </section>
-        <ActionHistory record={record} />
+        {record.state === "pending" && <ActionHistory record={record} />}
       </div>
       <footer>
         <button type="button" onClick={close}>{record.state === "pending"

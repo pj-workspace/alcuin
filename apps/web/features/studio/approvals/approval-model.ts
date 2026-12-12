@@ -14,6 +14,14 @@ export type ApprovalRecord = {
   state: ApprovalState;
   decision?: ApprovalDecision;
   note?: string;
+  canCorrect?: boolean;
+  correction?: string;
+  revision?: {
+    approvalId: string;
+    instruction: string;
+    previous: Record<string, unknown>;
+    partial: boolean;
+  };
   requestedAt?: string;
   decidedAt?: string;
   completedAt?: string;
@@ -46,6 +54,7 @@ export function approvalRecords(events: ExecutionEvent[], runStatus: RunStatus |
     .sort((a, b) => a.sequence - b.sequence);
   const required = interactions.filter(event => event.type === "approval.required" && typeof event.payload.approval_id === "string");
   const terminal = ["completed", "failed", "cancelled", "cancel_requested"].includes(runStatus);
+  const preceding = new Map<string, { record: ApprovalRecord; decided: number }>();
   return required.map(request => {
     const payload = request.payload;
     const record: ApprovalRecord = {
@@ -59,6 +68,19 @@ export function approvalRecords(events: ExecutionEvent[], runStatus: RunStatus |
       requestedAt: request.timestamp,
       state: "pending",
     };
+    const prior = preceding.get(request.run_id);
+    preceding.delete(request.run_id);
+    if (!record.source && payload.can_correct === true) record.canCorrect = true;
+    // A new proposal must refer to a specific refusal. Repeated tool and call
+    // names alone do not establish a connection to an earlier request.
+    if (!record.source && prior?.record.correction && prior.decided < request.sequence
+      && prior.record.id === payload.corrected_from_approval_id && prior.record.id !== record.id
+      && record.tool && prior.record.tool === record.tool) {
+      record.revision = {
+        approvalId: prior.record.id, instruction: prior.record.correction,
+        previous: prior.record.arguments, partial: prior.record.partial || record.partial,
+      };
+    }
     const decision = interactions.find(event => event.run_id === request.run_id && event.sequence > request.sequence
       && event.type === "approval.decided" && event.payload.approval_id === record.id
       && (!event.payload.call_id || event.payload.call_id === payload.call_id)
@@ -68,6 +90,11 @@ export function approvalRecords(events: ExecutionEvent[], runStatus: RunStatus |
       record.state = record.decision = decision.payload.decision;
       record.note = typeof decision.payload.note === "string" ? decision.payload.note : undefined;
       record.decidedAt = typeof decision.payload.decided_at === "string" ? decision.payload.decided_at : decision.timestamp;
+      if (record.decision === "denied" && !record.source && typeof decision.payload.correction === "string"
+        && decision.payload.correction.trim()) {
+        record.correction = decision.payload.correction;
+        preceding.set(request.run_id, { record, decided: decision.sequence });
+      }
     }
 
     // A legacy receipt without an approval ID is usable only for a unique call.
@@ -95,6 +122,40 @@ export function argumentFields(arguments_: Record<string, unknown>, labels?: Rec
     label: typeof labels?.[key] === "string" ? labels[key] : key.replace(/[_-]+/g, " "),
     value: typeof value === "string" ? value : JSON.stringify(value) ?? "",
   }));
+}
+
+export type ActionField = {
+  key: string;
+  label: string;
+  value?: string;
+  before?: string;
+  change?: "added" | "removed" | "changed";
+};
+
+export function actionFields(record: ApprovalRecord, locale: "en" | "zh"): ActionField[] {
+  const labels = record.labels?.[locale]?.fields;
+  const keys = Object.keys(record.arguments);
+  const current: ActionField[] = argumentFields(record.arguments, labels).map((field, index) => ({ ...field, key: keys[index] }));
+  if (!record.revision) return current;
+  const { previous, partial } = record.revision;
+  const oldKeys = Object.keys(previous);
+  const old = new Map(argumentFields(previous).map((field, index) => [oldKeys[index], field]));
+  for (const field of current) {
+    const prior = old.get(field.key);
+    if (!prior && !partial) field.change = "added";
+    if (prior && !Object.is(previous[field.key], record.arguments[field.key])) {
+      field.change = "changed";
+      field.before = prior.value;
+    }
+    old.delete(field.key);
+  }
+  // A missing field in a filtered preview may still be present in the action.
+  if (!partial) {
+    for (const [key, field] of old) {
+      current.push({ key, label: field.label, before: field.value, change: "removed" });
+    }
+  }
+  return current;
 }
 
 export function approvalPreviewTitle(title: string, tool: string): string | undefined {
