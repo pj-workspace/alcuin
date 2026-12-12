@@ -37,6 +37,17 @@ _PROTOCOL = (
 )
 
 
+def _plain_generated_title(text: str) -> str:
+    """Remove presentation markup from automatic titles only."""
+    title = text.strip()
+    if len(title.splitlines()) != 1:
+        return ""
+    title = re.sub(r"^#{1,6}\s+", "", title)
+    title = re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m[1] or m[2], title)
+    title = re.sub(r"^(?:对话标题|标题|(?:draft |chat )?title)\s*[:：]\s*", "", title, flags=re.I)
+    return title.strip().strip("\"'“”").strip()
+
+
 def fallback_title(seed: str) -> str:
     """A readable excerpt, without claiming that a model produced a summary."""
     clauses = re.split(r"[，。！？\n]", seed, maxsplit=1)
@@ -246,12 +257,13 @@ class ThreadTitleService:
                                     break
                                 elif event.type != EventType.REASONING_DELTA:
                                     raise ValueError("Unexpected title output")
-                    generated = "".join(parts).strip().strip("\"'“”")
+                    raw = "".join(parts)
+                    generated = _plain_generated_title(raw)
                     if (
                         completed
                         and generated
                         and len(generated) <= 48
-                        and "\n" not in generated
+                        and self._safe_text(raw)
                         and self._safe_text(generated)
                     ):
                         title = generated
