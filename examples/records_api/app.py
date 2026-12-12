@@ -533,6 +533,19 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     )
     calls = assistant_call.get("tool_calls") or []
     tool_name = str(calls[0].get("function", {}).get("name") or "") if calls else ""
+    if tool_name == "human_ask":
+        # The fixture should only acknowledge an excerpt that actually reached
+        # the resumed tool call, even if the same words appear in chat history.
+        envelope = json.loads(tool_message["content"])
+        reference = envelope.get("reply_reference") or {}
+        excerpt = reference.get("excerpt", "")
+        audience = envelope.get("answer", "")
+        if "提前十分钟到服务台登记" in excerpt and audience.startswith("管理层"):
+            return "给管理层的开放安排简报\n\n阅读室周五下午两点开放。请安排服务台提前十分钟开始办理登记。"
+        if "Register at the desk ten minutes beforehand." in excerpt and audience.startswith("Management"):
+            return "Brief for management\n\nThe reading room opens at 2 pm on Friday. Please staff the desk from 1:50 pm for registration."
+        if ARCHIVE_HOURS in excerpt and "[[cite:" in excerpt and audience == "Engineering":
+            return "For Engineering, I’ll use the Saturday schedule from the passage you selected."
     if tool_name == "human_ask" and ("cite my audience requirement" in last_user or "引用我的受众要求" in last_user):
         envelope = json.loads(tool_message["content"])
         for record in envelope.get("evidence", []):
