@@ -329,6 +329,8 @@ The Artifact API supports Workspace-scoped list/get, optimistic edits after the 
 
 `RunCitationRegistry` assigns exact `citation_id` values such as `s1` to bounded retrieved evidence and restores the registry on approval continuation. Reused evidence retains its source event identity, so separate selections from the same address can be cited individually. Tool messages carry IDs, locators, and snippets; `citation.created` persists their public metadata. `[[cite:s1]]` markers resolve only against the current Run. Studio opens source details from inline references, and Word exports use the same registry numbering and append used sources. Unknown or ambiguous references must not resolve to an invented source. Knowledge document/chunk metadata supports source inspection but does not imply a PDF page. Citation identity is not an automatic proof that a source entails every claim.
 
+### Planning and running a task
+
 `apps/api/tasks` orchestrates explicit sequential Steps above Runs. PostgreSQL persists Tasks, Plans, Attempts, links to Runs, checkpoint transitions, idempotent commands, and dispatch leases. Operator controls include pause/resume/cancel/retry and queue/steer/interrupt guidance. Completed Run boundaries are reconciled after restart; uncertain in-flight work pauses for operator verification instead of silently repeating external effects. Task creation persists `model_override` and `reasoning_effort`, validates them with the shared chat catalog policy, and revalidates them before each new Step Run. Default values use the Thread's pinned Agent definition. Multi-agent execution and distributed exactly-once scheduling are not implemented.
 
 Task snapshots expose the ordered `interventions` history alongside the legacy `pending_intervention` queue head. A new step attempt can claim one `queue` or `steer` message in submission order before linking a Run. Retries retain guidance for that same step. The submission step is independent of the recipient. A receipt records `target_step_id` and `target_attempt_id` at assignment. The scoped Run link supplies `target_run_id` once it exists. Older records without that evidence keep unknown fields empty. Delivery only confirms which Run received the instruction.
@@ -354,8 +356,43 @@ labels locally from the two sequences and shows the proposed order, old text
 and removals for review. These labels are presentation hints. They are never
 used as step identities or sent to the executor. Applying replaces the draft
 steps as a unit. A single undo snapshot survives until another suggestion is
-applied or the operator manually edits the draft. Closing the plan or leaving
-the thread invalidates outstanding requests and clears these temporary records.
+applied or the operator manually edits the draft. Leaving the editor cancels
+pending requests. A pending adjustment returns as editable text.
+
+#### Recovering a plan and confirming it once
+
+Studio keeps a single unconfirmed plan per workspace, agent and thread in the
+current tab. The plan uses the question draft cipher with its own storage key.
+AES-GCM binds the encrypted snapshot to that scope. The key is non-extractable
+and expires in IndexedDB after 24 hours. The tab holds the key identifier and
+ciphertext in session storage. Workspace access checks still run on the
+server. The message composer retains its independent draft policy.
+Credential-shaped fields, oversized edits and failed saves use memory only.
+
+The sidebar uses only threads returned by the workspace. An unnamed thread can
+temporarily display the original goal for a saved plan. Opening the editor
+requires a matching loaded thread. Studio reconstructs local step identities
+and preview differences. Restoring never sends an instruction to the model.
+Discarding the draft, explicit deletion or acknowledged creation clears the
+local plan. Closing the panel keeps it.
+
+`POST /v1/threads/{thread_id}/tasks` accepts an optional UUID v4
+`submission_id`. Studio records it before sending the confirmed plan. Under
+the thread lock, the repository binds the ID to a SHA-256 digest of the
+validated initial payload and creates the task and its steps in one
+transaction. First creation returns 201. Retrying the same input returns 200
+and the current task, even after edits. Different content returns 409. The
+ID and digest are internal metadata, excluded from task responses and events.
+Clients omitting the ID retain independent creation per request.
+
+If the response was lost, the operator can check
+`GET /v1/threads/{thread_id}/task-submissions/{submission_id}` with
+`run:read`. This operator-only lookup returns `task_id` or null within the
+workspace and thread. A failed lookup leaves the draft pending. Neither a
+lookup nor a replay starts execution. Studio issues the initial start command
+only after a fresh creation, while still in the originating conversation.
+
+#### Evidence for the confirmed plan
 
 New `task.created` and `task.plan.updated` events preserve the canonical goal and complete step title, description, and position snapshots, so confirmed plan content remains reconstructable after later edits. Step attempts link to Runs, whose tool, citation, and Artifact events supply execution evidence. The snapshot does not retain the original model draft, pre-confirmation instructions or authenticated editor attribution. Historical events are not backfilled.
 

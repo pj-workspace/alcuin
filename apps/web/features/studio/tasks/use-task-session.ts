@@ -150,6 +150,7 @@ export function useTaskSession({
       if (!mountedRef.current || generation !== generationRef.current) return;
       commit({ type: "hydrate.completed", task: snapshot });
       if (snapshot && !isTaskTerminal(snapshot.status)) connect(snapshot, 0);
+      return snapshot;
     } catch (error) {
       if (!mountedRef.current || generation !== generationRef.current) return;
       commit({
@@ -353,13 +354,10 @@ export function useTaskSession({
     submitGuidance({ interventionId }), [submitGuidance]);
 
   const createTask = useCallback(async (
-    goal: string,
-    autoStart = true,
-    profile: Pick<TaskCreate, "provider_override" | "model_override" | "reasoning_effort"> = {},
-    steps?: TaskCreate["steps"],
+    payload: TaskCreate,
     onAccepted?: () => void,
   ) => {
-    const value = goal.trim();
+    const value = payload.goal.trim();
     if (!value) throw new Error("Task goal is required");
     if (creatingRef.current) throw new Error("A Task is already being created");
     creatingRef.current = true;
@@ -374,21 +372,22 @@ export function useTaskSession({
       };
       assertCurrent();
       const title = value.split(/\r?\n/, 1)[0]!.slice(0, 160);
-      const created = await alcuinApi.createTask(thread.id, {
-        goal: value,
-        steps: steps ?? [{ title, description: value }],
-        ...profile,
+      const steps = payload.steps?.map(({ title, description }) => ({ title, description }));
+      const result = await alcuinApi.submitTask(thread.id, {
+        ...payload, goal: value, steps: steps ?? [{ title, description: value }],
       });
+      if (result.task.thread_id !== thread.id || result.task.workspace_id !== thread.workspace_id) {
+        throw new Error("Task belongs to a different conversation");
+      }
       onAccepted?.();
       assertCurrent();
       generationRef.current += 1;
       stopStream();
-      commit({ type: "hydrate.completed", task: created });
-      connect(created, 0);
-      if (!autoStart) return created;
-      return await sendCommand("start", undefined, undefined, created.id);
+      commit({ type: "hydrate.completed", task: result.task });
+      if (!isTaskTerminal(result.task.status)) connect(result.task, 0);
+      return result;
     } finally { creatingRef.current = false; }
-  }, [commit, connect, ensureThread, sendCommand, stopStream]);
+  }, [commit, connect, ensureThread, stopStream]);
 
   const beginPlanEdit = useCallback(() => commit({ type: "plan.edit.started" }), [commit]);
   const changePlanDraft = useCallback((draft: TaskPlanDraft) => commit({ type: "plan.edit.changed", draft }), [commit]);
@@ -435,7 +434,7 @@ export function useTaskSession({
   }, [commit]);
 
   const refresh = useCallback(async () => {
-    if (threadId) await hydrate(threadId);
+    if (threadId) return hydrate(threadId);
   }, [hydrate, threadId]);
 
   const selectStep = useCallback((stepId: string) => commit({ type: "step.selected", stepId }), [commit]);

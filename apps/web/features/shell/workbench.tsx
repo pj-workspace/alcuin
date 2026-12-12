@@ -53,6 +53,7 @@ import { DraftThreadButton } from "./draft-thread-button";
 import { composerDraftKey } from "@/features/studio/composer-draft-store";
 import { groupChatHistory, mergeThreadTitle, threadTitleStatus, threadTitleText } from "./thread-title-model";
 import { useThreadTitle } from "./use-thread-title";
+import { usePlanLabel } from "@/features/studio/tasks/use-plan-recovery";
 
 export type Surface = "studio" | "agents" | "extensions" | "runs" | "embed";
 
@@ -129,6 +130,7 @@ export function Workbench({ surface }: { surface: Surface }) {
     });
   }, []);
   const activeThread = data?.threads.find((thread) => thread.id === activeThreadId);
+  const activePlanLabel = usePlanLabel(activeThread);
   const [lastRead, setLastRead] = useState<{ workspace: string; thread: string | null } | null>(null);
   const workspaceId = data?.workspace.id;
   const openThreadId = surface === "studio" && activeThread?.id === requestedThread ? activeThread?.id : undefined;
@@ -456,7 +458,7 @@ export function Workbench({ surface }: { surface: Surface }) {
           customizationError={customizationError}
           destination={studioLocation?.threadId === activeThreadId ? studioLocation : null}
           activeThreadId={activeThreadId}
-          activeThreadTitle={activeThread ? threadTitleText(activeThread, locale) : undefined}
+          activeThreadTitle={activeThread ? threadTitleText(activeThread, locale, activePlanLabel) : undefined}
           resumeChat={resumeThread ? { id: resumeThread.id, title: threadTitleText(resumeThread, locale) } : undefined}
           onThreadActivity={refreshThreadTitle}
           onThreadCreated={acceptCreatedThread}
@@ -466,7 +468,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         />
       );
     }
-  }, [resumeDraft, resumeThread, openBranch, openSearch, backToResults, searchPosition, searchRestored, acceptCreatedThread, activeAgent, selectedAgent, activeThread, activeThreadId, chatWithAgent, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, requestedAgentId, requestedThread, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, refreshPendingRequests, refreshProviders, rules, selectAgent, skills, surface]);
+  }, [activePlanLabel, resumeDraft, resumeThread, openBranch, openSearch, backToResults, searchPosition, searchRestored, acceptCreatedThread, activeAgent, selectedAgent, activeThread, activeThreadId, chatWithAgent, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, requestedAgentId, requestedThread, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, refreshPendingRequests, refreshProviders, rules, selectAgent, skills, surface]);
 
   const historyGroups = groupChatHistory(data?.threads ?? []);
   const periodLabels = locale === "zh" ? { today: "今天", week: "过去七天", earlier: "更早" } :

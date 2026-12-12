@@ -30,7 +30,7 @@ export function threadTitleStatus(thread: Pick<Thread, "title" | "title_status">
   return !thread.title.trim() || ["Working session", "New thread", "New agent thread", "新会话", "未命名会话"].includes(thread.title.trim()) ? "pending" : "ready";
 }
 
-export function threadTitleText(thread: Pick<Thread, "title" | "title_status" | "display_title" | "branch_origin">, locale: "en" | "zh"): string {
+export function threadTitleText(thread: Pick<Thread, "title" | "title_status" | "display_title" | "branch_origin">, locale: "en" | "zh", planLabel?: string | null): string {
   const status = threadTitleStatus(thread);
   if (status !== "ready" && thread.display_title?.trim()) return thread.display_title;
   if (status !== "ready" && thread.branch_origin) {
@@ -39,7 +39,7 @@ export function threadTitleText(thread: Pick<Thread, "title" | "title_status" | 
     return locale === "zh" ? "分支对话" : "Branched conversation";
   }
   if (status === "generating") return locale === "zh" ? "正在命名会话…" : "Naming conversation…";
-  if (status === "pending") return locale === "zh" ? "新会话" : "New thread";
+  if (status === "pending") return planLabel || (locale === "zh" ? "新会话" : "New thread");
   return thread.title;
 }
 

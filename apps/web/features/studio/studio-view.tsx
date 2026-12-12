@@ -46,6 +46,7 @@ import { ConversationStarters, StudioWelcome } from "@/features/studio/studio-we
 import entryStyles from "./studio-entry.module.css";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
 import { TaskProposalPanel } from "@/features/studio/tasks/task-proposal-panel";
+import { PlanDraftReturn } from "./tasks/plan-draft-return";
 import { ProposalComposer, ProposalSummary } from "@/features/studio/tasks/proposal-conversation";
 import { ATTACHMENT_ACCEPT, ComposerAttachmentTray, useComposerAttachments, type AttachmentValidationIssue } from "@/features/studio/attachments";
 import { pairedAnswerId, pairedRevisionId } from "./message-source-selection";
@@ -268,12 +269,19 @@ export function StudioView({
     ? state.turns.find(turn => turn.runId === destination.runId) : undefined;
   const quoteText = destination?.kind === "message" && destination.speaker === "user" ? quotedTurn?.input : quotedTurn?.assistantText;
   const refreshThread = session.refresh;
-  const proposal = useTaskProposal({ agentId: agent?.id, threadId: state.thread?.id ?? activeThreadId, ensureThread: session.ensureThread });
+  const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
+    state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
+  const proposal = useTaskProposal({
+    workspaceId: workspace.id, agentId: agent?.id, threadId: state.thread?.id ?? activeThreadId,
+    verified: Boolean(passageThreadId), ensureThread: session.ensureThread,
+  });
+  const { recovery } = proposal;
   const hasProposal = proposal.phase !== "idle"
     && proposal.scope?.agentId === agent?.id
     && proposal.scope?.threadId === activeThreadId;
   const planning = proposal.phase === "generating";
   const taskSession = useTaskSession({
+    workspaceId: workspace.id,
     threadId: state.thread?.id ?? activeThreadId,
     ensureThread: session.ensureThread,
   });
@@ -324,8 +332,6 @@ export function StudioView({
   const taskHydrating = taskSession.state.phase === "loading";
   const hasUnresolvedRewrite = draft.missingPointers.some(source => source.kind === "artifact" && source.selection !== undefined);
   const waitingForHistory = Boolean(activeThreadId && state.thread?.id !== activeThreadId);
-  const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
-    state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
   const selectAnswerHistory = useMemo(() => createAnswerHistorySelector(), []);
   const answerHistory = selectAnswerHistory(passageThreadId, state.turns);
   const draftMessagePointers = draft.messages.map(item => item.pointer);
@@ -455,7 +461,7 @@ export function StudioView({
     ? t("Answer the question above or choose to skip")
     : state.phase === "waiting_for_approval"
     ? t("Resolve approval before sending another message")
-    : composerMode === "plan" && hasProposal && proposal.draft
+    : composerMode === "plan" && (hasProposal && proposal.draft || recovery.saved)
     ? (locale === "zh" ? "查看当前计划" : "Review current plan")
     : composerMode === "plan"
     ? (locale === "zh" ? "生成任务计划" : "Generate task plan")
@@ -1006,6 +1012,11 @@ export function StudioView({
 
   async function createTaskFromPrompt() {
     if (hasProposal && proposal.draft) { openTaskCanvas(); return; }
+    if (recovery.saved) { await resumePlan(); return; }
+    if (recovery.unavailable || recovery.persistence === "loading") {
+      showToast(locale === "zh" ? "请先查看上次的计划草稿。" : "Check your saved plan first.");
+      return;
+    }
     const value = prompt.trim();
     if (modelBlockReason || draft.questionRevision || draft.webSource || hasCitations || draft.passagePointer || !value || activeTask || taskSession.busy || blocked || planning || confirmingPlan) return;
     if (selectedReference) { setDocumentReferenceError("Document references are available in Chat, not in a Task or plan."); return; }
@@ -1040,28 +1051,93 @@ export function StudioView({
     promptRef.current?.focus();
   }
 
-  const confirmationBlocked = Boolean(proposal.refinement || proposal.requestText?.trim() || hasCitations || draft.passagePointer || activeTask || blocked || taskSession.busy);
+  function parkPlan() {
+    // Only retire the prompt used to make this plan. A later chat draft is independent.
+    if (proposalTextRevision.current !== null && composerMode === "plan" &&
+      composerDrafts.acceptText(draftKey, proposalTextRevision.current)) setComposerMode("chat");
+    proposal.cancel();
+    closeCanvas();
+  }
+
+  async function resumePlan() {
+    const saved = recovery.saved;
+    if (!saved || !passageThreadId || taskSession.busy || confirmingPlan || confirmationRef.current) return;
+    const view = viewScopeRef.current;
+    if (saved.submitting) {
+      confirmationRef.current = true;
+      setConfirmingPlan(true);
+      try {
+        const receipt = await alcuinApi.checkTaskSubmission(passageThreadId, saved.submissionId);
+        if (viewScopeRef.current !== view) return;
+        if (receipt.task_id) {
+          const currentTask = taskSession.task?.id === receipt.task_id ? taskSession.task : await taskSession.refresh();
+          if (viewScopeRef.current !== view) return;
+          if (!currentTask) throw new Error("Task unavailable");
+          recovery.clear();
+          if (composerMode === "plan" && prompt.trim() === saved.proposal.goal &&
+            composerDrafts.acceptText(draftKey, draft.revision)) setComposerMode("chat");
+          if (currentTask.id !== receipt.task_id) {
+            showToast(locale === "zh" ? "这份计划已提交。当前对话已有更新的任务。" : "Plan already submitted. A newer task is open in this chat.");
+            return;
+          }
+          openTaskCanvas();
+          showToast(locale === "zh" ? "任务已创建，已跳过重复提交。" : "Task already created. No duplicate was sent.");
+          return;
+        }
+        if (receipt.task_id !== null) throw new Error("Missing receipt");
+      } catch {
+        if (viewScopeRef.current === view) showToast(locale === "zh" ? "暂时无法核对，草稿已保留。" : "Couldn’t verify submission. Your draft is still here.");
+        return;
+      } finally {
+        if (viewScopeRef.current === view) { confirmationRef.current = false; setConfirmingPlan(false); }
+      }
+    }
+    if (activeTask || blocked) return;
+    const current = composerDrafts.read(draftKey);
+    proposalTextRevision.current = null;
+    if (current.revision === draft.revision && simpleDraft && !draft.questionRevision && !draft.webSource &&
+      !attachmentController.items.length && (!prompt || composerMode === "plan" && prompt.trim() === saved.proposal.goal)) {
+      if (!prompt) setPrompt(saved.proposal.goal);
+      setComposerMode("plan");
+      proposalTextRevision.current = composerDrafts.read(draftKey).revision;
+    }
+    proposal.resume(saved);
+    openTaskCanvas();
+  }
+
+  const confirmationBlocked = Boolean(!recovery.key || proposal.refinement || proposal.requestText?.trim() || hasCitations || draft.passagePointer || activeTask || blocked || taskSession.busy);
   async function confirmPlan() {
-    if (!proposal.draft || confirmationRef.current || confirmationBlocked) return;
+    if (!proposal.draft || !proposal.submissionId || confirmationRef.current || confirmationBlocked) return;
     const viewScope = viewScopeRef.current;
     const revision = proposalTextRevision.current;
     confirmationRef.current = true;
     setConfirmingPlan(true);
+    let accepted = false;
     try {
-      const created = await taskSession.createTask(
-        proposal.draft.goal, false, proposal.profile,
-        proposal.draft.steps.map(({ title, description }) => ({ title, description })),
-        () => {
-          if (revision !== null) composerDrafts.acceptText(draftKey, revision);
-        },
-      );
+      if (!await recovery.markSubmitting() || viewScopeRef.current !== viewScope) return;
+      const { task, created } = await taskSession.createTask({
+        goal: proposal.draft.goal.trim(), submission_id: proposal.submissionId, ...proposal.profile,
+        steps: proposal.draft.steps,
+      }, () => {
+        accepted = true;
+        recovery.clear();
+        if (revision !== null) composerDrafts.acceptText(draftKey, revision);
+      });
       if (viewScopeRef.current !== viewScope) return;
       proposal.cancel();
-      setComposerMode("chat");
+      if (revision !== null) setComposerMode("chat");
       openTaskCanvas();
-      await taskSession.sendCommand("start", undefined, undefined, created.id);
+      if (created && task.status === "ready") await taskSession.sendCommand("start", undefined, undefined, task.id);
+      else showToast(locale === "zh" ? "已找到原任务，未重复执行。" : "Found the original task. It wasn’t started again.");
     } catch (error) {
       if (viewScopeRef.current !== viewScope || (error instanceof DOMException && error.name === "AbortError")) return;
+      if (!accepted && (!(error instanceof AlcuinApiError) || error.status >= 500 || error.status === 409)) {
+        proposal.cancel();
+        closeCanvas();
+        showToast(locale === "zh" ? "没收到提交结果，先核对任务是否已创建。" : "No confirmation received. Check the submission before trying again.");
+        return;
+      }
+      if (!accepted) void recovery.markSubmitting(false);
       showToast(error instanceof Error ? error.message : (locale === "zh" ? "启动任务失败，计划已保留" : "Couldn’t start the Task. Your plan is preserved."));
     } finally { if (viewScopeRef.current === viewScope) { confirmationRef.current = false; setConfirmingPlan(false); } }
   }
@@ -1242,6 +1318,11 @@ export function StudioView({
   const branchVisit = destination?.kind === "message" && destination.branchVisit?.workspaceId === workspace.id
     && destination.threadId === passageThreadId ? destination.branchVisit : undefined;
   const branchOrigin = passageThreadId ? state.thread?.branch_origin : null;
+  const planLanding = !state.turns.length && !taskSession.task && !branchOrigin && !taskHydrating && Boolean(recovery.saved);
+  const draftReturn = !hasProposal && !pendingRequest && !taskDestination && (recovery.saved || recovery.unavailable) &&
+    <PlanDraftReturn key={recovery.key} recovery={recovery} checking={confirmingPlan} landing={planLanding}
+      disabled={taskSession.busy || Boolean((activeTask || blocked) && !recovery.saved?.submitting)}
+      onResume={() => void resumePlan()} />;
   const welcome = <StudioWelcome assistantName={assistantName} />;
   const threadHeading = activeThreadTitle ?? state.thread?.title ?? t("New thread");
   const hasActivity = Boolean(passageThreadId || activeEvents.length);
@@ -1349,7 +1430,8 @@ export function StudioView({
             }} /> : planConversation ? <ProposalSummary proposal={proposal} onOpen={openTaskCanvas} /> : taskSession.task ? <div className="task-conversation-start">
               <div className="user-turn"><div className="user-message"><small>{locale === "zh" ? "任务目标" : "Task goal"}</small><p>{taskSession.task.goal}</p></div></div>
               {inlineTaskStatus}
-            </div> : waitingForHistory || state.phase === "loading" ? <div className="panel-loading" role="status"><span className="micro-loader" />{locale === "zh" ? "正在打开对话…" : "Opening conversation…"}</div> : entryLayout || branchOrigin ? false : welcome}
+            </div> : waitingForHistory || state.phase === "loading" ? <div className="panel-loading" role="status"><span className="micro-loader" />{locale === "zh" ? "正在打开对话…" : "Opening conversation…"}</div>
+              : planLanding && draftReturn ? draftReturn : entryLayout || branchOrigin ? false : welcome}
           />
           <ReplySelectionShortcut turns={state.turns} timelineRef={timelineRef} />
           </SendAnswerUpdate.Provider>
@@ -1400,6 +1482,7 @@ export function StudioView({
           >{showJumpToLatest && latestTurn && <LatestReplyUpdate key={turnKey} id="desktop-latest-update" turn={latestTurn} zh={locale === "zh"} />}
             <ArrowDown size={14} aria-hidden="true" />{t("Back to latest")}</button>}
           {state.turns.length > 0 && inlineTaskStatus}
+          {!planLanding && draftReturn}
           {planComposer ? <ProposalComposer proposal={proposal} model={planModel} onOpen={openTaskCanvas}
             busy={confirmingPlan} onChat={() => setComposerMode("chat")} /> : <>
           <div className={clsx("composer studio-composer", pendingRequest && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
@@ -1611,7 +1694,7 @@ export function StudioView({
             <ReplyQuoteContext.Provider value={taskQuoteActions}>
               {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan}
                 confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()}
-                onClose={() => { proposal.cancel(); closeCanvas(); }} /> : <TaskCanvas
+                onPark={parkPlan} onClose={() => { proposal.cancel(); closeCanvas(); }} /> : <TaskCanvas
                 session={canvasSession.state}
                 landing={taskLanding}
                 onOpenArtifact={taskReader.open}

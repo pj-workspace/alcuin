@@ -140,7 +140,9 @@ export function TaskPlanEditor({
         <><header><div><small>{copy.plan}</small><h3>{copy.editPlan}</h3></div><p>{copy.editHint}</p></header>{fields}</>
       )}
       <footer>
-        <button type="button" className="task-editor-cancel" onClick={onCancel} disabled={busy || settling}>{copy.cancel}</button>
+        <button type="button" className="task-editor-cancel" onClick={onCancel} disabled={busy || settling}>
+          {proposal ? (locale === "zh" ? "放弃草稿" : "Discard draft") : copy.cancel}
+        </button>
         {onPreview ? (
           <button type="submit" className="task-editor-save" disabled={busy || !valid}>
             <Sparkles size={14} />{locale === "zh" ? "预览调整" : "Preview changes"}

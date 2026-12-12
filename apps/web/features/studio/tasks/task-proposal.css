@@ -204,3 +204,109 @@
 @media (prefers-reduced-motion: no-preference) {
   .proposal-summary, .proposal-composer, .proposal-summary blockquote { animation: proposal-in 180ms var(--ease-out); }
 }
+
+.proposal-storage, .plan-return, .plan-return button, .plan-resume,
+.proposal-storage button, .proposal-storage span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.proposal-storage {
+  justify-content: space-between;
+  padding: 3px var(--proposal-pad) 0;
+  font-size: 12px;
+  color: var(--proposal-secondary);
+}
+.proposal-storage + :is(.proposal-refinement, .task-plan-editor) .proposal-scroll { padding-top: 8px; }
+.proposal-storage button, .plan-return button {
+  min-height: 36px;
+  flex: none;
+  padding: 0 8px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  border-radius: 9px;
+  font: inherit;
+}
+.proposal-storage button { margin-right: -8px; font-size: 13px; }
+.proposal-storage svg, .plan-return svg { flex: none; }
+.proposal-storage [data-storage="session"] svg, .plan-resume { color: var(--ultramarine); }
+.plan-return {
+  margin: 0 auto 8px;
+  width: 100%;
+  padding: 4px;
+  border-radius: 15px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-strong) 65%, transparent);
+  color: var(--muted);
+  font-size: 13px;
+}
+.plan-return .plan-return-main { flex: 1; padding: 6px 9px; gap: 10px; text-align: start; }
+.plan-return-main > span:first-of-type, .plan-return > span { min-width: 0; flex: 1; }
+.plan-return strong, .plan-return small { display: block; font-weight: 500; color: var(--ink); line-height: 1.5; }
+.plan-return small { font-size: 12px; font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-return > span { padding-inline-start: 9px; color: var(--ink); }
+.plan-return button:last-child { min-width: 38px; justify-content: center; }
+.plan-return .plan-delete { color: var(--ink); background: var(--panel-hover); }
+.plan-resume { gap: 2px; flex: none; font-weight: 540; }
+.plan-return button:disabled { opacity: .6; }
+.plan-return button:enabled:hover { background: var(--panel-hover); }
+@media (pointer: coarse) {
+  .plan-return button, .proposal-storage button { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-return { animation: proposal-in 180ms var(--ease-out); }
+  .plan-return button, .proposal-storage button { transition: background-color 150ms ease; }
+  .plan-resume svg { transition: translate 160ms ease; }
+  .plan-return-main:enabled:hover .plan-resume svg { translate: 2px 0; }
+}
+
+.plan-landing {
+  margin: clamp(12px, 14dvh, 160px) auto 12px;
+  width: min(100%, 560px);
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.plan-landing-label { color: var(--ultramarine); font-size: 13px; display: flex; align-items: center; gap: 7px; }
+.plan-landing-label small { color: var(--muted); font-size: 12px; }
+.plan-landing-body h2 {
+  font: 400 clamp(24px, 3vw, 34px)/1.35 var(--font-instrument-serif), Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+  margin: 12px 0 20px;
+  letter-spacing: -.02em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.plan-landing-body p { font-size: 14px; color: var(--muted); }
+.plan-landing-body ol { display: grid; gap: 12px; margin: 0; padding: 0; }
+.plan-landing-body li { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 15px; line-height: 24px; }
+.plan-landing-body li span {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 12px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.plan-landing .plan-return { background: transparent; border: 0; margin-top: 24px; padding: 0; gap: 10px; }
+.plan-landing .plan-continue { padding-inline: 17px; min-height: 40px; background: var(--ink); color: var(--surface-strong); border-radius: 24px; gap: 9px; font-size: 14px; }
+.plan-landing .plan-continue:enabled:hover { background: color-mix(in srgb, var(--ink) 82%, var(--muted)); }
+@media (max-width: 600px), (max-height: 660px) {
+  .plan-landing { margin-top: 4dvh; padding-inline: 8px; }
+  .plan-landing .plan-continue { min-height: 44px; }
+  .plan-landing-body li { font-size: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-landing-body, .plan-landing-body li { animation: proposal-in 180ms var(--ease-out) backwards; }
+  .plan-landing-body li:nth-child(2) { animation-delay: 35ms; }
+  .plan-landing-body li:nth-child(n+3) { animation-delay: 65ms; }
+  .plan-continue svg { transition: translate 160ms var(--ease-out); }
+  .plan-continue:enabled:hover svg { translate: 3px 0; }
+}

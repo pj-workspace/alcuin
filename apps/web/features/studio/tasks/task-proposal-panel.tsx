@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
-import { FilePenLine, ListChecks, RotateCcw, Sparkles, X } from "lucide-react";
+import { Bookmark, Check, FilePenLine, ListChecks, RotateCcw, Sparkles, X } from "lucide-react";
 
 import { useI18n } from "@/shared/lib/i18n";
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
@@ -14,18 +14,20 @@ import "./task-proposal.css";
 
 gsap.registerPlugin(useGSAP);
 
-export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onConfirm, onClose }: {
+export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onConfirm, onClose, onPark }: {
   proposal: TaskProposalController;
   confirming: boolean;
   confirmDisabled: boolean;
   onConfirm: () => void;
   onClose: () => void;
+  onPark: () => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const root = useRef<HTMLElement>(null);
   const refine = useRef<HTMLButtonElement>(null);
   const refining = Boolean(proposal.refinement);
+  const { persistence } = proposal.recovery;
   const previous = useRef(refining);
   useLayoutEffect(() => {
     if (previous.current && !refining) refine.current?.focus({ preventScroll: true });
@@ -54,6 +56,16 @@ export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onCon
         )}
         <button className="icon-button quiet" disabled={confirming} onClick={onClose} aria-label={zh ? "关闭计划" : "Close plan"}><X size={16} /></button>
       </header>
+      {proposal.draft && <div className="proposal-storage">
+        <span data-storage={persistence}>
+          {persistence === "session" ? <><Check size={14} />{zh ? "草稿已存至此标签页" : "Draft saved in this tab"}</>
+            : persistence === "memory" ? (zh ? "仅本页保留，刷新会丢失" : "Kept in memory until reload")
+            : (zh ? "正在保存…" : "Saving…")}
+        </span>
+        <button type="button" onClick={onPark} disabled={confirming || !proposal.recovery.key}>
+          <Bookmark size={14} />{zh ? "稍后继续" : "Save for later"}
+        </button>
+      </div>}
       {proposal.phase === "generating" ? (
         <div className="proposal-generating proposal-scroll" role="status">
           <AgentPresenceOrb state="breathing" active size={38} />
@@ -75,7 +87,7 @@ export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onCon
           toolbar={<AppliedRequest proposal={proposal} confirming={confirming} />}
           onPreview={proposal.requestText?.trim() ? proposal.previewChanges : undefined}
           submitDisabled={confirmDisabled} onChange={proposal.changeDraft} onSave={onConfirm}
-          onCancel={onClose} submitLabel={zh ? "确认并执行" : "Confirm & run"} />
+          onCancel={() => { proposal.recovery.clear(); onClose(); }} submitLabel={zh ? "确认并执行" : "Confirm & run"} />
       ) : null}
     </section>
   );

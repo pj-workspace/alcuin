@@ -8,7 +8,9 @@ Scroll up, select a passage, or open a citation while an answer is streaming to 
 
 For a multi-step request, choose **+ → Plan first** and describe your goal. Edit any step or ask for a change in chat, such as “Check the sources before writing the summary.” You can also choose **Refine plan** in the canvas. The model receives the current goal, steps and request, including your manual edits. Review the changes and choose **Apply changes** to update the draft. Open **Changes applied** to check the last request and compare steps. You can undo that change until you edit the draft again.
 
-Only **Confirm & run** starts work. The confirmed plan and its execution stay with the task. Unconfirmed drafts and adjustment requests are temporary and disappear when you close the plan, change chats or reload.
+Choose **Save for later** to put the plan aside and free up the message box. Return to the same chat in this tab and choose **Resume plan**. You can review unfinished edits, suggested changes and the last undo after a refresh. Closing the panel also keeps the original prompt. **Discard draft** removes the local plan. Plans marked **Kept in memory until reload** can’t survive a refresh.
+
+**Confirm & run** submits the reviewed steps. If you lose the connection, choose **Check submission**. It checks for the existing task without starting work. If the task was created, review it and choose **Start** when ready. Otherwise, review your draft and confirm again.
 
 To get another take in the same conversation, choose **More → Try another model** under a completed reply. Review the question, add any files or searches you need, and send when ready. Sending or canceling restores your previous draft and model settings. Choose **Compare replies** under the new answer to check each model and its sources, quote either answer, or jump back to it in the chat.
 
