@@ -169,6 +169,11 @@ dialog.citation-preview { inset: auto; margin: 0; }
   padding: 16px max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .citation-preview[data-sheet="true"] .citation-excerpt { max-height: none; overflow: visible; font-size: 14px; }
+@media (min-width: 821px) {
+  .citation-preview[data-sheet="true"][data-nested][open] {
+    inset: 0; margin: auto; width: min(460px, 90vw); max-height: 78dvh; border-radius: 15px;
+  }
+}
 @keyframes citation-sheet-in { from { opacity: 0; transform: translateY(24px); } }
 @keyframes citation-sheet-out { to { opacity: 0; transform: translateY(24px); } }
 @keyframes citation-shade-in { from { opacity: 0; } }

@@ -4,12 +4,8 @@ import type { ProviderModelProfile, ReasoningEffort } from "@alcuin/sdk";
 import { Check, ChevronLeft, ChevronRight, RotateCcw } from "lucide-react";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { useI18n } from "@/shared/lib/i18n";
+import { effortNames } from "./run-profile-model";
 import styles from "./composer-settings.module.css";
-
-const effortNames = {
-  none: ["Off", "关闭"], low: ["Low", "低"], medium: ["Medium", "中"], high: ["High", "高"],
-  xhigh: ["Extra high", "超高"], max: ["Max", "最高"],
-} as const;
 
 export type ComposerSettingsHandle = { openImageModels(): void };
 

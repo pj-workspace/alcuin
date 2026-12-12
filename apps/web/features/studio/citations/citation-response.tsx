@@ -127,7 +127,8 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
 
   const showPreview = useCallback((source: CitationSource | null, href: string, anchor: HTMLElement, pinned: boolean) => {
     cancelClose();
-    setPreview((current) => !pinned && current?.pinned ? current : { source, href, anchor, openedAt: anchor, pinned });
+    setPreview(current => !pinned && (current?.pinned || current?.anchor === anchor)
+      ? current : { source, href, anchor, openedAt: anchor, pinned });
     if (pinned && !source) loadHistory();
   }, [cancelClose, loadHistory]);
 
@@ -144,7 +145,13 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       data-citation-event={source?.eventId}
       aria-label={source ? `${copy.open} ${source.number}: ${source.kind === "human_answer" ? copy.confirmedAnswer + " · " : ""}${source.title || copy.unknownTitle}` : historyPending ? copy.loadSources : copy.missing}
       aria-haspopup="dialog"
-      onPointerEnter={(event) => { if (event.pointerType !== "touch" && !window.matchMedia(sheetQuery).matches) showPreview(source, href, event.currentTarget, false); }}
+      // Closing a keyboard preview can uncover a marker under a stationary
+      // pointer. Wait for actual pointer motion before previewing it again.
+      onPointerMove={(event) => {
+        if (event.pointerType !== "touch" && !window.matchMedia(sheetQuery).matches && !event.currentTarget.closest("dialog")) {
+          showPreview(source, href, event.currentTarget, false);
+        }
+      }}
       onPointerLeave={scheduleClose}
       onClick={(event) => showPreview(source, href, event.currentTarget, true)}
     >
@@ -303,7 +310,9 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
   const ref = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(() => window.matchMedia(sheetQuery).matches);
-  const sheet = compact && preview.pinned;
+  // A preview opened inside a modal must join the browser's top layer too.
+  const nested = Boolean(preview.openedAt.closest("dialog"));
+  const sheet = (compact || nested) && preview.pinned;
   const [closing, setClosing] = useState(false);
   const [position, setPosition] = useState({ left: 12, top: 12, width: 360 });
   const { anchor, openedAt, pinned } = preview;
@@ -434,6 +443,7 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
     aria-label={preview.source ? `${copy.open} ${preview.source.number}` : historyPending ? copy.loadSources : copy.missing}
     className="citation-preview"
     data-sheet={sheet}
+    data-nested={nested || undefined}
     data-closing={closing}
     style={sheet ? undefined : position}
     onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); close(); } }}

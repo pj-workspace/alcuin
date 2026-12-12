@@ -326,6 +326,19 @@ Attachments, public queries, evidence selections and requested tool actions
 from the source are not resubmitted. Explicit sources on the new question
 follow the ordinary Run checks.
 
+Studio uses this same revision link for **Try another model**. The selected
+model and compatible reasoning effort apply to the staged question. The
+previous draft and model settings are restored after cancellation or acceptance.
+When the assistant has changed, Studio resolves the conversation's original
+model binding before offering alternatives. An unavailable binding can be
+retried without resending the question.
+
+**Compare replies** pairs completed replies by the persisted original Run ID
+within the current Thread. Each pane reads the model and effort from its own
+execution record and resolves citations against its own Run. Matching citation
+numbers across replies do not imply matching evidence. Choosing a passage or
+source adds a verified reference to the draft and leaves submission to the user.
+
 ### User-facing work records
 
 The Runs surface projects persisted execution records into results, decisions,

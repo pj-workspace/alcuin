@@ -127,7 +127,11 @@ class BrowserProviderTransport(httpx.AsyncBaseTransport):
 
 
 provider_fixture: ContextVar[str | None] = ContextVar("provider_fixture", default=None)
-cross_provider_workspaces = {f"ws_cross_provider_{platform}" for platform in ("chromium", "mobile")}
+cross_provider_workspaces = {
+    f"ws_{scenario}_{platform}"
+    for scenario in ("cross_provider", "retry_model")
+    for platform in ("chromium", "mobile")
+}
 image_fixture_settings = Settings(openai_api_key="e2e-image-fixture", openai_base_url="https://api.openai.com/v1")
 
 

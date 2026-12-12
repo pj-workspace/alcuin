@@ -1,15 +1,45 @@
-.more { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.more { display: inline-flex; align-items: center; }
+.more > button[aria-expanded="true"] { background: var(--panel-hover); color: var(--ink); }
 .options:not([hidden]) {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding-inline-start: 6px;
-  border-inline-start: 1px solid var(--line);
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(244px, calc(100vw - 24px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--surface-strong);
+  color: var(--ink);
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 6px 28px rgb(0 0 0 / .10), 0 2px 5px rgb(0 0 0 / .04);
+  transform-origin: 22px top;
+}
+.options[data-side="above"] { transform-origin: 22px bottom; }
+.more .options:not([hidden]) > button,
+.more .options:not([hidden]) > [data-retry] button {
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 14px;
+  font-weight: 450;
+  text-align: start;
+  gap: 10px;
+  width: 100%;
+  border-radius: 8px;
+  color: var(--ink);
+}
+.options > button svg { color: var(--muted); }
+.more .options:has(> [data-retry="open"]) > :not([data-retry]) { display: none; }
+.more .options button:focus-visible { outline-offset: -2px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .more .options:not([hidden]) > button,
+  .more .options:not([hidden]) > [data-retry] button { min-height: 44px; font-size: 15px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .options:not([hidden]) { animation: reveal 140ms ease-out; }
+  .options:popover-open { animation: unfold 150ms var(--ease-out); }
 }
+@keyframes unfold { from { opacity: 0; transform: scale(.96); } }
 @keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
 .dialog {
   position: fixed; inset: 0; margin: auto; box-sizing: border-box; width: min(390px, calc(100% - 32px));

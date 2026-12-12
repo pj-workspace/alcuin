@@ -54,7 +54,9 @@ import { ExtensionUIBlocks } from "@/features/studio/extension-ui-blocks";
 import { Toast } from "@/shared/components/ui";
 import { skillDisplayName } from "@/shared/lib/customization";
 import { isManualRuleAvailable, isSkillManuallySelectable } from "@/features/studio/context-ledger-model";
-import { isComposerPreferenceUnavailable, modelChoiceId, modelsForAgent, runProfileFromEvents } from "@/features/studio/run-profile-model";
+import { ReplyModelsContext } from "./use-reply-model-receipt";
+import { useConversationModel } from "./use-conversation-model";
+import { type ComposerModel, isComposerPreferenceUnavailable, modelChoiceId, modelsForAgent, runProfileFromEvents } from "@/features/studio/run-profile-model";
 import { usePinnedTurnScroll } from "@/features/studio/use-pinned-turn-scroll";
 import { useThreadSession } from "@/features/studio/use-thread-session";
 import { findTaskInteraction, requestsByRun } from "./tasks/task-interaction-location";
@@ -309,9 +311,13 @@ export function StudioView({
   const taskHydrating = taskSession.state.phase === "loading";
   const hasUnresolvedRewrite = draft.missingPointers.some(source => source.kind === "artifact" && source.selection !== undefined);
   const waitingForHistory = Boolean(activeThreadId && state.thread?.id !== activeThreadId);
-  const composerBlocked = waitingForHistory || (activeTask ? taskSession.busy : blocked || taskHydrating) || planning || confirmingPlan;
   const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
+  const conversationModel = useConversationModel(agent, passageThreadId ? state.thread : null);
+  const restoringChat = (waitingForHistory && state.phase !== "error") || (!activeTask && (taskHydrating || conversationModel.pending));
+  const loadingNotice = locale === "zh" ? "对话还在加载，消息未发送。请稍后再发。" : "Chat is still loading. Your message wasn’t sent. Try again in a moment.";
+  const composerBlocked = waitingForHistory || (activeTask ? taskSession.busy : blocked || taskHydrating ||
+    conversationModel.pending || conversationModel.failed) || planning || confirmingPlan;
   const stageEnabled = Boolean(passageThreadId && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
   const replyQuoteActions = useReplyQuoteActions(draftKey, stageEnabled ? passageThreadId : null, locale, promptRef);
   const messageStageEnabled = Boolean(agent && (passageThreadId || !activeThreadId) && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
@@ -401,15 +407,15 @@ export function StudioView({
     : (locale === "zh" ? "前往回答" : "Go to question");
   const activeEvents = latestTurn?.events ?? [];
   const effectiveRunProfile = runProfileFromEvents(activeEvents);
+  const binding = conversationModel.binding;
   const modelProfiles = useMemo(
-    () => agent ? modelsForAgent(providers, agent.definition.model.provider, agent.is_chat_default === true) : [],
-    [agent, providers],
+    () => binding ? modelsForAgent(providers, binding.provider, agent?.is_chat_default === true) : [],
+    [agent?.is_chat_default, binding, providers],
   );
-  const binding = agent?.definition.model;
   const modelOverride = modelSelection?.model ?? null;
   const providerOverride = modelSelection && modelSelection.provider !== binding?.provider ? modelSelection.provider : null;
   const defaultModelKey = binding ? modelChoiceId(binding.provider, binding.model) : "";
-  const profileUnavailable = !activeTask && isComposerPreferenceUnavailable(modelProfiles, defaultModelKey, modelSelection, reasoningEffort);
+  const profileUnavailable = !activeTask && binding && isComposerPreferenceUnavailable(modelProfiles, defaultModelKey, modelSelection, reasoningEffort);
   const modelBlockReason = profileUnavailable
     ? (locale === "zh" ? "此对话所选的模型或推理强度暂不可用。请重新选择或恢复默认值。"
       : "This conversation’s model or reasoning effort is unavailable. Choose another setting or restore defaults.")
@@ -420,7 +426,7 @@ export function StudioView({
   const displayedReasoningValue = activeTask ? activeTask.reasoning_effort ?? ""
     : (running ? effectiveRunProfile.reasoningEffort : null) ?? reasoningEffort ?? "";
   const selectedModel = modelProfiles.find(profile => profile.id === (displayedModelValue || defaultModelKey));
-  const composerModelLabel = selectedModel?.label || effectiveModel || binding?.model || t("Model profile");
+  const composerModelLabel = selectedModel?.label || effectiveModel || binding?.model || t("Default");
   const hasImageAttachment = attachmentController.items.some((item) => item.kind === "image");
   const canReadImages = selectedModel?.input_modalities.includes("image") === true;
   const hasImageModel = modelProfiles.some(profile => profile.input_modalities.includes("image"));
@@ -658,9 +664,13 @@ export function StudioView({
     setToast(message);
     toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
-  const beginQuestionRevision = useCallback((runId: string, text: string) => {
+  const beginQuestionRevision = useCallback((runId: string, text: string, model?: ComposerModel) => {
     if (stageScope.current !== draftKey) return;
-    const started = flushSync(() => composerDrafts.beginQuestionRevision(draftKey, { runId, originalText: text }));
+    const effort = composerDrafts.read(draftKey).reasoningEffort;
+    const started = flushSync(() => composerDrafts.beginQuestionRevision(draftKey, { runId, originalText: text }, model ? {
+      modelSelection: { provider: model.provider, model: model.model },
+      reasoningEffort: effort && model.reasoning_efforts.includes(effort) ? effort : null,
+    } : undefined));
     if (!started) {
       showToast(locale === "zh" ? "草稿中已有资料。请先发送草稿或移除资料，再改问。"
         : "Your draft already contains material. Send it or clear the material before revising a question.");
@@ -671,6 +681,11 @@ export function StudioView({
     field?.focus({ preventScroll: true });
     field?.setSelectionRange(field.value.length, field.value.length);
   }, [draftKey, locale, showToast]);
+  const canRetryModel = stageEnabled && !draft.questionRevision && !mediaPanel && !running && !interrupting && !providerCatalogError;
+  const replyModels = useMemo(() => passageThreadId ? {
+    workspaceId: workspace.id, threadId: passageThreadId, models: modelProfiles.filter(model => model.input_modalities.includes("text")),
+    turns: state.turns, stage: canRetryModel ? beginQuestionRevision : null,
+  } : null, [workspace.id, passageThreadId, modelProfiles, state.turns, canRetryModel, beginQuestionRevision]);
   const taskReader = useTaskDocumentNavigation({
     workspaceId: workspace.id, threadId: state.thread?.id ?? activeThreadId, taskId: canvasSession.task?.id,
     readingTask: canvasTab === "task" && canvasOpen, zh: locale === "zh", documentHandle: citationReturnRef,
@@ -749,6 +764,11 @@ export function StudioView({
   async function submit(input = prompt, asNewMessage = false) {
     if (interruptRequest.current) return;
     const value = input.trim() || draft.webSource?.query || "";
+    if (restoringChat && value) {
+      showToast(loadingNotice);
+      return;
+    }
+    if (!activeTask && conversationModel.failed) return;
     if (waitingForHistory || webBlockReason || modelBlockReason) return;
     if (draft.questionRevision && (!input.trim() || activeTask || hasProposal || composerMode !== "chat")) return;
     if (asNewMessage && (unavailableRevision?.key !== draftKey || unavailableRevision.runId !== draft.questionRevision?.runId)) return;
@@ -1144,6 +1164,7 @@ export function StudioView({
           } : null}>
           <PositionedMessageContext.Provider value={destination?.kind === "message" && destination.speaker === "assistant" && destination.quote ? destination.runId : null}>
           <BranchNavigationContext.Provider value={passageThreadId ? onBranchCreated : null}>
+          <ReplyModelsContext.Provider value={replyModels}>
           <ReplyQuoteContext.Provider value={replyQuoteActions}>
           <ConversationTimeline history={branchOrigin && passageThreadId && <BranchHistory key={passageThreadId} workspaceId={workspace.id} threadId={passageThreadId} origin={branchOrigin} holdPosition={holdPosition} />}
             documentsByRun={artifactEnabled ? conversationDocuments : undefined}
@@ -1176,6 +1197,7 @@ export function StudioView({
           />
           <ReplySelectionShortcut turns={state.turns} timelineRef={timelineRef} />
           </ReplyQuoteContext.Provider>
+          </ReplyModelsContext.Provider>
           </BranchNavigationContext.Provider>
           </PositionedMessageContext.Provider>
           </SentImageEditContext.Provider>
@@ -1337,7 +1359,10 @@ export function StudioView({
               disabled={interrupting} zh={locale === "zh"} onChange={source => composerDrafts.setWebSource(draftKey, source)}
               onDone={() => promptRef.current?.focus({ preventScroll: true })} />}
             <FollowupInterrupt canSend={canInterrupt} busy={interrupting} zh={locale === "zh"} onInterrupt={() => void stopAndSend()} />
-            {showImageRecovery ? <div className="composer-image-recovery">
+            {!activeTask && conversationModel.failed ? <div className="composer-image-recovery">
+              <span role="status">{locale === "zh" ? "未能确认这段对话使用的模型。" : "Couldn’t verify the model for this conversation."}</span>
+              <button type="button" onClick={conversationModel.retry}>{t("Reload models")}</button>
+            </div> : showImageRecovery ? <div className="composer-image-recovery">
               <ScanEye size={16} aria-hidden />
               <span role="status">{imageModelNotice}</span>
               {hasImageModel && <button type="button" disabled={composerBlocked} aria-haspopup="dialog"
@@ -1380,7 +1405,7 @@ export function StudioView({
                   aria-label={locale === "zh" ? "实时语音对话" : "Live voice"} title={locale === "zh" ? "实时语音对话" : "Live voice"}
                   aria-haspopup="dialog" aria-expanded={mediaPanel?.type === "live"} disabled={composerBlocked}
                   onClick={() => setMediaPanel({ type: "live", origin: viewScopeRef.current })}><AudioLines size={18} aria-hidden="true" /></button>}
-                {canStop ? <button type="button" className="send-button stop-button" aria-label={t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation")} aria-busy={stopping} disabled={stopping || interrupting} onClick={() => void session.stop()}>{stopping ? <span className="send-spinner" /> : <Square size={13} fill="currentColor" />}</button> : <button className="send-button" aria-label={draft.missingSources.length ? sendButtonLabel : sendBlockReason ?? sendButtonLabel} disabled={sendDisabled || interrupting} onClick={() => void submit()}>{planning || confirmingPlan || (activeTask && taskSession.busy) || (!activeTask && running) ? <span className="send-spinner" /> : composerMode === "plan" ? <ListChecks size={17} /> : <ArrowUp size={17} />}</button>}</div>
+                {canStop ? <button type="button" className="send-button stop-button" aria-label={t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation")} aria-busy={stopping} disabled={stopping || interrupting} onClick={() => void session.stop()}>{stopping ? <span className="send-spinner" /> : <Square size={13} fill="currentColor" />}</button> : <button className="send-button" aria-label={draft.missingSources.length ? sendButtonLabel : sendBlockReason ?? sendButtonLabel} aria-busy={restoringChat} disabled={sendDisabled || interrupting} onClick={() => void submit()}>{restoringChat || planning || confirmingPlan || (activeTask && taskSession.busy) || (!activeTask && running) ? <span className="send-spinner" /> : composerMode === "plan" ? <ListChecks size={17} /> : <ArrowUp size={17} />}</button>}</div>
             </div>
             {dragActive && <div className="composer-drop-overlay"><Paperclip size={18} /><span>{t("Drop files to attach")}</span></div>}
           </div>
@@ -1448,7 +1473,7 @@ export function StudioView({
           </span>}
         </footer>}
       </aside>
-      {toast && <Toast message={toast} />}
+      {toast && (toast !== loadingNotice || restoringChat) && <Toast message={toast} />}
     </div>
     </PassageFollowupContext.Provider></CitationFollowupContext.Provider></CitationNavigationContext.Provider></CitationThreadContext.Provider>
   );

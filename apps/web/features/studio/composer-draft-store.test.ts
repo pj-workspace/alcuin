@@ -687,3 +687,26 @@ test("older drafts and malformed optional model preferences preserve the user's 
     assert.equal(draft.reasoningEffort, null);
   }
 });
+
+test("trying another model stages only the original text and restores parked model controls", () => {
+  for (const finish of ["cancel", "send"]) {
+    const { store, reload } = fixture();
+    const before = { provider: "first", model: "shared" };
+    const after = { provider: "second", model: "shared" };
+    store.writeText(thread, "park me");
+    store.setModelControls(thread, before, "high");
+    assert.equal(store.beginQuestionRevision(thread, { runId: "origin", originalText: "actual question" },
+      { modelSelection: after, reasoningEffort: null }), true);
+    const reopened = reload();
+    const revision = reopened.read(thread);
+    assert.deepEqual(revision.modelSelection, after);
+    assert.equal(revision.questionRevision?.runId, "origin");
+    assert.equal(revision.text, "actual question");
+    if (finish === "cancel") reopened.cancelQuestionRevision(thread);
+    else assert.equal(reopened.acceptText(thread, revision.revision), true);
+    const restored = reload().read(thread);
+    assert.equal(restored.text, "park me");
+    assert.deepEqual(restored.modelSelection, before);
+    assert.equal(restored.reasoningEffort, "high");
+  }
+});

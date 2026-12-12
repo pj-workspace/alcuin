@@ -810,7 +810,9 @@ test("client reads Workspace-scoped thread messages and context traces", async (
 
 test("client exposes immutable Agent versions and exact-version publishing", async () => {
   const seen: Array<{ url: string; method: string; body: unknown }> = [];
+  const controller = new AbortController();
   const fetchMock: typeof fetch = async (input, init) => {
+    if (String(input).endsWith("/versions/agv%2Fv2")) assert.equal(init?.signal, controller.signal);
     seen.push({
       url: String(input),
       method: init?.method ?? "GET",
@@ -841,7 +843,7 @@ test("client exposes immutable Agent versions and exact-version publishing", asy
   };
 
   await client.listAgentVersions("agt/test");
-  await client.getAgentVersion("agt/test", "agv/v2");
+  await client.getAgentVersion("agt/test", "agv/v2", controller.signal);
   await client.createAgentVersion("agt/test", definition);
   await client.publishAgentVersion("agt/test", "agv/v2");
   await client.publishAgent("agt/test");

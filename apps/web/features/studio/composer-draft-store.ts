@@ -154,7 +154,15 @@ export type SourcePointer =
   | { kind: "artifact"; name: string; artifact_id: string; version: number; selection?: ArtifactSelection | null };
 
 type ActiveFile = { file: AttachmentIdentity; order?: number; matched: boolean };
-type Entry = ComposerDraft & { parkedQuestionDraft?: string; activeFiles?: ActiveFile[]; missingOrder?: number[]; referenceOrder?: number };
+type ModelControls = Pick<ComposerDraft, "modelSelection" | "reasoningEffort">;
+
+type Entry = ComposerDraft & {
+  parkedQuestionDraft?: string;
+  parkedModelControls?: ModelControls;
+  activeFiles?: ActiveFile[];
+  missingOrder?: number[];
+  referenceOrder?: number;
+};
 
 function filePointer(file: AttachmentIdentity): Extract<SourcePointer, { kind: "file" }> {
   return { kind: "file", name: file.name,
@@ -225,7 +233,14 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
           draft = { ...EMPTY_COMPOSER_DRAFT, modelSelection: restoredModelSelection(data.modelSelection), reasoningEffort: restoredEffort(data.reasoningEffort), webSource: data.mode === "chat" ? restoreWebSource(data.webSource) : null, citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text, mode: data.mode, missingOrder: pointers.map((_, index) => index), ...missing(pointers.filter((source) => source !== null)) };
           const source = questionSource(data.questionRevision);
           if (source && data.mode === "chat" && typeof data.parkedQuestionDraft === "string") {
-            draft = { ...draft, questionRevision: source, parkedQuestionDraft: data.parkedQuestionDraft };
+            const controls = data.parkedModelControls;
+            draft = {
+              ...draft, questionRevision: source, parkedQuestionDraft: data.parkedQuestionDraft,
+              parkedModelControls: controls && typeof controls === "object" ? {
+                modelSelection: restoredModelSelection(controls.modelSelection),
+                reasoningEffort: restoredEffort(controls.reasoningEffort),
+              } : undefined,
+            };
           }
           if (legacy) return save(key, draft);
         }
@@ -254,7 +269,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
         if (legacy) storage.removeItem(legacy);
         storage.removeItem(key);
       } else {
-        storage.setItem(key, JSON.stringify({ text: draft.text, modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
+        storage.setItem(key, JSON.stringify({ text: draft.text, modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, parkedModelControls: draft.parkedModelControls, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
           citations: draft.citations.length ? draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) : undefined }));
         if (legacy) storage.removeItem(legacy);
       }
@@ -316,26 +331,36 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     update(key, { activeFiles, attachmentNames: files.map((file) => file.name), missingOrder: orders, ...missing(pointers) });
   }
 
+  function finishText(key: string, current: Entry) {
+    update(key, {
+      ...(current.questionRevision ? { citations: [], messages: [] } : {}),
+      ...current.parkedModelControls, parkedModelControls: undefined,
+      text: current.parkedQuestionDraft ?? "", parkedQuestionDraft: undefined,
+      questionRevision: null, revision: ++revision,
+    });
+  }
+
   return {
     read,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    beginQuestionRevision(key: string, source: QuestionRevision) {
+    beginQuestionRevision(key: string, source: QuestionRevision, controls?: ModelControls) {
       const current = read(key);
       if (current.questionRevision || current.mode !== "chat" || current.webSource || current.passagePointer ||
         current.citations.length || current.messages.length || current.voice || current.voiceReviews.length ||
         current.reference || current.missingPointers.length || current.attachmentNames.length) return false;
       const preview = questionSource(source);
       if (!preview || !source.originalText.trim()) return false;
-      update(key, { questionRevision: preview, parkedQuestionDraft: current.text, text: source.originalText, revision: ++revision });
+      update(key, { ...controls, parkedModelControls: controls ? { modelSelection: current.modelSelection, reasoningEffort: current.reasoningEffort } : undefined,
+        questionRevision: preview, parkedQuestionDraft: current.text, text: source.originalText, revision: ++revision });
       return true;
     },
     cancelQuestionRevision(key: string) {
       const current = read(key);
       if (!current.questionRevision) return false;
-      update(key, { citations: [], messages: [], text: current.parkedQuestionDraft ?? "", questionRevision: null, parkedQuestionDraft: undefined, revision: ++revision });
+      finishText(key, current);
       return true;
     },
     writeText(key: string, value: string | ((current: string) => string)) {
@@ -571,7 +596,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     acceptText(key: string, expectedRevision: number) {
       const current = read(key);
       if (current.revision !== expectedRevision) return false;
-      update(key, { ...(current.questionRevision ? { citations: [], messages: [] } : {}), text: current.parkedQuestionDraft ?? "", questionRevision: null, parkedQuestionDraft: undefined, revision: ++revision });
+      finishText(key, current);
       return true;
     },
   };

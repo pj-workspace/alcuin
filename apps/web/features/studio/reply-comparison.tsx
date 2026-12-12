@@ -1,0 +1,138 @@
+"use client";
+
+import { ArrowUpRight, Columns2, X } from "lucide-react";
+import Link from "next/link";
+import { useContext, useId, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
+import { useI18n } from "@/shared/lib/i18n";
+import { useAttachmentDialog } from "./attachments/use-attachment-dialog";
+import motion from "./attachments/attachment-dialog-motion.module.css";
+import { CitationResponse } from "./citations";
+import { CitationFollowupContext } from "./citations/citation-followup";
+import { CitationNavigationContext } from "./citations/citation-navigation";
+import { ReplyQuoteAction } from "./reply-quote-action";
+import { ReplyQuoteContext } from "./reply-quote-context";
+import { effortNames } from "./run-profile-model";
+import type { ConversationTurn } from "./thread-session-reducer";
+import { useReplyModelReceipt } from "./use-reply-model-receipt";
+import styles from "./reply-comparison.module.css";
+
+type Comparison = {
+  original: ConversationTurn;
+  revised: ConversationTurn;
+  threadId: string;
+  onCopy: (text: string) => void | Promise<void>;
+};
+
+export function CompareReplies(props: Comparison) {
+  const zh = useI18n().locale === "zh";
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const title = zh ? "对比回答" : "Compare replies";
+  return <>
+    <button type="button" aria-haspopup="dialog" onClick={event => setTrigger(event.currentTarget)}>
+      <Columns2 size={15} aria-hidden />{title}
+    </button>
+    {trigger && createPortal(<ComparisonDialog {...props} trigger={trigger} title={title}
+      onClose={() => setTrigger(null)} />, document.body)}
+  </>;
+}
+
+function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy }: Comparison & {
+  trigger: HTMLButtonElement; title: string; onClose(): void;
+}) {
+  const zh = useI18n().locale === "zh";
+  const id = useId();
+  const { dialog, closing, close } = useAttachmentDialog(trigger, onClose);
+  const [selected, setSelected] = useState(1);
+  const tabs = useRef<HTMLDivElement>(null);
+  const quote = useContext(ReplyQuoteContext);
+  const citation = useContext(CitationFollowupContext);
+  const labels = zh ? ["原回答", "新回答"] : ["Original reply", "New reply"];
+  const identical = original.assistantText === revised.assistantText;
+
+  // The underlying editor is inert while this dialog is in the top layer.
+  function returnToDraft(focus: () => void) {
+    flushSync(onClose);
+    focus();
+  }
+
+  return <dialog ref={dialog} aria-labelledby={id} data-closing={closing || undefined}
+    className={styles.dialog + " " + motion.dialog}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      close();
+    }}
+    onClick={event => {
+      if (event.target === event.currentTarget) close();
+      const link = event.target instanceof Element && event.target.closest("a[href]");
+      if (link && link.getAttribute("href")?.startsWith("/studio?") && !event.metaKey && !event.ctrlKey) onClose();
+    }}>
+    <div className={styles.layout}>
+      <header className={styles.heading}>
+        <Columns2 size={19} aria-hidden />
+        <h2 id={id}>{title}</h2>
+        {identical && <span>{zh ? "两次回答的正文相同" : "Both replies have the same text"}</span>}
+        <button type="button" onClick={close} aria-label={zh ? "关闭对比" : "Close comparison"}><X size={19} aria-hidden /></button>
+      </header>
+      <div className={styles.tabs} ref={tabs} role="tablist" aria-label={title} data-selected={selected}>
+        {labels.map((label, index) => <button key={index} type="button" role="tab"
+          aria-selected={selected === index} aria-controls={id + "-pane-" + index}
+          tabIndex={selected === index ? 0 : -1} onClick={() => setSelected(index)}
+          onKeyDown={event => {
+            if (!["Home", "End", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index;
+            setSelected(next);
+            tabs.current?.querySelectorAll("button")[next]?.focus();
+          }}>{label}</button>)}
+      </div>
+      <div className={styles.pair}>
+        <CitationNavigationContext.Provider value={null}>
+          <CitationFollowupContext.Provider value={citation && { ...citation, focusComposer: () => returnToDraft(citation.focusComposer) }}>
+            <ReplyQuoteContext.Provider value={quote && { ...quote, focusComposer: () => returnToDraft(quote.focusComposer) }}>
+              {[original, revised].map((turn, index) => turn.runId && <ReplyPane key={turn.runId}
+                turn={turn} runId={turn.runId} threadId={threadId} label={labels[index]} selected={selected === index}
+                id={id + "-pane-" + index} onCopy={onCopy} />)}
+            </ReplyQuoteContext.Provider>
+          </CitationFollowupContext.Provider>
+        </CitationNavigationContext.Provider>
+      </div>
+    </div>
+  </dialog>;
+}
+
+function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy }: {
+  turn: ConversationTurn; threadId: string; runId: string; label: string;
+  selected: boolean; id: string; onCopy: Comparison["onCopy"];
+}) {
+  const zh = useI18n().locale === "zh";
+  const { catalog, receipt, failed, retry } = useReplyModelReceipt(threadId, runId, turn.events, true);
+  const model = receipt?.kind === "provider" && catalog?.models.find(item =>
+    item.model === receipt.model && item.provider === receipt.provider);
+  let modelLabel = zh ? "模型未记录" : "Model not recorded";
+  if (model) modelLabel = model.label;
+  else if (receipt?.kind === "provider" && receipt.model) modelLabel = receipt.model;
+  else if (receipt?.kind === "preview") modelLabel = zh ? "本地预览" : "Local preview";
+  else if (receipt?.kind === "tool") modelLabel = zh ? "工具输出" : "Tool output";
+  else if (receipt?.kind === "approval") modelLabel = zh ? "操作回执" : "Action receipt";
+  const effort = receipt?.kind === "provider" && receipt.reasoningEffort
+    ? effortNames[receipt.reasoningEffort][zh ? 1 : 0] : null;
+  const jump = zh ? "在对话中查看" : "Show in chat";
+
+  return <section id={id} aria-label={label} className={styles.pane} data-selected={selected}>
+    <header className={styles.paneHeading}>
+      <h3>{label}</h3>
+      {receipt && <span title={modelLabel}>{modelLabel}</span>}
+      {effort && <span className={styles.effort}>{zh ? "推理" : "Reasoning"} · {effort}</span>}
+      {failed && <button type="button" onClick={retry}>{zh ? "重试读取模型" : "Retry loading model"}</button>}
+      <Link href={{ pathname: "/studio", query: { thread: threadId, run: runId, speaker: "assistant" } }}
+        scroll={false} aria-label={jump} title={jump}><ArrowUpRight size={16} aria-hidden /></Link>
+    </header>
+    <div className={styles.reading} tabIndex={0} aria-label={label}>
+      <p className={styles.question}>{turn.input}</p>
+      <CitationResponse content={turn.assistantText} events={turn.events} runId={runId} withSourcePositions
+        onCopy={onCopy} extraAction={<ReplyQuoteAction threadId={threadId} runId={runId} text={turn.assistantText} />} />
+    </div>
+  </section>;
+}

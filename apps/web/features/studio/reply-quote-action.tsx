@@ -35,7 +35,7 @@ export function replySelectionRange(root: Element, text: string, chosen: Range):
   return { start, end: start + length };
 }
 
-type ActionProps = { threadId: string; runId: string; text: string; savedRangeRef: RefObject<QuoteRange | undefined>; onOpen(): void; onCancel(): void };
+type ActionProps = { threadId: string; runId: string; text: string; savedRangeRef?: RefObject<QuoteRange | undefined>; onOpen?(): void; onCancel?(): void };
 
 export function ReplyQuoteAction(props: ActionProps) {
   const context = useContext(ReplyQuoteContext);
@@ -57,7 +57,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, o
   function finish(added: boolean) {
     flushSync(() => setPicker(null));
     if (added) context.focusComposer();
-    else onCancel();
+    else onCancel?.();
   }
 
   async function confirm({ start, end }: QuoteRange) {
@@ -81,8 +81,8 @@ function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, o
       onClick={event => {
         const initialRange = event.detail ? pointerRange.current : selectedSourceRange(event.currentTarget, text);
         pointerRange.current = undefined;
-        setPicker({ initialRange: initialRange ?? savedRangeRef.current });
-        onOpen();
+        setPicker({ initialRange: initialRange ?? savedRangeRef?.current });
+        onOpen?.();
       }}>
       <Quote size={16} aria-hidden /><span>{label}</span>
     </button>

@@ -9,6 +9,7 @@ import { memo } from "react";
 
 import { MessageAttachments } from "@/features/studio/attachments";
 import { RunOutput } from "@/features/studio/run-output";
+import { CompareReplies } from "./reply-comparison";
 import { savedReplyKind, type ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import { useI18n } from "@/shared/lib/i18n";
@@ -26,6 +27,7 @@ import { PassageReferenceButton } from "./attachments/passage-followup";
 
 export const ConversationTurn = memo(function ConversationTurn({
   turn,
+  originalReply,
   documents,
   workspaceId,
   threadId,
@@ -46,6 +48,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   canvasApprovals,
 }: {
   turn: ConversationTurnModel;
+  originalReply?: ConversationTurnModel;
   documents?: ConversationDocument[];
   workspaceId: string;
   threadId: string | null;
@@ -130,6 +133,9 @@ export const ConversationTurn = memo(function ConversationTurn({
             status={turn.status}
             runId={turn.runId}
             canBranch={turn.canBranch}
+            comparison={originalReply && threadId && turn.runId && turn.status === "completed" && !turn.optimistic &&
+              turn.assistantText.trim() && <CompareReplies key={threadId} threadId={threadId}
+                original={originalReply} revised={turn} onCopy={onCopy} />}
             saveKind={savedReplyKind(turn)}
             quoteThreadId={turn.optimistic ? undefined : threadId}
             running={running}

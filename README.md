@@ -6,6 +6,8 @@ Open Studio and start a conversation. Click the model name in the message box to
 
 Scroll up, select a passage, or open a citation while an answer is streaming to read at your own pace. Choose **Back to latest** to follow the answer again. When you switch chats or refresh in the same tab, Studio remembers your reading position. Opening a search result, citation, or pending question takes you directly to that item.
 
+To get another take in the same conversation, choose **More → Try another model** under a completed reply. Review the question, add any files or searches you need, and send when ready. Sending or canceling restores your previous draft and model settings. Choose **Compare replies** under the new answer to check each model and its sources, quote either answer, or jump back to it in the chat.
+
 To try a different direction, open **More → Branch from here** under a completed chat reply. The new chat can use the earlier conversation through that reply. Expand **Earlier messages** to see the text it received or jump to the original message and its sources. Choose **Back to branch** to return to your draft. You can continue either chat independently.
 
 To keep a dedicated assistant, choose **Workspace tools → Assistants → New assistant**. Give it a name, add any working preferences, then choose **Save and start chatting**. The directory also offers customization for knowledge and permissions. A fresh workspace prepares its own private assistant automatically. Running a conversation uses the saved configuration and requires no publishing step.

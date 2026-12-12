@@ -516,9 +516,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     }),
   listAgentVersions: (agentId: string) =>
     request<AgentVersion[]>(`/v1/agents/${resourceId(agentId)}/versions`),
-  getAgentVersion: (agentId: string, versionId: string) =>
+  getAgentVersion: (agentId: string, versionId: string, signal?: AbortSignal) =>
     request<AgentVersion>(
       `/v1/agents/${resourceId(agentId)}/versions/${resourceId(versionId)}`,
+      { signal },
     ),
   publishAgentVersion: (agentId: string, versionId: string) =>
     request<Agent>(

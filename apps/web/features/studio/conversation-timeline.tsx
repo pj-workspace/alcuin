@@ -58,6 +58,12 @@ export function ConversationTimeline({
 }) {
   const { t } = useI18n();
   const latestIndex = turns.length - 1;
+  const originals = new Map<string, ConversationTurnModel>();
+  for (const turn of turns) {
+    if (turn.runId && turn.status === "completed" && !turn.optimistic && turn.assistantText.trim()) {
+      originals.set(turn.runId, turn);
+    }
+  }
   return (
     <div className="conversation-inner" role="log" aria-label={t("Conversation history")} aria-busy={running}>
       {history}
@@ -71,6 +77,8 @@ export function ConversationTimeline({
         <ConversationTurn
           key={turn.id}
           turn={turn}
+          originalReply={turn.questionRevision && turn.questionRevision.runId !== turn.runId
+            ? originals.get(turn.questionRevision.runId) : undefined}
           documents={turn.status === "completed" && turn.runId ? documentsByRun?.get(turn.runId) : undefined}
           workspaceId={workspaceId}
           threadId={threadId}

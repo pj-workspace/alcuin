@@ -140,6 +140,6 @@ export function CitationMentions({ source, responseRef, locale, variant = "answe
     }} onClick={() => {
       focusAtCenter(jump.trigger);
       setJump(null);
-    }}><CornerDownLeft size={15} aria-hidden="true" />{zh ? "返回来源" : "Back to source"}</button>, document.body)}
+    }}><CornerDownLeft size={15} aria-hidden="true" />{zh ? "返回来源" : "Back to source"}</button>, jump.marker.closest("dialog") ?? document.body)}
   </section>;
 }
