@@ -1,8 +1,9 @@
 "use client";
 
 import { Check, ChevronDown, CircleAlert, CircleMinus, Clock3, LoaderCircle, MessageSquareText, ShieldCheck, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
+import { approvalDrafts, reasonLimit } from "./approval-draft";
 import { approvalParameterHint, approvalPreviewTitle, argumentFields, type ApprovalDecision, type ApprovalRecord } from "./approval-model";
 import { useI18n } from "@/shared/lib/i18n";
 
@@ -22,8 +23,12 @@ const stateIcons = {
   succeeded: Check, failed: CircleAlert, unavailable: CircleMinus,
 } as const;
 
-export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial, onDecision }: {
+const emptyNote = () => "";
+const noSubscription = () => () => {};
+
+export function ApprovalCard({ record, draftKey, busy, taskStep = false, argumentsPartial, onDecision }: {
   record: ApprovalRecord;
+  draftKey: string | null;
   busy: boolean;
   taskStep?: boolean;
   argumentsPartial?: boolean;
@@ -31,16 +36,23 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
 }) {
   const { t, locale } = useI18n();
   const id = useId();
-  const [note, setNote] = useState("");
-  const [reasonOpen, setReasonOpen] = useState(false);
+  const pending = record.state === "pending";
+  const [localNote, setLocalNote] = useState("");
+  const savedNote = useSyncExternalStore(pending && draftKey ? approvalDrafts.subscribe : noSubscription,
+    () => pending ? approvalDrafts.read(draftKey) : "", emptyNote);
+  const note = draftKey ? savedNote : localNote;
+  const [editorRequested, setReasonOpen] = useState<boolean>();
+  const reasonOpen = editorRequested ?? Boolean(note);
+  useEffect(() => {
+    if (!pending) approvalDrafts.clear(draftKey);
+  }, [pending, draftKey]);
   const reasonToggle = useRef<HTMLButtonElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (reasonOpen) noteRef.current?.focus();
-  }, [reasonOpen]);
+    if (editorRequested) noteRef.current?.focus();
+  }, [editorRequested]);
   const [submitting, setSubmitting] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pending = record.state === "pending";
   const headingRef = useRef<HTMLElement | null>(null);
   const focusReceipt = useRef(false);
   const cardRef = useRef<HTMLElement>(null);
@@ -72,6 +84,7 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
     setError(null);
     try {
       await onDecision(decision, note.trim() || undefined);
+      approvalDrafts.clear(draftKey);
     } catch (cause) {
       focusReceipt.current = false;
       setError(cause instanceof Error ? cause.message : t("Unable to record your decision. Try again."));
@@ -114,14 +127,19 @@ export function ApprovalCard({ record, busy, taskStep = false, argumentsPartial,
         </button>
         <div id={`${id}-reason`} className="action-reason-editor" hidden={!reasonOpen}>
           <label htmlFor={`${id}-note`}>{t("Reason (optional)")}</label>
-          <textarea ref={noteRef} id={`${id}-note`} value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} rows={2} onKeyDown={(event) => {
+          <textarea ref={noteRef} id={`${id}-note`} value={note} onChange={(event) => {
+            // Keep the restored editor open when the user erases its last character.
+            setReasonOpen(true);
+            if (draftKey) approvalDrafts.write(draftKey, event.currentTarget.value);
+            else setLocalNote(event.currentTarget.value);
+          }} maxLength={reasonLimit} rows={2} onKeyDown={(event) => {
             if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             event.stopPropagation();
             setReasonOpen(false);
             reasonToggle.current?.focus();
           }} disabled={busy || Boolean(submitting)} aria-describedby={`${id}-hint`} />
-          <small id={`${id}-hint`}>{t("Saved with your decision; does not change this action. Do not enter passwords.")}</small>
+          <small id={`${id}-hint`}>{t("Saved with your decision. Refreshing clears unsent reasons. Do not enter passwords.")}</small>
         </div>
         {error && <p className="action-confirmation-error" role="alert">{error}</p>}
         <div className="action-confirmation-actions">

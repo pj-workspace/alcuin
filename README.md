@@ -152,7 +152,9 @@ With the official OpenAI provider configured, Studio's attachment menu also acce
 
 Open **Runs → Needs attention** to find conversations waiting for you. Select a record, then choose **Answer question** or **Review approval** to open that exact request in Studio. You can type an answer, skip a question, or inspect an action before choosing whether to allow it. On a phone, the Chat tab shows when a request is waiting while you read in Canvas.
 
-After the agent continues, open the work record again to see your saved answer or approval decision in context.
+If you’re writing in Studio, open **Waiting for you** in the sidebar. Jump to the next question or action, then choose **Back to draft** to keep writing where you left off. Without a draft, choose **Back to chat**. Close the return bar to stay in the current conversation.
+
+Moving between requests never submits a decision. If you start writing a reason, you can return to it while this page stays open. Refreshing clears unsent reasons. After the agent continues, open the work record again to see your saved answer or approval decision in context.
 
 In a completed task, choose **View task result** and expand **Your answers and decisions**. If the task only involved questions or only involved confirmations, the heading names just that kind of record. You can check which questions you answered or skipped, why you allowed or declined an action, and whether an allowed action succeeded. Expand the action name to see any recorded details. **View reply** takes you to that step’s response. **Back to record** returns to your place without submitting anything.
 

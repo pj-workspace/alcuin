@@ -46,6 +46,7 @@ import { useChatSearch } from "./use-chat-search";
 import styles from "./conversation-sidebar.module.css";
 import { usePendingRequests } from "./use-pending-requests";
 import { PendingRequestsSidebar } from "./pending-requests-sidebar";
+import { RequestTripBar, useRequestTrip } from "./request-trip-bar";
 import { WorkspaceSearch } from "./workspace-search";
 import { ConversationHistoryRow } from "./conversation-history-row";
 import { DraftThreadButton } from "./draft-thread-button";
@@ -331,6 +332,9 @@ export function Workbench({ surface }: { surface: Surface }) {
   const defaultChatAgent = data?.agents.find(agent => agent.is_chat_default) ?? data?.default_chat_preview ?? undefined;
   const draftAgent = data?.agents.find(agent => agent.id === requestedAgentId) ?? defaultChatAgent;
   const activeAgent = data?.agents.find(agent => agent.id === activeThread?.agent_id) ?? draftAgent;
+  const trip = useRequestTrip(surface === "studio" ? studioHref : null, workspaceId, activeThreadId,
+    activeAgent?.id, Boolean(requestedAgentId && requestedAgentId === activeAgent?.id));
+  const resumeDraft = trip.resume;
   const selectedAgent = data?.agents.find(agent => agent.id === selectedAgentId) ?? data?.agents[0];
   const switchTheme = () => {
     const next = theme === "light" ? "dark" : "light";
@@ -439,6 +443,7 @@ export function Workbench({ surface }: { surface: Surface }) {
           searchPosition={searchPosition}
           onSearchPositionRestored={searchRestored}
           onMessageDraftChange={setMessageDraftKey}
+          resumeDraft={resumeDraft}
           workspace={data.workspace}
           agent={activeAgent}
           explicitAssistant={Boolean(requestedAgentId && requestedAgentId === activeAgent?.id)}
@@ -461,7 +466,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         />
       );
     }
-  }, [resumeThread, openBranch, openSearch, backToResults, searchPosition, searchRestored, acceptCreatedThread, activeAgent, selectedAgent, activeThread, activeThreadId, chatWithAgent, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, requestedAgentId, requestedThread, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, refreshPendingRequests, refreshProviders, rules, selectAgent, skills, surface]);
+  }, [resumeDraft, resumeThread, openBranch, openSearch, backToResults, searchPosition, searchRestored, acceptCreatedThread, activeAgent, selectedAgent, activeThread, activeThreadId, chatWithAgent, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, requestedAgentId, requestedThread, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, refreshPendingRequests, refreshProviders, rules, selectAgent, skills, surface]);
 
   const historyGroups = groupChatHistory(data?.threads ?? []);
   const periodLabels = locale === "zh" ? { today: "今天", week: "过去七天", earlier: "更早" } :
@@ -535,7 +540,10 @@ export function Workbench({ surface }: { surface: Surface }) {
             {studioShell && <div className={styles.sidebarSearch}>{searchWorkspace}</div>}
           </nav>
           <PendingRequestsSidebar index={pendingRequests} workspaceId={data?.workspace.id} threads={data?.threads ?? []}
-            onNavigate={() => { if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false); }} />
+            onNavigate={item => {
+              if (item) trip.follow(item);
+              if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
+            }} />
           <nav aria-label={historyLabel} className={clsx("sidebar-section", "threads-section", styles.history)}>
             <div className="sidebar-heading"><span>{historyLabel}</span>
               {Boolean(data?.threads.length) && <button type="button" className={styles.editTitles} aria-pressed={titleEditMode}
@@ -586,6 +594,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         </aside>
 
         <section className="surface">
+          {trip.current && <RequestTripBar trip={trip} index={pendingRequests} threads={data?.threads ?? []} />}
           {!data && loading && <div className="loading-state" role="status"><AlcuinMark className="pulse" size={36} /><p>{locale === "zh" ? "正在打开…" : "Opening…"}</p></div>}
           {!data && !loading && error && <div className={styles.offline} role="status">
             <WifiOff size={24} strokeWidth={1.5} aria-hidden />

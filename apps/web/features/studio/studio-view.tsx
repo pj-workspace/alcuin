@@ -81,7 +81,7 @@ import { ComposerSettings, type ComposerSettingsHandle } from "@/features/studio
 import { ComposerArtifactReference } from "@/features/studio/artifacts/artifact-reference";
 import { appendComposerInstruction } from "./composer-instruction";
 import { ComposerAttachmentActions } from "./attachments/composer-attachment-actions";
-import { canStagePassage, composerDraftKey, composerDrafts, EMPTY_COMPOSER_DRAFT, sameCitation, samePassage } from "./composer-draft-store";
+import { canStagePassage, composerDraftKey, composerDrafts, type DraftSelection, EMPTY_COMPOSER_DRAFT, sameCitation, samePassage } from "./composer-draft-store";
 import { CitationDraft } from "./citations/citation-draft";
 import { ReplyQuoteContext, useReplyQuoteActions } from "./reply-quote-context";
 import { branchReadingPlace, returnToBranch } from "./branch-navigation";
@@ -137,6 +137,7 @@ export function StudioView({
   searchPosition,
   onSearchPositionRestored,
   onMessageDraftChange,
+  resumeDraft,
   onThreadActivity,
   onThreadCreated,
   onBranchCreated,
@@ -164,6 +165,7 @@ export function StudioView({
   searchPosition?: ReadingPosition;
   onSearchPositionRestored: () => void;
   onMessageDraftChange?: (key: string | null) => void;
+  resumeDraft?: { key: string; selection?: DraftSelection; done(): void };
   onThreadActivity?: (threadId: string) => void;
   onThreadCreated: (thread: Thread) => void;
   onBranchCreated: (thread: Thread) => void;
@@ -217,8 +219,9 @@ export function StudioView({
   const [composerFocused, setComposerFocused] = useState(false);
   const [unavailableRevision, setUnavailableRevision] = useState<{ key: string; runId: string } | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [approvalBusy, setApprovalBusy] = useState(false);
-  const approvalInFlight = useRef(false);
+  const approvalsInFlight = useRef(new Set<string>());
+  const [busyApprovals, setBusyApprovals] = useState<ReadonlySet<string>>(new Set());
+  const approvalBusy = busyApprovals.has(draftKey);
   const userSelectedCanvasRef = useRef(false);
   const liveArtifactRun = useRef<string | null>(null);
   const canvasScope = useRef({ workspaceId: workspace.id, threadId: activeThreadId });
@@ -334,6 +337,17 @@ export function StudioView({
   }, [settledTaskRun, refreshThread]);
 
   const restoringChat = (waitingForHistory && state.phase !== "error") || (!activeTask && (taskHydrating || conversationModel.pending));
+  useLayoutEffect(() => {
+    if (!resumeDraft || resumeDraft.key !== draftKey || !promptRef.current) return;
+    if (mobileSurface !== "conversation") { setMobileSurface("conversation"); return; }
+    const field = promptRef.current;
+    const selection = resumeDraft.selection;
+    if (selection && selection.length === field.value.length) {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(selection.start, selection.end, selection.direction);
+    }
+    resumeDraft.done();
+  }, [draftKey, resumeDraft, mobileSurface]);
   const loadingNotice = locale === "zh" ? "对话还在加载，消息未发送。请稍后再发。" : "Chat is still loading. Your message wasn’t sent. Try again in a moment.";
   const composerBlocked = waitingForHistory || (activeTask ? taskSession.busy : blocked || taskHydrating ||
     conversationModel.pending || conversationModel.failed) || planning || confirmingPlan;
@@ -575,6 +589,8 @@ export function StudioView({
   useLayoutEffect(() => {
     if (viewScopeRef.current.key !== draftKey) {
       viewScopeRef.current = { key: draftKey };
+      window.clearTimeout(toastTimer.current);
+      setToast(null);
       interruptRequest.current = null;
       setInterrupting(false);
       setMediaPanel(null);
@@ -1056,24 +1072,27 @@ export function StudioView({
   };
 
   const onDecision = useCallback(async (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => {
-    if (approvalInFlight.current) return;
-    approvalInFlight.current = true;
-    setApprovalBusy(true);
+    const view = viewScopeRef.current;
+    const pending = approvalsInFlight.current;
+    if (view.key !== draftKey || pending.has(draftKey)) throw new Error(t("Unable to record your decision. Try again."));
+    pending.add(draftKey);
+    setBusyApprovals(new Set(pending));
     try {
       await alcuinApi.decideApproval(runId, approvalId, decision, note);
-      await onRunCreated(runId);
-      await refreshThread();
-      showToast(t(decision === "approved" ? "Your permission was recorded" : "This action was declined"));
+      if (viewScopeRef.current === view) await onRunCreated(runId);
+      if (viewScopeRef.current.key === draftKey) await refreshThread();
+      if (viewScopeRef.current === view) showToast(t(decision === "approved" ? "Your permission was recorded" : "This action was declined"));
     } catch (error) {
       // The server may have saved the decision before the connection failed.
       // Refresh first so the user cannot unknowingly submit it twice.
-      await refreshThread();
+      if (viewScopeRef.current.key === draftKey) await refreshThread();
       throw error;
     } finally {
-      approvalInFlight.current = false;
-      setApprovalBusy(false);
+      pending.delete(draftKey);
+      setBusyApprovals(new Set(pending));
+      if (viewScopeRef.current !== view) onPendingRequestsChange?.();
     }
-  }, [onRunCreated, refreshThread, showToast, t]);
+  }, [draftKey, onPendingRequestsChange, onRunCreated, refreshThread, showToast, t]);
 
   const onAnswer = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean) => {
     const view = viewScopeRef.current;
@@ -1082,9 +1101,10 @@ export function StudioView({
       if (viewScopeRef.current === view) await onRunCreated(runId);
     } finally {
       // Reconcile an uncertain network response in the conversation where it was submitted.
-      if (viewScopeRef.current === view) await refreshThread();
+      if (viewScopeRef.current.key === view.key) await refreshThread();
+      if (viewScopeRef.current !== view) onPendingRequestsChange?.();
     }
-  }, [onRunCreated, refreshThread]);
+  }, [onPendingRequestsChange, onRunCreated, refreshThread]);
 
   useEffect(() => {
     if (!agent?.id || activeThreadId || new URLSearchParams(window.location.search).get("thread") !== "new") return;

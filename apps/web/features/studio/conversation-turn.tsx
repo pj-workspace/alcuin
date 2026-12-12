@@ -13,6 +13,7 @@ import { CompareReplies } from "./reply-comparison";
 import { savedReplyKind, type ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import { useI18n } from "@/shared/lib/i18n";
+import { approvalDraftKey } from "@/features/studio/approvals/approval-draft";
 import { ApprovalCard } from "@/features/studio/approvals/approval-card";
 import { approvalRecords, type ApprovalDecision } from "@/features/studio/approvals/approval-model";
 import { QuestionCard } from "@/features/studio/questions/question-card";
@@ -162,7 +163,11 @@ export const ConversationTurn = memo(function ConversationTurn({
           {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&
             <RewriteReview key={turn.runId} runId={turn.runId} workspaceId={workspaceId} threadId={threadId}
               reference={rewrite} replacement={turn.assistantText} onApplied={onRewriteApplied} onOpenDocument={onOpenDocument} />}
-          {turn.runId && approvals.map((record) => <ApprovalCard key={record.id} record={record} busy={busy} onDecision={(decision, note) => onDecision(turn.runId!, record.id, decision, note)} />)}
+          {turn.runId && approvals.map((record) => {
+            const draftKey = approvalDraftKey(workspaceId, threadId, turn.runId!, record.id);
+            return <ApprovalCard key={draftKey ?? JSON.stringify([workspaceId, turn.runId, record.id])} draftKey={draftKey} record={record} busy={busy}
+              onDecision={(decision, note) => onDecision(turn.runId!, record.id, decision, note)} />;
+          })}
         </div>
       </article>
     </section>

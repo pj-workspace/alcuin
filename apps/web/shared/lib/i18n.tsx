@@ -50,7 +50,7 @@ const zh = {
   "Action details": "操作内容",
   "Your reason": "你的原因",
   "Reason (optional)": "原因（可选）",
-  "Saved with your decision; does not change this action. Do not enter passwords.": "原因会随决定保存，不会改变操作内容。请勿填写密码。",
+  "Saved with your decision. Refreshing clears unsent reasons. Do not enter passwords.": "原因随决定保存，刷新会清除未提交的内容。请勿填写密码。",
   "Do not allow": "不允许",
   "Allow once": "仅允许这一次",
   "Unable to record your decision. Try again.": "未能保存你的决定，请重试。",

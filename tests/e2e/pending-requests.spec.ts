@@ -96,11 +96,156 @@ for (const kind of ["question", "approval"] as const) {
     await expect(link).toHaveCount(0);
     await page.reload();
     await expect(receipt).toContainText(note);
-    if (question) await expect(receipt).toContainText(original);
-    await openSidebar(page);
-    await otherThread.click();
+    const back = page.locator("[data-return-to-chat]");
+    await expect(back).toBeVisible();
+    if (question) {
+      await expect(receipt).toContainText(original);
+      await page.getByRole("button", { name: label("Stay in this chat", "留在当前对话") }).click();
+      await expect(back).toHaveCount(0);
+      await page.reload();
+      await expect(receipt).toContainText(note);
+      await expect(back).toHaveCount(0);
+      await openSidebar(page);
+      await otherThread.click();
+    } else {
+      await back.click();
+      await expect(composer).toBeFocused();
+    }
     await expect(page).toHaveURL(url => url.searchParams.get("thread") === threadB);
     await expect(composer).toHaveValue(draft);
     expect(mutations).toEqual([`/v1/runs/${run.id}/${question ? "inputs" : "approvals"}/${requestId}`]);
   });
 }
+
+test("visit two pending requests, recover an unsent reason and return to the selected draft", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(90_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const token = randomUUID().slice(0, 8);
+  const headers = { "x-alcuin-workspace": `ws_pending_requests_${info.project.name}` };
+  await page.route(api + "/**", route => route.continue({ headers: { ...route.request().headers(), ...headers } }));
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), label("en", "zh"));
+  if (!isMobile) await page.addInitScript(() => localStorage.setItem("alcuin-theme", "dark"));
+  await page.emulateMedia({ reducedMotion: isMobile ? "reduce" : "no-preference" });
+
+  type Pending = import("../../packages/contracts/src/index").PendingRequestItem;
+  async function prepare(kind: Pending["kind"], title: string, input: string) {
+    const thread = await createThread(request, headers, title + " " + token);
+    const response = await request.post(`${api}/threads/${thread}/runs`, { headers, data: { input } });
+    expect(response.ok()).toBe(true);
+    const run = await response.json();
+    let item: Pending | undefined;
+    await expect.poll(async () => {
+      const index = await request.get(api + "/pending-requests", { headers });
+      expect(index.ok()).toBe(true);
+      item = (await index.json()).items.find((entry: Pending) =>
+        entry.thread_id === thread && entry.run_id === run.id && entry.kind === kind);
+      return item?.request_id;
+    }, { timeout: 15_000 }).toBeTruthy();
+    return item!;
+  }
+  const approval = await prepare("approval", label("Incident review", "事件复核"), "Update this incident to monitoring");
+  const question = await prepare("question", label("Report audience", "报告读者"), "Ask my audience before preparing a report");
+  const origin = isMobile ? "new" : await createThread(request, headers, "Handover " + token);
+  const mutations: string[] = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && /\/v1\/(threads(?:\/[^/]+\/(?:runs|tasks))?|runs\/[^/]+\/(?:inputs|approvals)\/[^/]+)$/.test(path)) {
+      mutations.push(path);
+    }
+  });
+  await page.goto("/studio?thread=" + origin);
+  const composer = page.getByRole("textbox", { name: label("Message input", "消息输入"), exact: true });
+  const draft = "明天 📋 核对交接细节 " + token;
+  const start = draft.indexOf("核对");
+  const end = start + "核对交接".length;
+  await composer.fill(draft);
+  await composer.evaluate((el: HTMLTextAreaElement, range) => el.setSelectionRange(range.start, range.end), { start, end });
+  const sidebar = await openSidebar(page);
+  const group = sidebar.getByRole("button", { name: /Waiting for you|等你回应/ });
+  await expect(group).toBeVisible();
+  if (await group.getAttribute("aria-expanded") === "false") await group.click();
+  const first = sidebar.locator(`a[href*="approval=${approval.request_id}"]`);
+  if (isMobile) await first.tap();
+  else await first.press("Enter");
+
+  const trip = page.locator("[data-request-trip]:visible");
+  const next = trip.locator("[data-next-request]:visible");
+  const back = trip.locator("[data-return-to-chat]:visible");
+  async function checkDestination(item: Pending) {
+    await expect(page).toHaveURL(url => url.searchParams.get("thread") === item.thread_id
+      && url.searchParams.get("run") === item.run_id && url.searchParams.get(item.kind) === item.request_id);
+    await expect(back).toBeVisible();
+    await expect.poll(() => trip.evaluate(el =>
+      el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  }
+  const action = page.locator(`.action-confirmation[data-approval-id="${approval.request_id}"]`);
+  const ask = page.locator(`.agent-question[data-question-id="${question.request_id}"]`);
+  await checkDestination(approval);
+  await expect(action).toContainText("INC-104");
+  const reason = "等待值班负责人复核 " + token;
+  await action.getByRole("button", { name: label("Add a reason", "添加原因") }).click();
+  await action.getByRole("textbox").fill(reason);
+  expect(await page.evaluate(value => [sessionStorage, localStorage].some(storage =>
+    Object.values(storage).some(entry => entry.includes(value))), reason)).toBe(false);
+  expect(await page.evaluate(() => sessionStorage.getItem("alcuin:request-return:v1"))).not.toContain(draft);
+  await next.click();
+  await checkDestination(question);
+  await expect(ask).toContainText("Who will read the report?");
+  await expect(next).toBeInViewport();
+  await info.attach("pending-request-trip", { body: await page.screenshot({
+    path: info.outputPath("request-trip.png"), scale: "css", animations: "disabled",
+  }), contentType: "image/png" });
+  expect(mutations).toEqual([]);
+
+  await ask.getByRole("radio", { name: "Management", exact: true }).check();
+  await ask.getByRole("button", { name: label("Answer and continue", "回答并继续"), exact: true }).click();
+  await expect(ask).toContainText("Management");
+  await expect(ask.getByRole("radio")).toHaveCount(0);
+  const answerPath = `/v1/runs/${question.run_id}/inputs/${question.request_id}`;
+  expect(mutations).toEqual([answerPath]);
+  await next.click();
+  await checkDestination(approval);
+  await expect(action.getByRole("textbox")).toBeVisible();
+  await expect(action.getByRole("textbox")).toHaveValue(reason);
+  await page.screenshot({ path: info.outputPath("restored-reason.png"), scale: "css", animations: "disabled" });
+  await action.getByRole("textbox").fill("");
+  await expect(action.getByRole("textbox")).toBeVisible();
+  await action.getByRole("textbox").fill(reason);
+  const decision = action.getByRole("button", { name: label("Do not allow", "不允许"), exact: true });
+  if (isMobile) {
+    await decision.click();
+    await expect(action).toHaveAttribute("data-state", "denied");
+    await expect(action).toContainText(reason);
+    await expect(next).toHaveCount(0);
+    await expect(page.getByText("已拒绝本次操作", { exact: true })).toBeVisible();
+    await back.click();
+  } else {
+    // Leave while a decision is in flight. Its result must not take over the original conversation.
+    const path = `${api}/runs/${approval.run_id}/approvals/${approval.request_id}`;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(path, async route => {
+      if (route.request().method() === "POST") await held;
+      await route.fallback();
+    });
+    const sent = page.waitForRequest(req => req.url() === path && req.method() === "POST");
+    await decision.click();
+    await sent;
+    try {
+      await back.click();
+      await expect(composer).toHaveValue(draft);
+      await expect(first).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(first).toHaveCount(0);
+    await expect(page.getByText("This action was declined", { exact: true })).toHaveCount(0);
+  }
+  await expect(page).toHaveURL(url => url.searchParams.get("thread") === origin);
+  await expect(trip).toHaveCount(0);
+  await expect(composer).toHaveValue(draft);
+  await expect(composer).toBeFocused();
+  expect(await page.getByText(label("This action was declined", "已拒绝本次操作"), { exact: true }).count()).toBe(0);
+  await expect.poll(() => composer.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([start, end]);
+  expect(mutations).toEqual([answerPath, `/v1/runs/${approval.run_id}/approvals/${approval.request_id}`]);
+});

@@ -137,6 +137,8 @@ function legacyDraftKey(key: string) {
   return key.startsWith(composerPrefix) ? legacyPrefix + key.slice(composerPrefix.length) : null;
 }
 
+export type DraftSelection = { start: number; end: number; direction: "forward" | "backward" | "none"; length: number };
+
 export function composerDraftKey(workspaceId: string, agentId: string, threadId: string | null): string {
   return composerPrefix + JSON.stringify([workspaceId, agentId, threadId]);
 }

@@ -4,6 +4,7 @@ import { ChevronRight, CircleAlert, FileOutput, Flag, ListChecks, MessageCircleQ
 import { clsx } from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { approvalDraftKey, approvalDrafts } from "../approvals/approval-draft";
 import { ApprovalCard, approvalStateLabels } from "../approvals/approval-card";
 import { approvalPreviewTitle, type ApprovalDecision } from "../approvals/approval-model";
 import { QuestionCard } from "../questions/question-card";
@@ -68,6 +69,13 @@ export function TaskCanvas({
 
   const [evidenceLanding, setEvidenceLanding] = useState<StepLanding | null>(null);
   const surface = useRef<HTMLElement>(null);
+  // A decision can arrive while its step is not selected.
+  useEffect(() => {
+    if (!task) return;
+    for (const item of task.approvals ?? []) {
+      if (item.state !== "pending") approvalDrafts.clear(approvalDraftKey(task.workspace_id, task.thread_id, item.run_id, item.id));
+    }
+  }, [task]);
   const pendingApproval = task?.approvals?.find(item => item.state === "pending");
   const pending = task?.clarifications?.find(input => input.status === "pending");
   const pendingId = pending?.id ?? pendingApproval?.id;
@@ -229,11 +237,12 @@ export function TaskCanvas({
               <div className="task-plan-layout">
                 <TaskStepList steps={task.plan.steps} selectedStepId={session.selectedStepId} currentStepId={task.current_step_id} onSelect={onSelectStep} />
                 <TaskStepDetail documents={documents.filter(doc => doc.stepId === selectedStep?.id)} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} task={task} step={selectedStep} historical={historical} clarifications={task.clarifications}>
-                  {selectedApprovals.map(item => (
-                    <ApprovalCard key={item.id} taskStep argumentsPartial={item.arguments_partial} busy={approvalBusy}
+                  {selectedApprovals.map(item => {
+                    const draftKey = approvalDraftKey(task.workspace_id, task.thread_id, item.run_id, item.id);
+                    return <ApprovalCard key={draftKey ?? item.id} draftKey={draftKey} taskStep argumentsPartial={item.arguments_partial} busy={approvalBusy}
                       record={{ ...item, decision: item.decision ?? undefined, note: item.note ?? undefined, decidedAt: item.decided_at ?? undefined }}
-                      onDecision={(decision, note) => onDecision(item.run_id, item.id, decision, note)} />
-                  ))}
+                      onDecision={(decision, note) => onDecision(item.run_id, item.id, decision, note)} />;
+                  })}
                   {selectedQuestions.map(item => (
                     <div key={item.id} data-task-input-id={item.id}>
                       <QuestionCard

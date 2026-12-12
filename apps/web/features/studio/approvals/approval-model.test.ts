@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExecutionEvent } from "@alcuin/contracts";
+import { approvalDraftKey, createApprovalDrafts, reasonLimit } from "./approval-draft.ts";
 import { approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields } from "./approval-model.ts";
 
 const event = (sequence: number, type: string, payload: Record<string, unknown>): ExecutionEvent => ({ id: `e${sequence}`, run_id: "run1", sequence, type, payload, timestamp: "2026-09-22T01:00:00Z" });
@@ -75,4 +76,50 @@ test("a receipt with a reused call ID identifies the exact permission", () => {
   assert.deepEqual(states(receipt), ["pending", "approved"]);
   assert.deepEqual(states({ ...receipt, payload: { ...receipt.payload, approval_id: "a2" } }), ["pending", "succeeded"]);
   assert.deepEqual(states({ ...receipt, payload: { ...receipt.payload, approval_id: "wrong" } }), ["pending", "approved"]);
+});
+
+test("an unsent approval reason follows only its exact workspace, chat, run and permission", () => {
+  const drafts = createApprovalDrafts();
+  const key = approvalDraftKey("ws", "thread", "run", "approval");
+  drafts.write(key, "  Check the owner\nfirst ");
+  assert.equal(drafts.read(approvalDraftKey("ws", "thread", "run", "approval")), "  Check the owner\nfirst ");
+  for (const other of [
+    approvalDraftKey("other", "thread", "run", "approval"),
+    approvalDraftKey("ws", "other", "run", "approval"),
+    approvalDraftKey("ws", "thread", "other", "approval"),
+    approvalDraftKey("ws", "thread", "run", "other"),
+  ]) assert.equal(drafts.read(other), "");
+  assert.equal(approvalDraftKey("ws", null, "run", "approval"), null);
+  drafts.write(null, "unscoped");
+  assert.equal(drafts.read(null), "");
+  assert.equal(createApprovalDrafts().read(key), "");
+});
+
+test("clearing a decided approval also updates a reopened editor and preserves other reasons", () => {
+  const drafts = createApprovalDrafts();
+  const key = approvalDraftKey("ws", "thread", "run", "approval");
+  const other = approvalDraftKey("ws", "thread", "run", "other");
+  drafts.write(key, "Review this");
+  drafts.write(other, "Check that");
+  const updates: string[] = [];
+  const unsubscribe = drafts.subscribe(() => updates.push(drafts.read(key)));
+  drafts.clear(key);
+  drafts.clear(key);
+  unsubscribe();
+  assert.deepEqual(updates, [""]);
+  assert.equal(drafts.read(key), "");
+  assert.equal(drafts.read(other), "Check that");
+  drafts.write(other, "");
+  assert.equal(drafts.read(other), "");
+});
+
+test("approval draft retention bounds both reason length and the number of requests", () => {
+  const drafts = createApprovalDrafts();
+  const key = (n: number) => approvalDraftKey("ws", "thread", "run", String(n));
+  for (let n = 0; n < 32; n++) drafts.write(key(n), "draft");
+  drafts.write(key(0), "a".repeat(reasonLimit + 1));
+  drafts.write(key(32), "new");
+  assert.equal(drafts.read(key(0)).length, reasonLimit);
+  assert.equal(drafts.read(key(1)), "");
+  assert.equal(drafts.read(key(32)), "new");
 });

@@ -38,6 +38,9 @@ test("reviews the real action, saves a reason, and keeps its receipt across late
   const composer = page.getByRole("textbox", { name: "Message input", exact: true });
   await expect(composer).toBeEnabled();
   await composer.fill("Find the current record");
+  // The receipt can arrive while the agent is still replying. Typing is allowed
+  // during that interval, but Enter must not interrupt the reply.
+  await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled({ timeout: 15_000 });
   await composer.press("Enter");
   await expect(page.locator(".conversation-pane")).toContainText("I reviewed the current record", { timeout: 15_000 });
   await page.reload();

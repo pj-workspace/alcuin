@@ -8,15 +8,20 @@ import "./draft-thread-button.css";
 
 type Props = ComponentProps<"button"> & { draftScope?: string };
 
-export function DraftThreadButton({ draftScope, children, ...props }: Props) {
-  const { locale } = useI18n();
-  const descriptionId = useId();
+export function useHasComposerDraft(draftScope?: string) {
   const read = useCallback(() => {
     if (!draftScope) return false;
     const draft = composerDrafts.read(draftScope);
-    return Boolean(draft.text.trim() || draft.webSource || draft.voice || draft.reference || draft.passagePointer || draft.citations.length || draft.messages.length || draft.attachmentNames.length || draft.missingSources.length);
+    return Boolean(draft.text.trim() || draft.webSource || draft.voice || draft.voiceReviews.length || draft.reference ||
+      draft.passagePointer || draft.citations.length || draft.messages.length || draft.attachmentNames.length || draft.missingSources.length);
   }, [draftScope]);
-  const hasDraft = useSyncExternalStore(composerDrafts.subscribe, read, () => false);
+  return useSyncExternalStore(composerDrafts.subscribe, read, () => false);
+}
+
+export function DraftThreadButton({ draftScope, children, ...props }: Props) {
+  const { locale } = useI18n();
+  const descriptionId = useId();
+  const hasDraft = useHasComposerDraft(draftScope);
   return (
     <button {...props} aria-describedby={hasDraft ? descriptionId : undefined}>
       {children}

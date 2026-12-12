@@ -88,6 +88,11 @@ test("each step authorizes its own write and restores its decision from the work
       : (zh ? "请等待事件负责人确认。" : "Wait for the incident owner.");
     await card.getByRole("button", { name: zh ? "添加原因" : "Add a reason", exact: true }).click();
     await card.getByRole("textbox").fill(note);
+    if (index === 0) {
+      await canvas.getByRole("tab", { name: zh ? /证据/ : /Evidence/ }).click();
+      await canvas.getByRole("button", { name: zh ? "查看待审核操作" : "Review action", exact: true }).press("Enter");
+      await expect(card.getByRole("textbox")).toHaveValue(note);
+    }
     await card.getByRole("button", { name: zh ? "收起原因" : "Hide reason", exact: true }).click();
     await expect(card.getByRole("button", { name: zh ? "编辑原因" : "Edit reason", exact: true })).toHaveAttribute("aria-expanded", "false");
     await expect(card.getByRole("textbox")).toBeHidden();
