@@ -152,6 +152,7 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
             <ReplyQuoteContext.Provider value={quote && { ...quote, focusComposer: () => returnToDraft(quote.focusComposer) }}>
               {[original, revised].map((turn, index) => turn.runId && <ReplyPane key={turn.runId}
                 turn={turn} runId={turn.runId} threadId={threadId} label={labels[index]} selected={selected === index}
+                showPromptLabel={Boolean(original.replyCorrectionRunId || revised.replyCorrectionRunId)}
                 clarification={clarification?.answers[index]} id={id + "-pane-" + index} onCopy={onCopy} />)}
             </ReplyQuoteContext.Provider>
           </CitationFollowupContext.Provider>
@@ -168,8 +169,9 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
   </dialog>;
 }
 
-function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarification }: {
+function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarification, showPromptLabel }: {
   turn: ConversationTurn; threadId: string; runId: string; label: string;
+  showPromptLabel: boolean;
   clarification?: string;
   selected: boolean; id: string; onCopy: Comparison["onCopy"];
 }) {
@@ -198,6 +200,9 @@ function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarifi
     </header>
     <div className={styles.reading} data-comparison-reading="" tabIndex={0} aria-label={label}>
       {clarification && <span className={styles.speaker}>{zh ? "你的回答" : "Your answer"}</span>}
+      {!clarification && showPromptLabel && <span className={styles.speaker}>
+        {turn.replyCorrectionRunId ? (zh ? "你的更正" : "Your correction") : (zh ? "你的提问" : "Your question")}
+      </span>}
       <p className={styles.question} dir="auto">{clarification ?? turn.input}</p>
       {clarification && <span className={styles.speaker}>{zh ? "AI 回复" : "AI reply"}</span>}
       <CitationResponse content={turn.assistantText} events={turn.events} runId={runId} withSourcePositions

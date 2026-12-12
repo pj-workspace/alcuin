@@ -14,6 +14,8 @@ import { QuotedPassage } from "./citations/quoted-passage";
 import { MessageSourceReader } from "./message-source-reader";
 import { useTaskQuote } from "./tasks/task-quote-context";
 import { useReplyPairLabels } from "./questions/answer-history-context";
+import { correctionPassage } from "./reply-correction-preview";
+import type { ConversationTurn } from "./thread-session-reducer";
 import { replyChangeSpans } from "./reply-change-spans";
 import styles from "./message-excerpts.module.css";
 
@@ -46,17 +48,24 @@ export function usePairedPreviews(pairedRevision?: string, first?: MessageRefere
   }, [pairedRevision, first, second]);
 }
 
-export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, canRequote, pairedPreview }: {
+export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, canRequote, pairedPreview, correction }: {
+  correction?: ConversationTurn;
   pairedPreview?: ReactNode;
   pairedRevision?: string; draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation; canRequote?: boolean;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const [expanded, setExpanded] = useState(false);
-  const step = useTaskQuote(pairedRevision ? null : part);
+  const step = useTaskQuote(pairedRevision || correction ? null : part);
   const origin = step?.origin;
-  const preview = useMemo(() => pairedPreview ?? (part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt),
-    [part.role, part.excerpt, pairedPreview]);
+  const preview = useMemo(() => {
+    if (pairedPreview != null) return pairedPreview;
+    if (correction && correction.runId === part.run_id) {
+      const passage = correctionPassage(correction, part, zh, true);
+      if (passage) return <>{passage.before}<mark>{passage.excerpt}</mark>{passage.after}</>;
+    }
+    return part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt;
+  }, [correction, part, pairedPreview, zh]);
   const labels = useReplyPairLabels(pairedRevision, zh);
   const speaker = labels ? labels[pairedRevision === part.run_id ? 1 : 0]
     : part.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
@@ -73,15 +82,16 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
     </button>}
     {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
   </div>;
-  return <details className={styles.excerpt} onToggle={event => setExpanded(event.currentTarget.open)}
+  return <details className={styles.excerpt} data-reply-correction={correction ? "" : undefined} onToggle={event => setExpanded(event.currentTarget.open)}
     data-reply={pairedRevision ? (pairedRevision === part.run_id ? "new" : "original") : undefined}>
     <summary>
       <ChevronRight className={styles.chevron} size={15} aria-hidden="true"/>
       {origin ? <strong className={styles.step} title={origin.title}>
         <span>{zh ? `第 ${origin.ordinal + 1} 步` : `Step ${origin.ordinal + 1}`}</span>
         <span>{origin.title}</span>
-      </strong> : <strong title={part.thread_title}>{pairedRevision ? speaker : part.thread_title}</strong>}
-      <small>{!pairedRevision && !origin && speaker + " · "}<time dateTime={part.created_at} title={date.toLocaleString(language)}>{shortTime}</time></small>
+      </strong> : correction ? <strong>{zh ? "更正这段回复" : "Correcting this passage"}</strong>
+        : <strong title={part.thread_title}>{pairedRevision ? speaker : part.thread_title}</strong>}
+      <small>{!pairedRevision && !origin && !correction && speaker + " · "}<time dateTime={part.created_at} title={date.toLocaleString(language)}>{shortTime}</time></small>
       <span className={styles.preview}>{preview}</span>
     </summary>
     {draftAction && actions}

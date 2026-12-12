@@ -26,6 +26,12 @@
   cursor: pointer; font: inherit; color: var(--ink); background: transparent;
   min-height: 44px; padding-inline: 16px; border: 1px solid var(--line); border-radius: 8px;
 }
+.dialog .withCorrection { flex-wrap: wrap; }
+.dialog .withCorrection button:first-child { margin-inline-end: auto; border-color: transparent; }
+@media (max-width: 440px) {
+  .dialog .withCorrection { gap: 4px; }
+  .dialog .withCorrection button { min-width: 44px; font-size: 14px; padding-inline: 6px; }
+}
 .dialog footer button:last-child { background: var(--ultramarine); color: var(--surface-strong); }
 .dialog button:disabled { opacity: .5; cursor: default; }
 .dialog :is(button, textarea):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }

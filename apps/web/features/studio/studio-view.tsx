@@ -109,6 +109,7 @@ import { useAfterReply } from "./use-after-reply";
 import { ComposerPassage } from "./attachments/composer-passage";
 import { ComposerWebSource } from "./composer-web-source";
 import { QuestionRevisionDraft } from "./question-revision-draft";
+import { ReplyCorrections, type SendReplyCorrection } from "./reply-correction";
 import { SendAnswerUpdate } from "./questions/answer-update";
 import { QuestionRevisionSources } from "./question-revision-sources";
 import { ComposerContextNotice } from "./composer-context-notice";
@@ -838,6 +839,16 @@ export function StudioView({
       },
     }), [send, modelOverride, providerOverride, reasoningEffort],
   );
+  const sendReplyCorrection = useCallback<SendReplyCorrection>(
+    (source, instruction, accepted) => send(instruction, [], {
+      runOptions: { modelOverride, providerOverride, reasoningEffort },
+      replyCorrection: source,
+      onRunAccepted: run => {
+        liveArtifactRun.current = run.id;
+        accepted(run.id);
+      },
+    }), [send, modelOverride, providerOverride, reasoningEffort],
+  );
   const canRetryModel = stageEnabled && !draft.questionRevision && !mediaPanel && !running && !interrupting && !providerCatalogError;
   const replyModels = useMemo(() => passageThreadId ? {
     workspaceId: workspace.id, threadId: passageThreadId, models: modelProfiles.filter(model => model.input_modalities.includes("text")),
@@ -1519,6 +1530,8 @@ export function StudioView({
           <BranchNavigationContext.Provider value={passageThreadId ? onBranchCreated : null}>
           <ReplyModelsContext.Provider value={replyModels}>
           <ReplyQuoteContext.Provider value={replyQuoteActions}>
+          <ReplyCorrections threadId={passageThreadId} turns={state.turns}
+            send={stageEnabled && !mediaPanel && !running && !interrupting && !modelBlockReason ? sendReplyCorrection : null}>
           <SendAnswerUpdate.Provider value={stageEnabled && !mediaPanel && !running && !interrupting && !modelBlockReason ? sendAnswerUpdate : null}>
           <ConversationTimeline history={branchOrigin && passageThreadId && <BranchHistory key={passageThreadId} workspaceId={workspace.id} threadId={passageThreadId} origin={branchOrigin} holdPosition={holdPosition} />}
             documentsByRun={artifactEnabled ? conversationDocuments : undefined}
@@ -1552,6 +1565,7 @@ export function StudioView({
           />
           <ReplySelectionShortcut turns={state.turns} timelineRef={timelineRef} />
           </SendAnswerUpdate.Provider>
+          </ReplyCorrections>
           </ReplyQuoteContext.Provider>
           </ReplyModelsContext.Provider>
           </BranchNavigationContext.Provider>
@@ -1686,7 +1700,10 @@ export function StudioView({
               }} />}
             {draft.messages.length > 0 && <DraftExcerpts items={draft.messages} draftKey={draftKey} disabled={composerBlocked}
               pairedRevision={pairedRevisionId(passageThreadId, draftMessagePointers,
-                id => state.turns.find(turn => turn.runId === id)?.questionRevision?.runId)
+                id => {
+                  const source = state.turns.find(turn => turn.runId === id);
+                  return source?.replyCorrectionRunId ?? source?.questionRevision?.runId;
+                })
                 ?? pairedAnswerId(passageThreadId, draftMessagePointers, answerHistory)} />}
             {draft.citations.length > 0 && <CitationDraft key={`citations:${draftKey}`} draftKey={draftKey} threadId={passageThreadId} items={draft.citations}
               disabled={composerBlocked} />}

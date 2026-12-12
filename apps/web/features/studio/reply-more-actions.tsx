@@ -107,7 +107,7 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
         e.key === "ArrowDown" ? (index + 1) % buttons.length : (index <= 0 ? buttons.length : index) - 1;
       buttons[next]?.focus();
     }}>
-      <button type="button" ref={trigger} aria-controls={id} aria-expanded={open}
+      <button type="button" ref={trigger} data-reply-more-trigger aria-controls={id} aria-expanded={open}
         onPointerDown={e => { selection.current = selectedSourceRange(e.currentTarget, text); }}
         onClick={() => setOpen(!open)}>
         <Ellipsis size={16} aria-hidden />{zh ? "更多" : "More"}
@@ -115,7 +115,7 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
       <div ref={panel} popover="manual" id={id} hidden={!open} className={styles.options} role="group" aria-label={zh ? "更多回复操作" : "More reply actions"}>
         {open && receiptThreadId && <ReplyRetryModel threadId={receiptThreadId} runId={runId} events={events} />}
         {canBranch && threadId && <ReplyBranchAction threadId={threadId} runId={runId} />}
-        {canQuote && <ReplyQuoteAction threadId={threadId} runId={runId} text={text}
+        {canQuote && <ReplyQuoteAction correctionTrigger={incomplete ? undefined : trigger} threadId={threadId} runId={runId} text={text}
           savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onReturnFocus={closeAndFocus} />}
         {canQuote && !incomplete && <ReplyQuoteAction save threadId={threadId} runId={runId} text={text}
           savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onReturnFocus={closeAndFocus} />}

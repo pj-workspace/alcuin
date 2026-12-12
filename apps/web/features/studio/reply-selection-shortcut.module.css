@@ -2,7 +2,7 @@
   position: fixed;
   z-index: 45;
   width: max-content;
-  max-width: 150px;
+  box-sizing: border-box;
   color: var(--ink);
   background: var(--surface-strong);
   border: 1px solid var(--line);
@@ -24,14 +24,25 @@
   cursor: pointer;
 }
 .shortcut button:focus-visible { outline: 2px solid var(--ultramarine); }
-.shortcut [role="alert"] { display: block; grid-column: 1 / -1; padding: 0 10px 8px; font-size: 12px; }
+.shortcut [role="alert"] { display: block; grid-column: 1 / -1; max-width: 18rem; overflow-wrap: anywhere; padding: 0 10px 8px; font-size: 12px; }
 @media (prefers-reduced-motion: no-preference) {
   .shortcut { animation: reveal 140ms ease-out both; }
   @keyframes reveal { from { opacity: 0; transform: translateY(3px); } }
 }
-.shortcut:has(.bookmark) { max-width: 194px; display: grid; grid-template-columns: auto 44px; }
+.shortcut:has(.bookmark) { display: grid; grid-template-columns: auto 44px; }
+.shortcut:has(.correct) { grid-template-columns: auto auto 44px; }
+.shortcut:has(.correct) button { justify-content: center; padding-inline: 9px; }
+.shortcut .correct { position: relative; color: var(--ultramarine); }
+.shortcut button svg { flex: none; }
+@media (max-width: 400px) {
+  .shortcut:has(.correct) button { padding-inline: 6px; gap: 4px; }
+  .shortcut:has(.correct) button:not(.bookmark) svg { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shortcut button { transition: color 140ms ease, background-color 140ms ease; }
+}
 .shortcut .bookmark { position: relative; justify-content: center; width: 44px; color: var(--muted); }
-.bookmark::before {
+.correct::before, .bookmark::before {
   content: ""; position: absolute; inset-inline-start: 0; top: 12px; height: 20px;
   border-inline-start: 1px solid var(--line);
 }

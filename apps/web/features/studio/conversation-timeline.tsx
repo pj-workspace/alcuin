@@ -69,6 +69,10 @@ export function ConversationTimeline({
       originals.set(turn.runId, turn);
     }
   }
+  function previousReply(turn?: ConversationTurnModel) {
+    const id = turn?.replyCorrectionRunId ?? turn?.questionRevision?.runId;
+    return id && id !== turn?.runId ? originals.get(id) : undefined;
+  }
   return (
     <CorrectionSources.Provider value={turns}>
     <div className="conversation-inner" role="log" aria-label={t("Conversation history")} aria-busy={running}>
@@ -83,10 +87,9 @@ export function ConversationTimeline({
         <ConversationTurn
           key={turn.id}
           turn={turn}
-          pairedRevision={pairedRevisionId(threadId, turn.messageReferences, id => originals.get(id)?.questionRevision?.runId)
+          pairedRevision={pairedRevisionId(threadId, turn.messageReferences, id => previousReply(originals.get(id))?.runId)
             ?? pairedAnswerId(threadId, turn.messageReferences, answers)}
-          originalReply={turn.questionRevision && turn.questionRevision.runId !== turn.runId
-            ? originals.get(turn.questionRevision.runId) : undefined}
+          originalReply={previousReply(turn)}
           documents={turn.status === "completed" && turn.runId ? documentsByRun?.get(turn.runId) : undefined}
           workspaceId={workspaceId}
           threadId={threadId}

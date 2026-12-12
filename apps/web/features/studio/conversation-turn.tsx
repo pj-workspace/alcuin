@@ -129,6 +129,7 @@ export const ConversationTurn = memo(function ConversationTurn({
               </Link>
             </>}
             {turn.messageReferences?.map((part, index) => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
+              correction={turn.replyCorrectionRunId === part.run_id ? originalReply : undefined}
               pairedPreview={previews?.[index]}
               canRequote={turn.hasSavedMessageReferences && !turn.optimistic && turn.status === "completed"}
               returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}

@@ -5,6 +5,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { collectCitationSources } from "./citation-model.ts";
 import { reviewMarkers, reviewSelection } from "./citation-selection.ts";
+import { correctionPassage } from "../reply-correction-preview.ts";
 import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, replyPickerSource, resolvePortableCitationMarkdown, stepReportPreview } from "./portable-citations.ts";
 
 function event(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
@@ -15,6 +16,26 @@ const webSources = collectCitationSources([
   event(1, { citation_id: "s1", locator: "https://example.com/reports/annual_(2026)#summary", label: "Annual report" }),
   event(2, { citation_id: "s2", locator: "https://example.com/second", label: "Second source" }),
 ]);
+
+test("a correction keeps the chosen occurrence through CRLF, emoji and citation label replacement", () => {
+  const before = "📚 周六两点 [[cite:s1]]\r\n周日";
+  const assistantText = before + "两点。";
+  const turn = {
+    id: "t", runId: "run-copy", hasSavedReply: true, status: "completed" as const, optimistic: false,
+    assistantText, input: "开场时间", attachments: [], createdAt: "2026-09-08T08:00:00Z",
+    events: [event(1, { citation_id: "s1", locator: "https://example.com/", label: "Schedule" })],
+  };
+  const start = [...before].length;
+  const selection = { start, end: start + 2, excerpt: "两点" };
+  assert.deepEqual(correctionPassage(turn, selection, true), {
+    before: "📚 周六两点 [1]\n周日", excerpt: "两点", after: "。",
+  });
+  const clipped = [..."📚 周六两点 [["].length;
+  assert.equal(correctionPassage(turn, { start: clipped, end: clipped + 4, excerpt: "cite" }, true), undefined);
+  assert.equal(correctionPassage(turn, { ...selection, excerpt: "四点" }, true), undefined);
+  assert.equal(correctionPassage({ ...turn, status: "cancelled" }, selection, true), undefined);
+  assert.equal(correctionPassage({ ...turn, inputOrigin: "task_instruction" }, selection, true), undefined);
+});
 
 test("step report previews show only cited titles in reading order, never private excerpts", () => {
   const sources = [...webSources, { ...webSources[0], key: "answer", kind: "human_answer" as const, ids: ["s3"],

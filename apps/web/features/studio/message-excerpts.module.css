@@ -4,6 +4,21 @@
 .tray .excerpt[data-reply] { border-inline-start: none; padding-inline-start: 0; }
 .tray .excerpt[data-reply="new"] summary strong { color: var(--ultramarine); }
 .excerpt { min-width: 0; padding-inline: 8px; border-inline-start: 2px solid var(--line); text-align: start; color: var(--ink); }
+.excerpt[data-reply-correction] { border-inline-start-color: var(--ultramarine); }
+.excerpt[data-reply-correction] summary strong { color: var(--ultramarine); font-weight: 550; }
+.excerpt[data-reply-correction] .preview mark {
+  border-radius: 3px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ultramarine) 15%, transparent);
+  font-weight: 540;
+}
+.excerpt[data-reply-correction]:not([open]) .preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .excerpt summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; min-height: 44px; padding: 4px 0; cursor: pointer; list-style: none; user-select: none; }
 .excerpt summary, .remove { -webkit-tap-highlight-color: transparent; }
 .excerpt summary:active, .remove:active { background: var(--panel); }

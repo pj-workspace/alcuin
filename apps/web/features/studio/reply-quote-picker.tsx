@@ -38,9 +38,10 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save }: {
+export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onCorrect, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save }: {
   text: string; initialRange?: Range; initialQuery?: string; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
+  onCorrect?(range: Range): void;
   onBack?: () => void;
   step?: "original" | "revised";
   save?: boolean;
@@ -175,7 +176,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
     closeTimer.current = window.setTimeout(() => onFinish(added), 170);
   }
 
-  async function confirm() {
+  async function confirm(intent: "confirm" | "correct") {
     if (!valid || submitting.current || closing.current) return;
     const input = field.current;
     if (!input) return;
@@ -187,6 +188,10 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
     setBusy(true);
     setError("");
     try {
+      if (intent === "correct") {
+        onCorrect?.({ start, end });
+        return;
+      }
       await onConfirm({ start, end });
       close(true);
     } catch (reason) {
@@ -255,9 +260,12 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
       : zh ? `已选 ${length} / 1200 字` : `${length} / 1,200 characters selected`}</p>
     </div>
     {error && <p role="alert">{error}</p>}
-    <footer>
+    <footer className={onCorrect ? styles.withCorrection : undefined}>
       <button type="button" onClick={() => close(false)}>{zh ? "取消" : "Cancel"}</button>
-      <button type="button" disabled={!valid || busy} onClick={confirm}>
+      {onCorrect && <button type="button" aria-haspopup="dialog" disabled={!valid || busy} onClick={() => confirm("correct")}>
+        {zh ? "更正这段" : "Correct passage"}
+      </button>}
+      <button type="button" disabled={!valid || busy} onClick={() => confirm("confirm")}>
         {busy && save ? (zh ? "正在收藏…" : "Saving…")
           : busy && step !== "original" ? (zh ? "正在添加…" : "Adding…") : action}
       </button>

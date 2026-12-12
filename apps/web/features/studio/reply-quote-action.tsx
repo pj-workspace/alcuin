@@ -7,6 +7,7 @@ import { createPortal, flushSync } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { markdownSourceRange } from "@/shared/lib/markdown-dom-range";
 import { answerQuoteLabel, ReplyQuoteSources, useQuoteDestination } from "./reply-quote-context";
+import { ReplyCorrectionContext } from "./reply-correction";
 import { ReplyQuotePicker, replyQuoteLimit } from "./reply-quote-picker";
 import { savePassage, SavedPassageNotice } from "./save-passage-action";
 import styles from "./reply-quote-action.module.css";
@@ -40,6 +41,7 @@ type ActionProps = {
   threadId: string; runId: string; text: string; taskStep?: string;
   save?: boolean;
   defaultRange?: QuoteRange;
+  correctionTrigger?: RefObject<HTMLButtonElement | null>;
   savedRangeRef?: RefObject<QuoteRange | undefined>;
   onOpen?(): void; onReturnFocus?(): void;
 };
@@ -50,7 +52,7 @@ export function ReplyQuoteAction(props: ActionProps) {
   return <AvailableQuoteAction key={"mode" in context ? "answer" : "composer"} {...props} context={context} />;
 }
 
-function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, defaultRange, savedRangeRef, onOpen, onReturnFocus }: ActionProps & {
+function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, correctionTrigger, defaultRange, savedRangeRef, onOpen, onReturnFocus }: ActionProps & {
   context: NonNullable<ReturnType<typeof useQuoteDestination>>;
 }) {
   const { locale } = useI18n();
@@ -64,6 +66,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, 
   const trigger = useRef<HTMLButtonElement>(null);
   const pointerRange = useRef<QuoteRange | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
+  const correction = useContext(ReplyCorrectionContext);
   const sources = useContext(ReplyQuoteSources);
   const [picker, setPicker] = useState<{ initialRange?: QuoteRange; sources: typeof sources } | null>(null);
 
@@ -84,7 +87,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, 
     else onReturnFocus?.();
   }
 
-  async function confirm({ start, end }: QuoteRange) {
+  function selectedText({ start, end }: QuoteRange) {
     const points = [...text];
     const expected = points.slice(start, end).join("");
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > points.length
@@ -92,6 +95,20 @@ function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, 
       throw new Error(locale === "zh" ? "请重新选择原文。" : "Select the original text again.");
     }
 
+    return expected;
+  }
+
+  function correct(range: QuoteRange) {
+    const button = correctionTrigger?.current;
+    if (!button || !correction?.canCorrect(runId)) return;
+    const excerpt = selectedText(range);
+    flushSync(() => setPicker(null));
+    window.getSelection()?.removeAllRanges();
+    correction.open({ runId, ...range, excerpt }, button);
+  }
+
+  async function confirm({ start, end }: QuoteRange) {
+    const expected = selectedText({ start, end });
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -116,6 +133,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, 
     </button>
     {saved && <SavedPassageNotice setSaved={setSaved} />}
     {picker && createPortal(<ReplyQuotePicker save={save} text={text} taskStep={taskStep} answer={answer} {...picker}
+      onCorrect={correctionTrigger && !answer && !taskStep && !save && correction?.canCorrect(runId) ? correct : undefined}
       onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
   </>;
 }
