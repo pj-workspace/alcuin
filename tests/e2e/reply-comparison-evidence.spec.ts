@@ -183,6 +183,24 @@ test("quotes two replies atomically, then gives each its own traceable source af
   await expect(tray.locator("summary").filter({ hasText: "[[cite:" })).toHaveCount(0);
   await expect(editor).toHaveValue(draft);
   await page.screenshot({ path: info.outputPath("two-reply-draft.png"), scale: "css", animations: "disabled" });
+  const activate = (control: Locator) => isMobile ? control.tap() : control.click();
+  const cited = label("Cited in this passage", "这段话的来源");
+  const context = api + "/search/messages/context";
+  const origin = page.locator("dialog.citation-origin-dialog");
+  const first = tray.locator("details").first();
+  // Opening a collapsed quote is the first time its original citations are needed.
+  await page.route(context, route => route.fulfill({ status: 503 }), { times: 1 });
+  await activate(summaries.first());
+  await activate(first.getByRole("button", { name: label("Retry", "重试") }));
+  const group = first.getByRole("group", { name: cited });
+  await expect(group).toContainText(original.payload.label);
+  await activate(group.getByRole("button"));
+  await expect(origin).toContainText(original.payload.snippet);
+  await page.keyboard.press("Escape");
+  await expect(origin).toBeHidden();
+  await expect(group.getByRole("button")).toBeFocused();
+  await activate(summaries.first());
+  await expect(editor).toHaveValue(draft);
   expect(posts).toHaveLength(0);
   const receipt = page.waitForResponse(r => r.request().method() === "POST" && r.url() === runsUrl);
   await page.getByRole("button", { name: label("Send message", "发送消息"), exact: true }).click();
@@ -197,16 +215,49 @@ test("quotes two replies atomically, then gives each its own traceable source af
   await expect(markers).toHaveCount(2, { timeout: 25_000 });
   const sent = (await messages()).find(m => m.run_id === run.id && m.role === "user")!;
   expect(sent.parts.filter(part => part.type === "message_reference")).toMatchObject(originals);
-  for (const [index, original] of originals.entries()) {
+  const records = [original, revised];
+  const continuation = label("Check this against the bulletin.", "请对照原公告核实。");
+  await editor.fill(continuation);
+  for (const [index, quote] of originals.entries()) {
     const marker = markers.nth(index);
     await expect(marker).toHaveText(String(index + 1));
-    await marker.click();
+    await activate(marker);
     const evidence = page.locator("dialog.citation-preview");
-    await expect(evidence.locator(".citation-excerpt")).toHaveText(original.excerpt);
+    const source = records[index]!;
+    const quoted = evidence.getByRole("group", { name: cited });
+    await expect(quoted).toContainText(source.payload.label);
+    await expect(quoted).not.toContainText(records[1 - index]!.payload.label);
+    const passage = evidence.locator(".citation-excerpt");
+    await expect(passage).toContainText(quote.excerpt.replace("[[cite:s1]]", "1"));
+    await expect(passage).not.toContainText("[[cite:");
     const link = evidence.getByRole("link", { name: label("Open original message", "查看原消息") });
-    expect(new URL((await link.getAttribute("href"))!, page.url()).searchParams.get("run")).toBe(original.run_id);
+    expect(new URL((await link.getAttribute("href"))!, page.url()).searchParams.get("run")).toBe(quote.run_id);
+    const inline = passage.getByRole("button").first();
+    await expect(inline).toHaveText("1");
+    await activate(inline);
+    await expect(origin).toContainText(source.payload.snippet);
+    await expect(origin.getByRole("link", { name: label("Open original", "打开原文") }))
+      .toHaveAttribute("href", source.payload.locator);
+    if (index === 1) {
+      await activate(origin.getByRole("button", { name: label("Add to question", "加入提问") }));
+      await expect(origin).toBeHidden();
+      await expect(evidence).toBeHidden();
+      break;
+    }
+    await activate(origin.getByRole("button", { name: label("Go back", "返回原处") }));
+    await expect(inline).toBeFocused();
+    await expect(evidence).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(evidence).toBeHidden();
   }
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(continuation);
+  await expect(page.getByRole("button", { name: label("Review question sources", "查看提问来源") }))
+    .toContainText(revised.payload.label);
   expect(posts).toEqual([runsUrl]);
+  const followup = page.waitForRequest(r => r.method() === "POST" && r.url() === runsUrl);
+  await activate(page.getByRole("button", { name: label("Send message", "发送消息"), exact: true }));
+  expect((await followup).postDataJSON()).toMatchObject({
+    input: continuation, citation_references: [{ run_id: revised.run_id, event_id: revised.id }],
+  });
 });

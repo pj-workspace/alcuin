@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import type { ExecutionEvent, Run } from "../../packages/contracts/src/index";
+import type { ExecutionEvent, Run, ThreadMessage } from "../../packages/contracts/src/index";
 
 const api = "http://localhost:8100/v1";
 const headers = { "X-Alcuin-Workspace": "ws_demo" };
@@ -60,8 +60,45 @@ async function recordKnowledgeAnswer(request: APIRequestContext, zh: boolean) {
   expect(events).toContainEqual(expect.objectContaining({ type: "tool.completed", payload: expect.objectContaining({ tool: "knowledge.search", status: "succeeded" }) }));
   const citation = events.find(e => e.type === "citation.created" && e.payload.snippet?.includes(rule));
   expect(citation?.payload.metadata).toMatchObject({ source_id: source.id, document_id: imported.document.id, chunk_scheme: "contiguous-v1" });
-  return { threadId: thread.id as string, citation: citation!, content };
+  return { threadId: thread.id as string, citation: citation!, content, question };
 }
+
+test("traces a sent quote through an earlier answer to the highlighted document without leaving the chat", async ({ page, request, isMobile }) => {
+  test.setTimeout(90_000);
+  const { threadId, citation, question } = await recordKnowledgeAnswer(request, isMobile);
+  const threadUrl = `${api}/threads/${threadId}`;
+  const response = await request.get(threadUrl, { headers });
+  expect(response.ok()).toBe(true);
+  const messages: ThreadMessage[] = (await response.json()).messages;
+  const answer = messages.find(m => m.role === "assistant" && m.run_id === citation.run_id)!;
+  const text = answer.parts.flatMap(p => p.type === "text" ? [p.text] : []).join("");
+  const marker = `[[cite:${citation.payload.citation_id}]]`;
+  expect(text).toContain(marker);
+  const end = [...text.slice(0, text.indexOf(marker) + marker.length)].length;
+  const sent = await request.post(threadUrl + "/runs", { headers, data: {
+    input: isMobile ? "这段话的依据是什么？" : "Where does this passage come from?",
+    message_references: [{ thread_id: threadId, run_id: citation.run_id, role: "assistant", start: Math.max(0, end - 300), end }],
+  } });
+  expect(sent.status()).toBe(202);
+  const run: Run = await sent.json();
+  await expect.poll(async () => (await (await request.get(api + "/runs/" + run.id, { headers })).json()).status,
+    { timeout: 25_000 }).toBe("completed");
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), isMobile ? "zh" : "en");
+  await page.goto("/studio?thread=" + threadId);
+  const user = page.locator(`.conversation-turn[data-run-id="${run.id}"] .user-turn`);
+  await user.locator("summary").click();
+  const row = user.getByRole("group", { name: isMobile ? "这段话的来源" : "Cited in this passage" }).getByRole("button");
+  await row.click();
+  const reader = page.locator("dialog.citation-origin-dialog");
+  await expect(reader.locator(".citation-origin-question dd")).toHaveText(question);
+  const requestPassage = page.waitForRequest(r => r.method() === "POST" && r.url() === threadUrl + "/citation-passage");
+  await reader.getByRole("button", { name: isMobile ? "阅读上下文" : "Read in context" }).click();
+  expect((await requestPassage).postDataJSON()).toEqual({ run_id: citation.run_id, event_id: citation.id });
+  await expect(reader.locator("mark")).toHaveText(citation.payload.snippet);
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+  expect(new URL(page.url()).searchParams.get("thread")).toBe(threadId);
+});
 
 test("reads the real document from the citation marker and sources list, retries interruptions and preserves unavailable excerpts", async ({ page, request }, info) => {
   test.setTimeout(90_000);

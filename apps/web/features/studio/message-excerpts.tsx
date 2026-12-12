@@ -9,12 +9,14 @@ import { useI18n } from "@/shared/lib/i18n";
 import { composerDrafts, messagePointerKey, type DraftMessageReference } from "./composer-draft-store";
 import { messageReferenceHref, type MessageReturnLocation } from "./message-search-location";
 import { replyExcerptPreview } from "./citations/portable-citations";
+import { QuotedPassage } from "./citations/quoted-passage";
 import { MessageSourceReader } from "./message-source-reader";
 import styles from "./message-excerpts.module.css";
 
 export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision }: { pairedRevision?: string; draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
+  const [expanded, setExpanded] = useState(false);
   const preview = useMemo(() => part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt, [part.role, part.excerpt]);
   const speaker = pairedRevision === part.run_id ? (zh ? "新回答" : "New reply")
     : pairedRevision ? (zh ? "原回答" : "Original reply")
@@ -24,14 +26,15 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision }: 
   const today = date.toDateString() === new Date().toDateString();
   const shortTime = new Intl.DateTimeFormat(language, today ? { hour: "numeric", minute: "2-digit" } :
     { month: "short", day: "numeric" }).format(date);
-  return <details className={styles.excerpt} data-reply={pairedRevision ? (pairedRevision === part.run_id ? "new" : "original") : undefined}>
+  return <details className={styles.excerpt} onToggle={event => setExpanded(event.currentTarget.open)}
+    data-reply={pairedRevision ? (pairedRevision === part.run_id ? "new" : "original") : undefined}>
     <summary>
       <ChevronRight className={styles.chevron} size={15} aria-hidden="true"/>
       <strong title={part.thread_title}>{pairedRevision ? speaker : part.thread_title}</strong>
       <small>{!pairedRevision && speaker + " · "}<time dateTime={part.created_at} title={date.toLocaleString(language)}>{shortTime}</time></small>
       <span className={styles.preview}>{preview}</span>
     </summary>
-    <blockquote>{part.excerpt}</blockquote>
+    {expanded ? <QuotedPassage active pointer={part} text={part.excerpt}/> : <blockquote>{part.excerpt}</blockquote>}
     {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
   </details>;
 }

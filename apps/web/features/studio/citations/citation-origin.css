@@ -25,6 +25,7 @@
 .citation-origin-dialog footer button:first-child:not(:only-child) { color: var(--muted); background: transparent; }
 .citation-origin-dialog footer button:first-child:not(:only-child):hover { background: var(--panel-hover); }
 .citation-origin-content button { margin-top: 8px; }
+.citation-origin-dialog footer .citation-followup-action { margin: 0; }
 .citation-passage dt { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .citation-passage[data-open="true"] dt { position: sticky; z-index: 1; top: -18px; padding-block: 5px; border-bottom: 1px solid var(--line-soft); background: var(--surface-strong); }
 .citation-passage-title { display: grid; min-width: 0; gap: 2px; }
@@ -87,10 +88,11 @@
 }
 
 /* A pinned source stays mounted for focus restoration while its origin is in the top layer. */
-.citation-preview:has(.citation-origin-launch[aria-expanded="true"]) {
+.citation-preview:has(.citation-origin-launch[aria-expanded="true"], [data-origin-open="true"]) {
   opacity: 0;
   pointer-events: none;
   animation: none;
 }
+.citation-preview[data-sheet="true"]:has([data-origin-open="true"])::backdrop { background: transparent; animation: none; }
 
 .citation-origin-question dd small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }

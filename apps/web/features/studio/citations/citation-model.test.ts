@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
+import { quotedSources, verifiedQuoteMarkers } from "./quoted-sources.ts";
 import { citationPageLabel, collectCitationSources, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, scopeAnswerEvidence, type CitationMarkdownNode } from "./citation-model.ts";
 
 test("web evidence identifies the original site while knowledge keeps its collection name", () => {
@@ -20,6 +21,47 @@ test("web evidence identifies the original site while knowledge keeps its collec
 function citation(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `event-${sequence}`, type: "citation.created", run_id: "run-sources", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
 }
+
+test("a quoted source requires an exact verified range, including Unicode and literal lookalikes", () => {
+  const prefix = "📖 `[[cite:s1]]` ";
+  const excerpt = prefix + "[[cite:s1]]";
+  const pointer = { thread_id: "a", run_id: "run-sources", role: "assistant" as const, start: 8, end: 8 + [...excerpt].length };
+  const marker = { start: [...prefix].length, end: [...excerpt].length, citation_id: "s1" };
+  const context = {
+    reference: { ...pointer, type: "message_reference" as const, created_at: "", thread_title: "A", excerpt },
+    before: "", after: "", has_earlier: true, has_later: false, citation_markers: [marker],
+  };
+  assert.deepEqual(verifiedQuoteMarkers(pointer, excerpt, context), [marker]);
+  assert.equal(verifiedQuoteMarkers({ ...pointer, thread_id: "b" }, excerpt, context), null);
+  assert.equal(verifiedQuoteMarkers({ ...pointer, run_id: "other" }, excerpt, context), null);
+  assert.equal(verifiedQuoteMarkers({ ...pointer, role: "user" }, excerpt, context), null);
+  assert.equal(verifiedQuoteMarkers(pointer, excerpt.replace("📖", "书"), context), null);
+  for (const markers of [undefined, [marker, marker], [{ ...marker, start: prefix.length }], [{ ...marker, citation_id: "s2" }]]) {
+    assert.equal(verifiedQuoteMarkers(pointer, excerpt, { ...context, citation_markers: markers }), null);
+  }
+  const source = citation(1, { citation_id: "s1", locator: "https://archive.example" });
+  const trace = quotedSources(excerpt, [marker], pointer.run_id, [source]);
+  assert.equal(trace.links.size, 1);
+  assert.equal(trace.links.get(prefix.length)?.eventId, source.id);
+  assert.ok(trace.markdown.startsWith(prefix));
+});
+
+test("quoted evidence uses only cited sources in the original run, never competing IDs or human answers", () => {
+  const marker = { start: 0, end: 11, citation_id: "s1" };
+  const first = citation(1, { citation_id: "s1", locator: "https://archive.example/" });
+  const second = citation(2, { citation_id: "s1", locator: "https://library.example/" });
+  const unrelated = citation(3, { citation_id: "s2", locator: "https://another.example/" });
+  const other = { ...second, run_id: "other-run" };
+  const single = (events: ExecutionEvent[]) => quotedSources("[[cite:s1]]", [marker], first.run_id, events);
+  const trace = quotedSources("[[cite:s1]] [[cite:s1]]", [marker, { ...marker, start: 12, end: 23 }], first.run_id,
+    [first, unrelated, other]);
+  assert.deepEqual(trace.sources.map(row => row.eventId), [first.id]);
+  assert.equal(trace.links.size, 2);
+  for (const items of [[first, second], [unrelated, other], [citation(4, { citation_id: "s1", locator: "answer://a/b/c" })]]) {
+    assert.equal(single(items).sources.length, 0);
+    assert.equal(single(items).missing, true);
+  }
+});
 
 test("citation projection retains source identity while unrelated stream events grow", () => {
   const select = createCitationSourceSelector();

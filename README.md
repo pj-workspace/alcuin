@@ -174,6 +174,8 @@ To check the wording before sending, expand a draft excerpt and choose **Review 
 
 In the answer, select a citation to read the excerpt, its speaker and its original time. **Open original message** takes you to those words in context. **Back to citation** returns to the reference you were reading.
 
+When you quote a reply, include its numbered citation to keep the source within reach. Expand the quote in your draft, sent message or follow-up answer. Under **Cited in this passage**, choose a source to check the original question, saved excerpt and retrieval time. For a document, choose **Read in context** to see the highlighted passage. **Go back** returns to the same source. If the source belongs to this chat, **Add to question** puts it in your draft for review.
+
 ### Talk to your agent
 
 With the official OpenAI connection configured, open **Studio → Chat** and select the waveform beside **Send**, then **Start call**. Live voice uses the current agent’s instructions and recent chat text. To take a turn, speak or choose **Interrupt reply**. The button also works with your microphone muted and keeps the call connected. If the connection briefly drops, Studio allows up to ten seconds for recovery. You can still hang up during that time.

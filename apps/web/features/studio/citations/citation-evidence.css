@@ -2,6 +2,7 @@
 .citation-history { margin-top: 12px; }
 .citation-history p { margin: 6px 0; color: var(--faint); font-size: 11px; line-height: 1.65; }
 [data-citation-suffix] { white-space: nowrap; }
+.markdown-answer :is(p, li):has(.citation-inline:last-child) { text-wrap: pretty; }
 .citation-inline { display: inline-flex; align-items: baseline; gap: 3px; max-width: 100%; padding: 0; margin: 0 2px; border: 0; color: var(--ultramarine); background: none; vertical-align: baseline; font: inherit; line-height: inherit; }
 .citation-reference-number { display: inline-flex; justify-content: center; align-items: center; min-width: 19px; height: 18px; padding: 0 5px; border-radius: 5px; color: var(--ultramarine); background: var(--ultramarine-soft); font-size: 10px; font-weight: 680; font-variant-numeric: tabular-nums; vertical-align: super; transform: translateY(-2px); transition: color var(--motion-fast) ease, background var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out); }
 .citation-inline:hover .citation-reference-number { color: var(--surface-strong); background: var(--ultramarine); transform: translateY(-3px); }
@@ -244,6 +245,8 @@ dialog.citation-preview { inset: auto; margin: 0; }
 .citation-preview-passage p { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .citation-preview .citation-excerpt-label { font-size: 12px; }
 .citation-preview .citation-excerpt { font-size: 14px; line-height: 1.65; }
+.citation-preview .citation-evidence-footer { font-size: 12px; color: var(--muted); }
+.citation-preview[data-sheet="true"] .citation-evidence-footer a { min-height: 44px; }
 @media (prefers-reduced-motion: no-preference) {
   .citation-preview:has(.citation-preview-steps) .citation-preview-body {
     animation: citation-passage-in 160ms var(--ease-out);

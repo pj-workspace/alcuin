@@ -3,7 +3,7 @@
 import type { CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 import { AlcuinApiError } from "@alcuin/sdk";
 import { ArrowRight, ExternalLink, History, RotateCcw, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
@@ -58,8 +58,8 @@ function OriginDetails({ origin, zh, threadId, pointer }: { origin: Origin; zh: 
   </dl>;
 }
 
-export function CitationOriginDialog({ threadId, pointer, direct, attachment, onTravel, canTravel, trigger, onClose }: Props & {
-  trigger: HTMLButtonElement; onClose(): void;
+export function CitationOriginDialog({ threadId, pointer, direct, attachment, onTravel, canTravel, trigger, onClose, footerAction }: Props & {
+  trigger: HTMLButtonElement; onClose(): void; footerAction?: ReactNode;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
@@ -116,6 +116,7 @@ export function CitationOriginDialog({ threadId, pointer, direct, attachment, on
         {state.status === "ready" && <OriginDetails origin={state.origin} zh={zh} threadId={threadId} pointer={pointer}/>}
       </div>
       <footer><button type="button" onClick={close}>{zh ? "返回原处" : "Go back"}</button>
+        {state.status === "ready" && footerAction}
         {onTravel && state.status === "ready" && (canTravel?.(state.origin.reference) ?? true) && <button type="button" onClick={travel}>{zh ? "在对话中查看" : "Show in conversation"}<ArrowRight size={14}/></button>}</footer>
     </div>
   </dialog>, document.body);

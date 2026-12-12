@@ -27,6 +27,20 @@ Workspace operators can select up to four excerpts for a Chat Run. In selection 
 
 The draft reader calls `POST /v1/search/messages/context` with the same pointer. The operator-only response contains the verified reference, up to 800 Unicode code points on either side, and omission flags. Context is clipped at configured credentials and remains in the open reader. Adjusting an excerpt verifies the new pointer through the preview endpoint and updates that item in place. Submission still resolves the saved pointers independently.
 
+For assistant excerpts the context response also includes `citation_markers`.
+Each entry has a source Run's `citation_id` and half-open Unicode code point
+offsets `start` and `end` relative to the excerpt. The full saved Markdown
+determines which native markers belong to prose. Incomplete markers, code,
+escaped syntax and link labels do not become citations.
+
+Studio checks the pointer, excerpt and marker spans when the reader opens
+the quote. It resolves each ID only against that reply's saved citation events.
+An ambiguous ID or unavailable record cannot fall back to an identically
+numbered source in the current answer. Web, document and attachment entries
+open the original Thread's retrieval record. Staging its evidence for another
+question requires the same Thread. Quoted messages keep their original text
+and offsets in storage and export.
+
 The context composer treats each selected excerpt as untrusted evidence for that Run. Its persisted `citation.created` event records the source thread, speaker, original time and range. Studio links the answer to the original visible words and back to its citation. Exported sources retain the quoted words and their attribution.
 
 Selecting text in a completed Studio reply uses the same message pointer. Studio maps the selection to the saved Markdown and compares it with the server preview before adding it to the draft. The reply’s source picker lets the user adjust passages, including selections that span multiple Markdown blocks.
