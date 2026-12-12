@@ -1051,6 +1051,10 @@ class ControlPlaneRepository(
         self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
     ) -> Record | None: ...
 
+    def reply_correction_sources(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int,
+    ) -> list[Record]: ...
+
     def save_passage(
         self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int, digest: str,
     ) -> Record | None: ...

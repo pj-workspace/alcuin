@@ -1176,6 +1176,39 @@ class SqlRepository(HumanInputStorage):
             return None
         return dict(row)
 
+    def reply_correction_sources(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int,
+    ) -> list[dict[str, Any]]:
+        # The unique (run_id, role) index gives one pair per Run. Restrict
+        # children by the persisted parent before reading any reply text.
+        rows = self._all(
+            f"""WITH pairs AS NOT MATERIALIZED (
+                    SELECT r.id, u.sequence AS asked, m.sequence AS answered,
+                           u.parts_json::jsonb AS question, m.parts_json AS reply, m.created_at
+                    FROM runs r
+                    JOIN messages u ON u.workspace_id = r.workspace_id AND u.thread_id = r.thread_id
+                        AND u.run_id = r.id AND u.role = 'user' AND u.status = 'completed'
+                    JOIN messages m ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+                        AND m.run_id = r.id AND m.role = 'assistant' AND m.status = 'completed'
+                    WHERE r.workspace_id = ? AND r.thread_id = ? AND u.sequence < m.sequence
+                      AND {_BRANCHABLE_RUN}
+                )
+                SELECT c.id AS run_id, c.created_at, c.question AS parts,
+                       (SELECT string_agg(part->>'text', '' ORDER BY ordinal)
+                        FROM jsonb_array_elements(c.reply::jsonb) WITH ORDINALITY AS output(part, ordinal)
+                        WHERE part->>'type' = 'text') AS revised_text
+                FROM pairs p JOIN pairs c ON p.answered < c.asked
+                WHERE p.id = ? AND c.question->1->>'type' = 'reply_correction'
+                  AND c.question->1->>'run_id' = p.id
+                  AND c.question->2->'start' < to_jsonb(?::int)
+                  AND c.question->2->'end' > to_jsonb(?::int)
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p.question) part
+                      WHERE part->>'type' = 'task_instruction' OR part->>'source' IN ('embed', 'requested_tool'))
+                ORDER BY c.asked""",
+            (workspace_id, thread_id, run_id, end, start),
+        )
+        return [{**row, "parts": self._decoded_json(row["parts"])} for row in rows]
+
     def save_passage(
         self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int, digest: str,
     ) -> dict[str, Any] | None:

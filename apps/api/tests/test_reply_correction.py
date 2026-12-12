@@ -191,3 +191,51 @@ def test_rejects_hidden_forged_and_non_chat_origins_before_writing(chat):
     store.complete_task("ws_demo", task["id"], expected_revision=task["revision"], result={"summary": "Reviewed"})
     response = client.post(path, headers=HEADERS, json={**body, "corrects_reply": {**selection, "run_id": step_run}})
     assert response.status_code == 422 and response.json()["detail"]["code"] == "reply_correction_unavailable"
+
+
+def test_correction_lookup_uses_only_the_selected_occurrence_and_completed_direct_edits(chat):
+    from test_answer_updates import _embed
+
+    client, store, thread, requests = chat
+    text = "📚 周六两点，周日两点。"
+    parent = _seed(store, thread, text)
+    path = "/v1/search/messages/corrections"
+    pointer = {"thread_id": thread["id"], "run_id": parent, "role": "assistant", "start": 9, "end": 11}
+    preview = client.post("/v1/search/messages/preview", headers=HEADERS, json=pointer).json()
+    assert preview["excerpt"] == "两点"
+
+    def correct(ref, instruction, reply, status="completed"):
+        parts = [{"type": "text", "text": instruction},
+                 {"type": "reply_correction", "run_id": ref["run_id"]}, ref]
+        run = store.create_run_with_messages("ws_demo", thread["id"], thread["agent_version_id"],
+                                             instruction, parts, 10)
+        store.finalize_assistant_message("ws_demo", run["id"], status, reply, 100)
+        return run["id"]
+
+    first = correct(preview, "周日改到四点", "周日四点，其他照旧")
+    changed = client.post("/v1/search/messages/preview", headers=HEADERS, json={
+        **pointer, "run_id": first, "start": 2, "end": 4,
+    }).json()
+    correct(changed, "再改到五点", "周日五点")
+    correct(preview, "不完整", "时间待定", "failed")
+    secret = correct(preview, "私人记录", "correction-test-key")
+    second = correct(preview, "周日改到三点", "周日三点，无需预约")
+    response = client.post(path, headers=HEADERS, json=pointer)
+    assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+    result = response.json()
+    assert result["reference"] == preview
+    assert [hit["run_id"] for hit in result["corrections"]] == [first, second]
+    assert all(hit["start"] == 9 and hit["end"] == 11 and hit["created_at"] for hit in result["corrections"])
+    assert [hit["instruction"] for hit in result["corrections"]] == ["周日改到四点", "周日改到三点"]
+    for private in ("其他照旧", "无需预约", "correction-test-key", "私人记录", secret):
+        assert private not in response.text
+    assert client.post(path, headers=HEADERS, json={**pointer, "start": 10, "end": 12}).json()["corrections"] == result["corrections"]
+    for start, end in [(4, 6), (6, 9), (11, 12)]:
+        assert client.post(path, headers=HEADERS, json={**pointer, "start": start, "end": end}).json()["corrections"] == []
+    assert client.post(path, headers=_embed(thread), json=pointer).status_code == 403
+    assert client.post(path, headers={"X-Alcuin-Workspace": "ws_other"}, json=pointer).status_code == 404
+    assert client.post(path, headers=HEADERS, json={**pointer, "thread_id": "elsewhere"}).status_code == 404
+    for bad in ({"role": "user"}, {"start": True}, {"instruction": "do-not-echo"}):
+        invalid = client.post(path, headers=HEADERS, json={**pointer, **bad})
+        assert invalid.status_code == 422 and "do-not-echo" not in invalid.text
+    assert not requests

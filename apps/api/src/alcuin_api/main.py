@@ -144,6 +144,7 @@ from .knowledge_wiring import (
     knowledge_tool_definition,
 )
 from .mcp_gateway import MCPGateway
+from .reply_correction import CorrectionLookup, MessageCorrections, correction_hits
 from .message_context import answer_reference_snapshot, build_message_context, overlaps_secret, public_reference, reference_snapshot
 from .saved_passages import (
     PassagePage, PassageSearch, SavedPassage, SavedPassageInput, save_passage, search_passages,
@@ -1304,6 +1305,23 @@ def create_app(
         reference, text, secrets = resolve_message_source(scope, payload)
         return build_message_context(reference, text, secrets)
 
+    @app.post("/v1/search/messages/corrections")
+    def list_message_corrections(
+        payload: CorrectionLookup, scope: ScopeDependency, response: Response,
+    ) -> MessageCorrections:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        reference, text, _ = resolve_message_source(scope, payload)
+        if correction_contains_credentials(text, settings):
+            raise missing("Message excerpt")
+        if correction_contains_credentials(reference.thread_title, settings):
+            reference = reference.model_copy(update={"thread_title": "[REDACTED]"})
+        rows = repository.reply_correction_sources(
+            scope.workspace_id, payload.thread_id, payload.run_id, payload.start, payload.end,
+        )
+        return MessageCorrections(reference=reference, corrections=correction_hits(reference, text, rows, settings))
+
     @app.post("/v1/search/messages/preview", response_model=MessageReference)
     def preview_message_reference(
         payload: MessageReferenceInput, scope: ScopeDependency, response: Response,
@@ -2182,6 +2200,9 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def safe_input_validation(request: Request, exc: RequestValidationError):
+        if request.url.path == "/v1/search/messages/corrections":
+            return JSONResponse(status_code=422, content={"detail": "Invalid correction lookup"},
+                                headers={"Cache-Control": "private, no-store"})
         if request.url.path in ("/v1/saved-passages", "/v1/saved-passages/search"):
             return JSONResponse(status_code=422, content={"detail": "Invalid saved passage request"},
                                 headers={"Cache-Control": "private, no-store"})
