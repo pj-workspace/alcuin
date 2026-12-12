@@ -97,6 +97,7 @@ import { FollowupInterrupt } from "./followup-interrupt";
 import { ComposerPassage } from "./attachments/composer-passage";
 import { ComposerWebSource } from "./composer-web-source";
 import { QuestionRevisionDraft } from "./question-revision-draft";
+import { SendAnswerUpdate } from "./questions/answer-update";
 import { QuestionRevisionSources } from "./question-revision-sources";
 import { ComposerContextNotice } from "./composer-context-notice";
 import { artifactReferenceCopy, artifactReferenceError } from "@/features/studio/artifacts/artifact-reference-copy";
@@ -738,6 +739,18 @@ export function StudioView({
     field?.focus({ preventScroll: true });
     field?.setSelectionRange(field.value.length, field.value.length);
   }, [draftKey, locale, showToast]);
+  const { send } = session;
+  const sendAnswerUpdate = useCallback<NonNullable<React.ContextType<typeof SendAnswerUpdate>>>(
+    (target, value, accepted) => send(value, [], {
+      runOptions: { modelOverride, providerOverride, reasoningEffort },
+      answerUpdate: target,
+      onAccepted: () => setDocumentReferenceError(null),
+      onRunAccepted: run => {
+        liveArtifactRun.current = run.id;
+        accepted(run.id);
+      },
+    }), [send, modelOverride, providerOverride, reasoningEffort],
+  );
   const canRetryModel = stageEnabled && !draft.questionRevision && !mediaPanel && !running && !interrupting && !providerCatalogError;
   const replyModels = useMemo(() => passageThreadId ? {
     workspaceId: workspace.id, threadId: passageThreadId, models: modelProfiles.filter(model => model.input_modalities.includes("text")),
@@ -1280,6 +1293,7 @@ export function StudioView({
           <BranchNavigationContext.Provider value={passageThreadId ? onBranchCreated : null}>
           <ReplyModelsContext.Provider value={replyModels}>
           <ReplyQuoteContext.Provider value={replyQuoteActions}>
+          <SendAnswerUpdate.Provider value={stageEnabled && !mediaPanel && !running && !interrupting && !modelBlockReason ? sendAnswerUpdate : null}>
           <ConversationTimeline history={branchOrigin && passageThreadId && <BranchHistory key={passageThreadId} workspaceId={workspace.id} threadId={passageThreadId} origin={branchOrigin} holdPosition={holdPosition} />}
             documentsByRun={artifactEnabled ? conversationDocuments : undefined}
             onRewriteApplied={refreshCanvas}
@@ -1310,6 +1324,7 @@ export function StudioView({
             </div> : waitingForHistory || state.phase === "loading" ? <div className="panel-loading" role="status"><span className="micro-loader" />{locale === "zh" ? "正在打开对话…" : "Opening conversation…"}</div> : entryLayout || branchOrigin ? false : welcome}
           />
           <ReplySelectionShortcut turns={state.turns} timelineRef={timelineRef} />
+          </SendAnswerUpdate.Provider>
           </ReplyQuoteContext.Provider>
           </ReplyModelsContext.Provider>
           </BranchNavigationContext.Provider>

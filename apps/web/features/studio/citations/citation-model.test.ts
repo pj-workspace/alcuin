@@ -5,6 +5,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
+import { answerInContext, answerUpdatePointers, latestAnswerUpdate } from "../questions/answer-update-model.ts";
+import { optimisticTurn } from "../thread-session-reducer.ts";
 import { quotedSources, verifiedQuoteMarkers } from "./quoted-sources.ts";
 import { citationPageLabel, collectCitationSources, createCitationSourceSelector, receiptSource, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, savedAnswer, scopeAnswerEvidence, type CitationMarkdownNode } from "./citation-model.ts";
 
@@ -327,4 +329,32 @@ test("an answer shortcut is bound to one matching receipt, even across Unicode e
   assert.equal(savedAnswer(ref, "other"), undefined);
   assert.equal(savedAnswer({ ...ref, source: "web" }, "t"), undefined);
   assert.equal(savedAnswer({ ...ref, locator: "answer://t/later/q1" }, "t"), undefined);
+});
+
+test("a reply can only point to the last accepted change at that time and its verified receipt", () => {
+  const question = "Who is this for?";
+  const answered_at = "2026-12-01T00:12:00Z";
+  const metadata = { kind: "human_answer", thread_id: "t", run_id: "run-sources", input_id: "q1", question, answered_at };
+  const original = citation(3, { metadata, snippet: "Original", source: "human_answer", citation_id: "s1", locator: "answer://t/run-sources/q1" });
+  const events: ExecutionEvent[] = [
+    { ...citation(1, { input_id: "q1", question }), type: "input.required" },
+    { ...citation(2, { input_id: "q1", answer: "Original", answered_at }), type: "input.answered" },
+    original,
+  ];
+  const source = { ...optimisticTurn("source", "Draft", []), events, runId: "run-sources", optimistic: false, status: "completed" as const };
+  const target = { type: "answer_update" as const, run_id: "run-sources", input_id: "q1", event_id: original.id, question };
+  const change = { ...source, runId: "a", confirmedInput: "First", answerUpdate: target, events: [] };
+  const later = { ...change, runId: "b", confirmedInput: "Latest" };
+  const turns = [source, change, { ...source, runId: "reply" }, later];
+  const pointer = { run_id: "a", source_run_id: "run-sources", input_id: "q1" };
+  const ctx: ExecutionEvent = { ...citation(1, { answer_updates: [pointer, pointer, { ...pointer, input_id: "other", text: "forged" }] }),
+    type: "context.assembled", run_id: "reply" };
+  assert.deepEqual(answerUpdatePointers(ctx), [pointer]);
+  assert.equal(latestAnswerUpdate(turns, target)?.confirmedInput, "Latest");
+  assert.deepEqual(answerInContext(turns, "t", "reply", pointer), { question, text: "First" });
+  assert.equal(answerInContext(turns, "t", "b", pointer), undefined);
+  assert.equal(answerInContext(turns, "t", "reply", { ...pointer, run_id: "b" }), undefined);
+  assert.equal(answerInContext(turns, "other", "reply", pointer), undefined);
+  assert.equal(answerInContext([{ ...source, events: [...events, original] }, change], "t", "a", pointer), undefined);
+  assert.equal(latestAnswerUpdate([source, { ...change, confirmedInput: undefined }], target), undefined);
 });

@@ -7,20 +7,31 @@ import { useI18n } from "@/shared/lib/i18n";
 import type { ConversationTurn } from "../thread-session-reducer";
 import { approvalPreviewTitle, correctionPointers, correctionRecord } from "./approval-model";
 import { ApprovalReview } from "./approval-review";
+import { answerInContext, answerUpdatePointers } from "../questions/answer-update-model";
+import Link from "next/link";
 import styles from "./correction-context.module.css";
 
 export const CorrectionSources = createContext<readonly ConversationTurn[]>([]);
 
-export const CorrectionContext = memo(function CorrectionContext({ event }: { event: ExecutionEvent }) {
+export const CorrectionContext = memo(function CorrectionContext({ event, threadId }: { event: ExecutionEvent; threadId: string }) {
   const refs = correctionPointers(event);
+  const answers = answerUpdatePointers(event);
   const { locale } = useI18n();
+  const label = locale === "zh" ? `本轮带入了 ${refs.length} 条调整`
+    : refs.length === 1 ? "1 earlier change included" : `${refs.length} earlier changes included`;
+  return <>
+    {refs.length > 0 && <Details label={label}><CorrectionList runId={event.run_id} refs={refs} /></Details>}
+    {answers.length > 0 && <Details label={locale === "zh" ? "参考的更正" : "Updated answers in context"}>
+      <AnswerList threadId={threadId} runId={event.run_id} refs={answers} />
+    </Details>}
+  </>;
+});
+
+function Details({ label, children }: { label: string; children: React.ReactNode }) {
   const [state, setState] = useState<"initial" | "open" | "closed">("initial");
   const open = state === "open";
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
-  if (!refs.length) return null;
-  const label = locale === "zh" ? `本轮带入了 ${refs.length} 条调整`
-    : refs.length === 1 ? "1 earlier change included" : `${refs.length} earlier changes included`;
   return <div className={styles.context} onKeyDown={e => {
     if (!open || e.key !== "Escape") return;
     e.stopPropagation();
@@ -32,10 +43,30 @@ export const CorrectionContext = memo(function CorrectionContext({ event }: { ev
       <MessageSquareQuote size={15} aria-hidden />{label}<ChevronRight size={14} aria-hidden />
     </button>
     <div id={id} className={styles.panel} inert={!open} data-open={open}>
-      <div>{state !== "initial" && <CorrectionList runId={event.run_id} refs={refs} />}</div>
+      <div>{state !== "initial" && children}</div>
     </div>
   </div>;
-});
+}
+
+function AnswerList({ runId, threadId, refs }: { runId: string; threadId: string; refs: ReturnType<typeof answerUpdatePointers> }) {
+  const turns = useContext(CorrectionSources);
+  const zh = useI18n().locale === "zh";
+  return <div className={styles.content}><ol>
+    {refs.map(ref => {
+      const answer = answerInContext(turns, threadId, runId, ref);
+      return <li key={ref.input_id}>{answer ? <>
+        <div className={styles.row}>
+          <bdi>{answer.question}</bdi>
+          <Link scroll={false} href={{ pathname: "/studio", query: { thread: threadId, run: ref.run_id, speaker: "user",
+            fromThread: threadId, fromRun: runId, fromSpeaker: "assistant" } }}>
+            {zh ? "查看更正" : "View update"}
+          </Link>
+        </div>
+        <blockquote dir="auto">{answer.text}</blockquote>
+      </> : <p>{zh ? "暂时无法核对这条更正。" : "This update could not be verified."}</p>}</li>;
+    })}
+  </ol></div>;
+}
 
 // Only an inspected receipt needs to subscribe to the surrounding conversation.
 function CorrectionList({ runId, refs }: { runId: string; refs: ReturnType<typeof correctionPointers> }) {

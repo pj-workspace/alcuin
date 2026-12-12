@@ -146,7 +146,8 @@ function ActivityBody({ current, workspaceId, threadId, onShowInChat, waiting }:
   const [all, setAll] = useState(false);
   const highlights = useMemo(() => activityHighlights(rows), [rows]);
   const showFilter = highlights.length < rows.length;
-  const context = rows.find(row => row.first.type === "context.assembled" && row.first.payload.approval_corrections)?.first;
+  const context = rows.find(row => row.first.type === "context.assembled" &&
+    (row.first.payload.approval_corrections || row.first.payload.answer_updates))?.first;
   const duration = useMemo(() => !failed && !loading && ["completed", "failed", "cancelled"].includes(turn.status)
     ? activeRunDuration(turn.events) : 0, [failed, loading, turn]);
   return <div className={styles.body}>
@@ -164,7 +165,7 @@ function ActivityBody({ current, workspaceId, threadId, onShowInChat, waiting }:
       <button type="button" onClick={retry}><RotateCcw size={14} aria-hidden />{zh ? "重试" : "Retry"}</button>
     </div>}
     {!rows.length && !loading && !failed && <p className={styles.empty}>{zh ? "这轮对话还没有执行记录。" : "No activity for this turn yet."}</p>}
-    {context && <CorrectionContext key={context.id} event={context} />}
+    {context && <CorrectionContext key={context.id} event={context} threadId={threadId} />}
     <ol className={styles.list} aria-label={zh ? "本轮执行过程" : "Activity for this turn"}>
       {(all ? rows : highlights).map(row => <Step key={row.first.id} row={row} all={all}
         receipt={row.first.type === "input.answered" && row.question

@@ -18,8 +18,9 @@ export const CitationFollowupContext = createContext<{
   focusComposer(): void;
 } | null>(null);
 
-export function AddCitationReference({ source, onStaged, onAsk }: {
+export function AddCitationReference({ source, onStaged, onAsk, originalAnswer }: {
   source: CitationSource;
+  originalAnswer?: boolean;
   onStaged?: () => void;
   onAsk?: (focusComposer: () => void) => void;
 }) {
@@ -51,6 +52,7 @@ export function AddCitationReference({ source, onStaged, onAsk }: {
     <button type="button" onClick={stage} disabled={added && !onAsk}>
       {added ? <Check size={14}/> : answer ? <Quote size={14}/> : <Plus size={14}/>}
       {onAsk ? (zh ? "就这段追问" : "Ask about this excerpt") : added ? (zh ? "已加入提问" : "Added to question")
+        : originalAnswer ? (zh ? "引用原回答" : "Quote original answer")
         : answer ? (zh ? "引用我的回答" : "Use my answer") : (zh ? "加入提问" : "Add to question")}
     </button>
     {answer?.truncated && <span>{zh ? "仅引用前 1200 字" : "First 1,200 characters only"}</span>}

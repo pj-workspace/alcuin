@@ -607,3 +607,23 @@ test("compact adjustment history restores old replies without replacing or dupli
   assert.deepEqual(restored[0].events, [receipt]);
   assert.deepEqual(restored[1].events, []);
 });
+
+test("a rejected answer stays out of the public transcript until accepted", () => {
+  const state = { ...initialThreadSessionState, thread: detail.thread, turns: turnsFromThreadDetail(detail) };
+  const pending = threadSessionReducer(state, { type: "answer.sending" });
+  assert.equal(pending.phase, "submitting");
+  assert.equal(pending.turns, state.turns);
+  assert.deepEqual(threadSessionReducer(pending, { type: "answer.rejected" }), state);
+});
+
+test("an answer update is restored only once alongside the accepted user text", () => {
+  const history = structuredClone(detail);
+  const message = history.messages.find(item => item.role === "user")!;
+  const update = { type: "answer_update" as const, run_id: "src", input_id: "q", event_id: "e", question: "Who?" };
+  message.parts = [{ type: "text", text: "The team" }, update];
+  const [turn] = turnsFromThreadDetail(history);
+  assert.deepEqual(turn.answerUpdate, update);
+  assert.equal(turn.confirmedInput, "The team");
+  message.parts.push(update);
+  assert.equal(turnsFromThreadDetail(history)[0].answerUpdate, undefined);
+});

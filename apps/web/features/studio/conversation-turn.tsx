@@ -99,6 +99,15 @@ export const ConversationTurn = memo(function ConversationTurn({
       {hasUserContent && (
         <article className="user-turn" tabIndex={-1} ref={userRef} aria-label={t("You said")}>
           <div className="user-message" role={queryIsMessage ? "group" : undefined} aria-label={queryIsMessage ? queryLabel : undefined}>
+            {turn.answerUpdate && threadId && turn.runId && turn.confirmedInput && <div className={turnStyles.update}>
+              <span>{zh ? "更正回答" : "Updated answer"}</span>
+              <Link className={turnStyles.followup} scroll={false}
+                href={{ pathname: "/studio", query: { thread: threadId, run: turn.answerUpdate.run_id, question: turn.answerUpdate.input_id,
+                  fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }}>
+                <CornerLeftUp size={13} aria-hidden/>{zh ? "查看原提问" : "View original question"}
+              </Link>
+              <bdi>{turn.answerUpdate.question}</bdi>
+            </div>}
             {turn.questionRevision && threadId && turn.runId && <Link className={turnStyles.followup}
               title={turn.questionRevision.excerpt}
               href={{ pathname: "/studio", query: { thread: threadId, run: turn.questionRevision.runId, speaker: "user",
@@ -135,7 +144,8 @@ export const ConversationTurn = memo(function ConversationTurn({
       )}
       <article className="agent-turn" tabIndex={-1} ref={agentRef} aria-label={t("Agent response")}>
         <div className="agent-turn-content">
-          {context?.payload.approval_corrections && <CorrectionContext key={context.id} event={context} />}
+          {threadId && context && (context.payload.approval_corrections || context.payload.answer_updates) &&
+            <CorrectionContext key={context.id} event={context} threadId={threadId} />}
           <RunOutput
             events={turn.events}
             status={turn.status}

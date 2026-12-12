@@ -1,4 +1,5 @@
 import type {
+  AnswerUpdateMessagePart,
   ArtifactReferenceMessagePart,
   AttachmentPassageMessagePart,
   MessageReferencePart,
@@ -33,6 +34,7 @@ export type ConversationTurn = {
   canReviseQuestion?: boolean;
   canBranch?: boolean;
   questionRevision?: { runId: string; excerpt?: string };
+  answerUpdate?: AnswerUpdateMessagePart;
   webQuery?: string;
   input: string;
   /** The exact sent text, verified against the accepted Run or its saved user message. */
@@ -78,6 +80,7 @@ export type ThreadSessionAction =
   | { type: "hydrate.completed"; detail: ThreadDetailShape; latestRunEvents?: ExecutionEvent[]; latestRunStatus?: RunStatus; latestRunId?: string }
   | { type: "hydrate.failed"; message: string }
   | { type: "turn.submitted"; turn: ConversationTurn }
+  | { type: "answer.sending" | "answer.rejected" }
   | { type: "thread.created"; thread: Thread }
   | { type: "run.created"; optimisticId: string; run: Run }
   | { type: "references.hydrated"; threadId: string; runId: string; message: ThreadMessage }
@@ -145,6 +148,10 @@ export function threadSessionReducer(
     }
     case "hydrate.failed":
       return { ...state, phase: state.activeRunId ? state.phase : "error", error: action.message };
+    case "answer.sending":
+      return { ...state, phase: "submitting" };
+    case "answer.rejected":
+      return { ...state, phase: state.error ? "error" : "idle" };
     case "turn.submitted":
       return {
         ...state,
@@ -466,7 +473,9 @@ function referencesFromMessage(message: ThreadMessageShape | undefined) {
     .map((part) => ({ ...part }));
   const passage = parts.find((part) => part.type === "attachment_passage");
   const revision = parts.find(part => part.type === "question_revision");
+  const updates = parts.filter(part => part.type === "answer_update");
   return {
+    answerUpdate: updates.length === 1 ? updates[0] : undefined,
     questionRevision: revision && { runId: revision.run_id, excerpt: revision.excerpt },
     webQuery: parts.find(part => part.type === "web_query")?.query,
     followupToRunId: parts.find(part => part.type === "followup")?.run_id,

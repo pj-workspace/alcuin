@@ -136,10 +136,37 @@ PUBLIC_LOOKUP_OUTCOMES = {
 
 CORRECTION_QUERIES = ("which ticket did i mean", "我刚才改成了哪张工单")
 OUTCOME_QUERIES = ("did the revised proposal run", "调整后的提议执行了吗")
+CURRENT_ANSWER = "Current answer update:\n"
+PRIOR_ANSWER = "Effective prior answer update:\n"
+AUDIENCE_QUERIES = ("What is the current audience for the report?", "这份报告现在写给谁看？")
+
+
+def audience_reply(messages: list[dict[str, Any]], marker: str) -> str:
+    # Use only the structured update, never a previous assistant reply or the raw input.
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        text = str(message.get("content") or "")
+        for block in reversed(text.split(marker)[1:]):
+            try:
+                update = json.loads(block.partition("\n")[0])
+            except ValueError:
+                continue
+            if not isinstance(update, dict) or not isinstance(update.get("answer"), str):
+                continue
+            if update.get("question") == "Who will read the report?":
+                return f"The current audience is {update['answer']}"
+            if update.get("question") == "这份报告主要写给谁看？":
+                return f"这份报告现在写给{update['answer']}"
+    return "No updated audience answer reached the model."
 
 
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    if CURRENT_ANSWER in last_user:
+        return audience_reply(messages[-1:], CURRENT_ANSWER)
+    if any(query in last_user for query in AUDIENCE_QUERIES):
+        return audience_reply(messages, PRIOR_ANSWER)
     outcome_query = any(query in last_user.casefold() for query in OUTCOME_QUERIES)
     if outcome_query or any(query in last_user.casefold() for query in CORRECTION_QUERIES):
         # Only the historical user change can supply the answer. Neither an
@@ -400,6 +427,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
     event: dict[str, Any] | None = None
     supplied_evidence = any(header.casefold() in prompt for header in (
         SELECTED_EVIDENCE_HEADER, PUBLIC_LOOKUP_HEADER, *PUBLIC_LOOKUP_OUTCOMES,
+        CURRENT_ANSWER, *AUDIENCE_QUERIES,
     ))
     if last_message.get("role") != "tool" and not supplied_evidence:
         if "ask my audience" in prompt and "human_ask" in tools:

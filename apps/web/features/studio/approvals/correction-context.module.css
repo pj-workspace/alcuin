@@ -38,9 +38,11 @@
 .content li + li { padding-block-start: 8px; border-block-start: 1px solid var(--line-soft); }
 .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 12px; }
 .row bdi { font-weight: 500; }
+.row a { display: inline-flex; align-items: center; min-height: 32px; color: var(--ultramarine); }
+.row a:is(:focus-visible, :hover) { text-decoration: underline; }
 .content blockquote { color: var(--ink); font-size: 14px; white-space: pre-wrap; }
 @media (pointer: coarse) {
-  .trigger, .row button { min-height: 44px; }
+  .trigger, .row button, .row a { min-height: 44px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .trigger { transition: background-color 150ms ease, color 150ms ease; }

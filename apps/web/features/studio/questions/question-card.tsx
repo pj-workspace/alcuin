@@ -7,7 +7,7 @@ import type { RunStatus } from "@alcuin/contracts";
 import { EMPTY_QUESTION_DRAFT, questionDraftStore, validQuestionDraftScope, type QuestionDraftScope } from "./question-draft";
 import type { QuestionRecord } from "./question-model";
 import type { CitationSource } from "../citations/citation-model";
-import { AddCitationReference } from "../citations/citation-followup";
+import { AnswerActions } from "./answer-update";
 
 import "./interaction-card.css";
 
@@ -141,7 +141,8 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source }: Questi
         </div>
       </form> : record.state === "answered" ? <>
         <blockquote className="agent-question-receipt" dir="auto">{record.answer}</blockquote>
-        {source && <AddCitationReference source={source} />}
+        {source && record.answer && <AnswerActions source={source} original={record.answer}
+          editable={!record.taskId && runStatus === "completed"} />}
       </> : null}
     </section>
   );
