@@ -4,6 +4,7 @@ import { Check, ChevronDown, CircleAlert, CircleMinus, Clock3, LoaderCircle, Mes
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { approvalDrafts, reasonLimit } from "./approval-draft";
+import { ApprovalReview, type ApprovalOrigin } from "./approval-review";
 import { approvalParameterHint, approvalPreviewTitle, argumentFields, type ApprovalDecision, type ApprovalRecord } from "./approval-model";
 import { useI18n } from "@/shared/lib/i18n";
 
@@ -26,12 +27,11 @@ const stateIcons = {
 const emptyNote = () => "";
 const noSubscription = () => () => {};
 
-export function ApprovalCard({ record, draftKey, busy, taskStep = false, argumentsPartial, onDecision }: {
+export function ApprovalCard({ record, draftKey, busy, origin, onDecision }: {
   record: ApprovalRecord;
   draftKey: string | null;
   busy: boolean;
-  taskStep?: boolean;
-  argumentsPartial?: boolean;
+  origin?: ApprovalOrigin;
   onDecision: (decision: ApprovalDecision, note?: string) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
@@ -67,14 +67,15 @@ export function ApprovalCard({ record, draftKey, busy, taskStep = false, argumen
       headingRef.current?.focus({ preventScroll: true });
     }
   }, [pending]);
-  const actionTitle = approvalPreviewTitle(record.title, record.tool);
-  const fields = argumentFields(record.arguments);
-  const parameterHint = pending ? approvalParameterHint(argumentsPartial, fields.length, locale) : undefined;
+  const labels = record.labels?.[locale];
+  const actionTitle = labels?.title || approvalPreviewTitle(record.title, record.tool);
+  const fields = argumentFields(record.arguments, labels?.fields);
+  const parameterHint = pending ? approvalParameterHint(record.partial, fields.length, locale) : undefined;
   const description = record.description && ![
     `${record.tool} can change an external system.`,
     `The declarative UI requested ${record.tool}.`,
   ].includes(record.description) ? record.description : null;
-  const showDetails = !taskStep || Boolean(description || fields.length);
+  const showDetails = Boolean(description || fields.length);
   const reasonLabel = reasonOpen ? (locale === "zh" ? "收起原因" : "Hide reason")
     : note.trim() ? (locale === "zh" ? "编辑原因" : "Edit reason") : (locale === "zh" ? "添加原因" : "Add a reason");
   const submit = async (decision: ApprovalDecision) => {
@@ -100,21 +101,24 @@ export function ApprovalCard({ record, draftKey, busy, taskStep = false, argumen
       <div className="action-confirmation-heading interaction-heading">
         <StateIcon size={18} aria-hidden />
         <div>
-          <strong id={`${id}-title`} ref={headingRef} tabIndex={-1} role="status" aria-describedby={actionTitle ? `${id}-action` : undefined}>{t(approvalStateLabels[record.state])}</strong>
+          <div className="action-confirmation-top">
+            <strong id={`${id}-title`} ref={headingRef} tabIndex={-1} role="status" aria-describedby={actionTitle ? `${id}-action` : undefined}>{t(approvalStateLabels[record.state])}</strong>
+            <ApprovalReview record={record} origin={origin} />
+          </div>
           {actionTitle && <p className="action-confirmation-title" id={`${id}-action`}>{actionTitle}</p>}
-          <p>{pending ? parameterHint ?? (taskStep ? null : t("This action can change an external system. Review it before allowing it.")) : record.state === "unavailable" ? t("No confirmed result is available. Check the target before retrying.") : record.decision === "approved" ? t("You allowed this action once.") : null}</p>
+          <p>{pending ? parameterHint ?? (record.source === "task" ? null : t("This action can change an external system. Review it before allowing it.")) : record.state === "unavailable" ? t("No confirmed result is available. Check the target before retrying.") : record.decision === "approved" ? t("You allowed this action once.") : null}</p>
+          {dateLabel && <time dateTime={record.decidedAt}>{dateLabel}</time>}
         </div>
-        {dateLabel && <time dateTime={record.decidedAt}>{dateLabel}</time>}
       </div>
       {showDetails && <>
         <button type="button" className="action-details-toggle" aria-expanded={detailsOpen} aria-controls={`${id}-details`} onClick={() => setDisclosure({ pending, open: !detailsOpen })}>
-          <span>{taskStep && actionTitle ? (locale === "zh" ? "操作详情" : "Action details") : record.tool || t("Action details")}</span><ChevronDown size={15} aria-hidden />
+          <span>{t("Action details")}</span><ChevronDown size={15} aria-hidden />
         </button>
         <div id={`${id}-details`} className="action-details-motion" data-open={detailsOpen} inert={!detailsOpen}>
           <div className="action-details-inner">
             {description && <p>{description}</p>}
             <dl className="action-fields">
-              {fields.map((field, index) => <div key={index}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}
+              {fields.map((field, index) => <div key={index}><dt>{field.label}</dt><dd dir="auto">{field.value}</dd></div>)}
             </dl>
           </div>
         </div>

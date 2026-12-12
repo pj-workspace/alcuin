@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ExecutionEvent } from "@alcuin/contracts";
+import type { ExecutionEvent, TaskApproval } from "@alcuin/contracts";
 import { approvalDraftKey, createApprovalDrafts, reasonLimit } from "./approval-draft.ts";
-import { approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields } from "./approval-model.ts";
+import { approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields, taskApprovalRecord } from "./approval-model.ts";
 
 const event = (sequence: number, type: string, payload: Record<string, unknown>): ExecutionEvent => ({ id: `e${sequence}`, run_id: "run1", sequence, type, payload, timestamp: "2026-09-22T01:00:00Z" });
 const required = event(1, "approval.required", { approval_id: "a1", tool: "records.update", call_id: "call1", arguments: { record_id: "R-1", status: "ready" } });
@@ -76,6 +76,56 @@ test("a receipt with a reused call ID identifies the exact permission", () => {
   assert.deepEqual(states(receipt), ["pending", "approved"]);
   assert.deepEqual(states({ ...receipt, payload: { ...receipt.payload, approval_id: "a2" } }), ["pending", "succeeded"]);
   assert.deepEqual(states({ ...receipt, payload: { ...receipt.payload, approval_id: "wrong" } }), ["pending", "approved"]);
+});
+
+test("only the bounded projection is shown, and labels never substitute values", () => {
+  const unsafe = { ...required.payload, arguments: { body: "private", overwrite: true } };
+  const projected = (extra: object) => approvalRecords([event(1, "approval.required", {
+    ...unsafe, ...extra,
+  })], "waiting_for_approval")[0];
+  assert.deepEqual(projected({}).arguments, {});
+  assert.equal(projected({}).partial, true);
+  const record = projected({
+    display_arguments: { status: "ready", nested: { raw: "private" } },
+    arguments_partial: false, approval_labels: { zh: { fields: { status: "目标状态" } } },
+  });
+  assert.deepEqual(record.arguments, { status: "ready" });
+  assert.equal(record.partial, true);
+  assert.deepEqual(argumentFields(record.arguments, record.labels?.zh?.fields), [{ label: "目标状态", value: "ready" }]);
+  assert.equal(projected({ display_arguments: {}, arguments_partial: false }).partial, false);
+  assert.equal(projected({ source: "extension.ui_block" }).source, "form");
+  assert.equal(projected({ task_id: "task" }).source, "task");
+  const task = taskApprovalRecord({ ...unsafe, id: "approval", state: "pending" } as unknown as TaskApproval);
+  assert.deepEqual(task.arguments, {});
+  assert.equal(task.partial, true);
+});
+
+test("timestamps belong to the same request, decision, and unique execution receipt", () => {
+  const at = "2026-09-22T01:00:01Z";
+  const permission = event(3, "approval.decided", { ...decided.payload, decided_at: at });
+  const receipt = { ...event(4, "tool.completed", {
+    tool: "records.update", call_id: "call1", approval_id: "a1", status: "succeeded",
+  }), timestamp: "2026-09-22T01:00:02Z" };
+  const read = (...events: ExecutionEvent[]) => approvalRecords([required, permission, ...events], "completed")[0];
+  const verified = read(receipt);
+  assert.equal(verified.requestedAt, required.timestamp);
+  assert.equal(verified.decidedAt, at);
+  assert.equal(verified.completedAt, receipt.timestamp);
+  for (const unrelated of [
+    { ...receipt, run_id: "other" }, { ...receipt, sequence: 2 },
+    { ...receipt, payload: { ...receipt.payload, tool: "other" } },
+    { ...receipt, payload: { ...receipt.payload, approval_id: "other" } },
+  ]) {
+    assert.equal(read(unrelated).completedAt, undefined);
+    assert.equal(read(unrelated).state, "unavailable");
+  }
+  const duplicate = { ...receipt, id: "later", sequence: 5 };
+  assert.equal(read(receipt, duplicate).completedAt, undefined);
+  assert.equal(read(receipt, duplicate).state, "unavailable");
+  const denied = event(2, "approval.decided", { approval_id: "a1", decision: "denied" });
+  const rejection = approvalRecords([required, denied, receipt], "completed")[0];
+  assert.equal(rejection.state, "denied");
+  assert.equal(rejection.completedAt, undefined);
 });
 
 test("an unsent approval reason follows only its exact workspace, chat, run and permission", () => {

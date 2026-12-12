@@ -545,3 +545,15 @@ test("records retain the user's choice separately from tool outcomes and omit un
   assert.equal(entry.kind, "action");
   assert.deepEqual(entry.preview, { fields: [{ label: "file name", value: "Report" }], partial: true });
 });
+
+test("completed task summaries use the same localized scalar preview as confirmations", () => {
+  const { record, action } = taskWithDecisions();
+  action.approval_labels = { zh: { title: "分享文件", fields: { file_name: "文件名" } } };
+  action.arguments_partial = false;
+  action.arguments = { file_name: "Report", extra: { body: "private" } };
+  const { source } = taskResultModel(record)!;
+  const entry = resultDecisionGroups(record, [source], "zh")[0].entries[0];
+  assert.equal(entry.kind, "action");
+  assert.equal(entry.title, "分享文件");
+  assert.deepEqual(entry.preview, { fields: [{ label: "文件名", value: "Report" }], partial: true });
+});

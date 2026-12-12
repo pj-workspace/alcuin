@@ -15,9 +15,9 @@ async function requestAction(page: Page) {
 test("reviews the real action, saves a reason, and keeps its receipt across later turns and reload", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   const card = await requestAction(page);
-  await expect(card.locator("dt").filter({ hasText: "ticket id" })).toBeVisible();
+  await expect(card.locator("dt").filter({ hasText: "Ticket ID" })).toBeVisible();
   await expect(card.locator("dd").filter({ hasText: "INC-104" })).toBeVisible();
-  const disclosure = card.getByRole("button", { name: "ops.update_ticket", exact: true });
+  const disclosure = card.getByRole("button", { name: "Action details", exact: true });
   await disclosure.click();
   await expect(disclosure).toHaveAttribute("aria-expanded", "false");
   await expect(card.locator(".action-details-motion")).toHaveCSS("opacity", "0");
@@ -91,6 +91,13 @@ test("an approved but failed action never shows a completed result", async ({ pa
   });
   await page.getByRole("button", { name: "Allow once", exact: true }).click();
   await expect(page.getByRole("region", { name: "Action failed" })).toBeVisible();
+  await page.getByRole("button", { name: "Action history" }).click();
+  const history = page.getByRole("dialog", { name: "Action history" });
+  await expect(history.locator("[data-stage=decision]")).toContainText("You allowed this once");
+  await expect(history.locator("[data-outcome=failed]")).toContainText("Action failed");
+  await expect(history.locator("[data-outcome=succeeded]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(history).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Action completed" })).toHaveCount(0);
   await expect(page.getByText("Operation approved and completed", { exact: true })).toHaveCount(0);
 });

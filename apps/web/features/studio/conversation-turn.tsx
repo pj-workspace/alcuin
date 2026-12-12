@@ -166,6 +166,7 @@ export const ConversationTurn = memo(function ConversationTurn({
           {turn.runId && approvals.map((record) => {
             const draftKey = approvalDraftKey(workspaceId, threadId, turn.runId!, record.id);
             return <ApprovalCard key={draftKey ?? JSON.stringify([workspaceId, turn.runId, record.id])} draftKey={draftKey} record={record} busy={busy}
+              origin={!record.source && turn.confirmedInput ? { message: turn.confirmedInput } : undefined}
               onDecision={(decision, note) => onDecision(turn.runId!, record.id, decision, note)} />;
           })}
         </div>

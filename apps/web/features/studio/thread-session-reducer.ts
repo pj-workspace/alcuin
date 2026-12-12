@@ -35,6 +35,8 @@ export type ConversationTurn = {
   questionRevision?: { runId: string; excerpt?: string };
   webQuery?: string;
   input: string;
+  /** The exact sent text, verified against the accepted Run or its saved user message. */
+  confirmedInput?: string;
   attachments: ConversationAttachment[];
   artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
@@ -170,6 +172,9 @@ export function threadSessionReducer(
           ...turn,
           id: action.run.id,
           runId: action.run.id,
+          confirmedInput: state.thread && action.run.thread_id === state.thread.id
+            && action.run.workspace_id === state.thread.workspace_id && action.run.input_message_id
+            && action.run.input === turn.input && turn.input.trim() ? turn.input : undefined,
           status: action.run.status,
         } : turn),
         phase: "streaming",
@@ -350,11 +355,13 @@ export function turnsFromThreadDetail(
       mergeRunEvents(run.id, failure ? [...receipts, failure] : receipts, run.id === latestRunId ? latestRunEvents : []),
     );
     // Settling a Run does not prove that a local draft matches its persisted input.
-    if (turn.messageReferences?.length && userMessage?.role === "user" && userMessage.status === "completed"
+    if (userMessage?.role === "user" && userMessage.status === "completed"
       && userMessage.id === inputMessageId && userMessage.run_id === run.id
       && userMessage.workspace_id === detail.thread.workspace_id && run.workspace_id === detail.thread.workspace_id
       && userMessage.thread_id === detail.thread.id && run.thread_id === detail.thread.id) {
-      turn.hasSavedMessageReferences = true;
+      if (turn.messageReferences?.length) turn.hasSavedMessageReferences = true;
+      const text = textFromMessage(userMessage);
+      if (text.trim()) turn.confirmedInput = text;
     }
     // A task origin belongs to the canonical assistant output, never to its input
     // or to a citation from another conversation.

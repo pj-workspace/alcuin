@@ -156,6 +156,10 @@ If you’re writing in Studio, open **Waiting for you** in the sidebar. Jump to 
 
 Moving between requests never submits a decision. If you start writing a reason, you can return to it while this page stays open. Refreshing clears unsent reasons. After the agent continues, open the work record again to see your saved answer or approval decision in context.
 
+Choose **Review request** on a confirmation to compare the proposed change with your original message or the task goal and step. Expand a long message to read it in full. If some details are hidden, check the scope before you decide. **Back to confirmation** returns to your unsent reason.
+
+After you decide, **Action history** shows your choice and any matching execution receipt separately. Allowing an action does not guarantee it succeeded. A declined action ends at your decision.
+
 In a completed task, choose **View task result** and expand **Your answers and decisions**. If the task only involved questions or only involved confirmations, the heading names just that kind of record. You can check which questions you answered or skipped, why you allowed or declined an action, and whether an allowed action succeeded. Expand the action name to see any recorded details. **View reply** takes you to that step’s response. **Back to record** returns to your place without submitting anything.
 
 This summary covers the attempts that produced the displayed replies. Opening a quoted step narrows the summary to that step. Use **Evidence** to review records from an earlier attempt or a replaced plan.

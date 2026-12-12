@@ -160,7 +160,7 @@ export function TaskResult(props: TaskResultProps) {
     const source = quotedResultStep(task.thread_id, [model.source, ...model.steps], quoteLanding);
     return source ? { ...model, source, title: source.title, steps: [] } : null;
   }, [task, quoteLanding]);
-  const groups = useMemo(() => display ? resultDecisionGroups(task, [display.source, ...display.steps]) : [], [display, task]);
+  const groups = useMemo(() => display ? resultDecisionGroups(task, [display.source, ...display.steps], locale) : [], [display, task, locale]);
   const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
   const [visit, setVisit] = useState<{ step: StepResult; trigger: HTMLButtonElement; inset: number } | null>(null);
   useLayoutEffect(() => {

@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { approvalDraftKey, approvalDrafts } from "../approvals/approval-draft";
 import { ApprovalCard, approvalStateLabels } from "../approvals/approval-card";
-import { approvalPreviewTitle, type ApprovalDecision } from "../approvals/approval-model";
+import { approvalPreviewTitle, taskApprovalRecord, type ApprovalDecision } from "../approvals/approval-model";
 import { QuestionCard } from "../questions/question-card";
 import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
@@ -239,8 +239,8 @@ export function TaskCanvas({
                 <TaskStepDetail documents={documents.filter(doc => doc.stepId === selectedStep?.id)} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} task={task} step={selectedStep} historical={historical} clarifications={task.clarifications}>
                   {selectedApprovals.map(item => {
                     const draftKey = approvalDraftKey(task.workspace_id, task.thread_id, item.run_id, item.id);
-                    return <ApprovalCard key={draftKey ?? item.id} draftKey={draftKey} taskStep argumentsPartial={item.arguments_partial} busy={approvalBusy}
-                      record={{ ...item, decision: item.decision ?? undefined, note: item.note ?? undefined, decidedAt: item.decided_at ?? undefined }}
+                    return <ApprovalCard key={draftKey ?? item.id} draftKey={draftKey} busy={approvalBusy} record={taskApprovalRecord(item)}
+                      origin={{ goal: task.goal, step: item.step_title }}
                       onDecision={(decision, note) => onDecision(item.run_id, item.id, decision, note)} />;
                   })}
                   {selectedQuestions.map(item => (
@@ -281,7 +281,7 @@ export function TaskCanvas({
                     <button type="button" className="task-evidence-open" onClick={() => openStepLanding({ approvalId: item.id, stepId: item.step_id })}>
                       <ShieldCheck size={16} aria-hidden />
                       <span className="task-evidence-copy">
-                        <strong>{approvalPreviewTitle(item.title, item.tool) || t("Action details")}</strong>
+                        <strong>{item.approval_labels?.[locale]?.title || approvalPreviewTitle(item.title, item.tool) || t("Action details")}</strong>
                         <span>{t(approvalStateLabels[item.state])}{item.note && ` · ${item.note}`}</span>
                       </span>
                       <ChevronRight size={16} aria-hidden />

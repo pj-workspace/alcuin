@@ -200,6 +200,27 @@ const detail: ThreadDetail = {
   ],
 };
 
+test("an action can quote only the verified user message from its own Run", () => {
+  const saved = detail.messages[1];
+  const input = (change: Partial<typeof saved>) => turnsFromThreadDetail({
+    ...detail, messages: [detail.messages[0], { ...saved, ...change }],
+  })[0].confirmedInput;
+  assert.equal(input({}), "Persisted input");
+  for (const change of [
+    { workspace_id: "other" }, { thread_id: "other" }, { run_id: "other" }, { id: "other" },
+    { status: "failed" as const }, { role: "assistant" as const }, { parts: [] },
+  ]) assert.equal(input(change), undefined);
+  const state = { ...initialThreadSessionState, thread: detail.thread, turns: [optimisticTurn("draft", "Hello", [])] };
+  const accepted = (change: Partial<typeof detail.runs[number]>) => threadSessionReducer(state, {
+    type: "run.created", optimisticId: "draft", run: { ...detail.runs[0], input: "Hello", ...change },
+  }).turns[0].confirmedInput;
+  assert.equal(accepted({}), "Hello");
+  assert.equal(accepted({ input: "Server changed this" }), undefined);
+  assert.equal(accepted({ thread_id: "other" }), undefined);
+  assert.equal(accepted({ workspace_id: "other" }), undefined);
+  assert.equal(accepted({ input_message_id: undefined }), undefined);
+});
+
 test("answer sources use saved input quotes, never unsynced draft references", () => {
   const quote = {
     type: "message_reference" as const, run_id: "earlier", thread_id: "thr_1", role: "assistant" as const,

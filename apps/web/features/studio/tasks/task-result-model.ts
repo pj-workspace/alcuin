@@ -1,5 +1,5 @@
 import type { Task, ThreadReply } from "@alcuin/contracts";
-import { argumentFields } from "../approvals/approval-model.ts";
+import { argumentFields, taskApprovalRecord } from "../approvals/approval-model.ts";
 
 export type StepResult = {
   id: string;
@@ -29,7 +29,7 @@ export type ResultDecision = { id: string; at?: string | null } & (
 
 // The reader can be scoped to a single quoted result. Never borrow decisions
 // from a sibling, an earlier attempt, or a step that simply has the same title.
-export function resultDecisionGroups(task: Task, visible: (StepResult | undefined)[]) {
+export function resultDecisionGroups(task: Task, visible: (StepResult | undefined)[], locale: "en" | "zh" = "en") {
   const groups: { step: StepResult; entries: ResultDecision[] }[] = [];
   for (const step of visible) {
     if (!step?.completedReply || !step.runId || !step.attemptId) continue;
@@ -47,9 +47,11 @@ export function resultDecisionGroups(task: Task, visible: (StepResult | undefine
       const outcome = state === "succeeded" || state === "failed" ? state : "unconfirmed";
       // Only the Task API's bounded display projection is eligible for review.
       // Legacy records without a preview flag must not fall back to raw tool data.
+      const record = taskApprovalRecord(action);
+      const labels = record.labels?.[locale];
       const preview = typeof action.arguments_partial === "boolean"
-        ? { fields: argumentFields(action.arguments), partial: action.arguments_partial } : undefined;
-      entries.push({ kind: "action", id: action.id, at: action.decided_at, title: action.title, tool: action.tool,
+        ? { fields: argumentFields(record.arguments, labels?.fields), partial: record.partial } : undefined;
+      entries.push({ kind: "action", id: action.id, at: action.decided_at, title: labels?.title || action.title, tool: action.tool,
         note: action.note, decision, outcome: decision === "approved" ? outcome : null, preview });
     }
     if (!entries.length) continue;

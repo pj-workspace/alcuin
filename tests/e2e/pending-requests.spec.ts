@@ -87,7 +87,7 @@ for (const kind of ["question", "approval"] as const) {
     const receipt = page.getByRole("region", { name: question ? label("Your answer", "你的回答") : label("You declined this action", "你已拒绝这次操作"), exact: true });
     await expect(receipt).toContainText(note);
     if (!question) {
-      const details = receipt.getByRole("button", { name: "ops.update_ticket", exact: true });
+      const details = receipt.getByRole("button", { name: label("Action details", "操作内容"), exact: true });
       await expect(details).toHaveAttribute("aria-expanded", "false");
       await details.press("Enter");
       await expect(receipt.locator(".action-fields")).toContainText(original);

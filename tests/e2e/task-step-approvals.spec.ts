@@ -25,7 +25,7 @@ test("each step authorizes its own write and restores its decision from the work
   } });
   expect(started.ok()).toBe(true);
   async function readTask(): Promise<Task> {
-    const response = await request.get(taskUrl, { headers });
+    const response = await request.get(taskUrl, { headers, maxRetries: 1 });
     expect(response.ok()).toBe(true);
     return response.json();
   }
@@ -83,6 +83,17 @@ test("each step authorizes its own write and restores its decision from the work
       await expect(card.locator(".action-fields dd").first()).toBeInViewport();
       await capture("task-pending-write");
     }
+    const review = card.getByRole("button", { name: zh ? "核对请求" : "Review request" });
+    await review.click();
+    const sheet = page.getByRole("dialog", { name: zh ? "核对请求" : "Review request" });
+    await expect(sheet).toContainText(goal);
+    await expect(sheet).toContainText(titles[index]);
+    await expect(sheet).not.toContainText(titles[1 - index]);
+    await expect(sheet).toContainText(zh ? "工单编号" : "Ticket ID");
+    await expect(sheet.locator("[data-stage=request] time")).toHaveAttribute("datetime", action.requested_at!);
+    await expect(sheet.locator("[data-stage=decision]")).toHaveCount(0);
+    await sheet.getByRole("button", { name: zh ? "返回确认" : "Back to confirmation" }).click();
+    await expect(review).toBeFocused();
     const note = decision === "approved"
       ? (zh ? "已核实首次处理记录。" : "Triage verified.")
       : (zh ? "请等待事件负责人确认。" : "Wait for the incident owner.");
@@ -152,6 +163,22 @@ test("each step authorizes its own write and restores its decision from the work
     await expect(receipt).toHaveAttribute("data-state", index === 0 ? "succeeded" : "denied");
     await expect(receipt.locator("blockquote")).toContainText(done.approvals!.find(item => item.id === action.id)!.note!);
     await expect(receipt.getByRole("textbox")).toHaveCount(0);
+    const history = receipt.getByRole("button", { name: zh ? "操作记录" : "Action history" });
+    await history.click();
+    const recordSheet = page.getByRole("dialog", { name: zh ? "操作记录" : "Action history" });
+    const item = done.approvals!.find(candidate => candidate.id === action.id)!;
+    await expect(recordSheet).toContainText(goal);
+    await expect(recordSheet).toContainText(titles[index]);
+    await expect(recordSheet.locator("[data-stage=decision] time")).toHaveAttribute("datetime", item.decided_at!);
+    if (index === 0) {
+      await expect(recordSheet.locator("[data-outcome=succeeded] time")).toHaveAttribute("datetime", item.completed_at!);
+    } else {
+      await expect(recordSheet.locator("[data-stage=outcome]")).toHaveCount(0);
+      expect(item.completed_at).toBeNull();
+    }
+    await page.screenshot({ path: info.outputPath("task-history-" + index + ".png"), scale: "css", animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await expect(history).toBeFocused();
     if (index === 1) await capture("task-declined-write");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }

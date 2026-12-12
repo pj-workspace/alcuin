@@ -195,3 +195,20 @@
   .interaction-card .action-details-toggle svg,
   .interaction-card .agent-question-options label { transition: none; }
 }
+
+.action-confirmation-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.interaction-card .action-confirmation-top strong { margin: 0; }
+.interaction-card .action-confirmation-top + .action-confirmation-title { margin-block: 5px 2px; }
+.interaction-card .action-confirmation-heading > div > time {
+  display: block;
+  padding: 0;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.interaction-card .action-fields :is(dt, dd) { overflow-wrap: anywhere; }
