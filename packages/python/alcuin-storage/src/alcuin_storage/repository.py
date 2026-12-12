@@ -7729,7 +7729,12 @@ class SqlRepository(HumanInputStorage):
             )
         return [dict(row) for row in rows]
 
-    def recover_nonterminal_tasks(self) -> list[dict[str, Any]]:
+    def recover_nonterminal_tasks(
+        self,
+        *,
+        deferred_leases: list[dict[str, Any]] | None = None,
+        expected_lease: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         """Move interrupted active Tasks to a safe explicit control boundary.
 
         Completed steps remain committed. An in-flight attempt is marked interrupted and
@@ -7738,11 +7743,13 @@ class SqlRepository(HumanInputStorage):
         recovered: list[dict[str, Any]] = []
         recovered_at = utc_now()
         with self.lock, self.connection:
-            rows = self._all(
-                """SELECT * FROM tasks
-                WHERE status IN ('running', 'pause_requested', 'cancel_requested')
-                ORDER BY created_at, id FOR UPDATE"""
-            )
+            query = """SELECT * FROM tasks
+                WHERE status IN ('running', 'pause_requested', 'cancel_requested')"""
+            params: tuple[str, ...] = ()
+            if expected_lease is not None:
+                query += " AND workspace_id = ? AND id = ?"
+                params = (expected_lease["workspace_id"], expected_lease["task_id"])
+            rows = self._all(query + " ORDER BY created_at, id FOR UPDATE", params)
             for task in rows:
                 workspace_id = str(task["workspace_id"])
                 task_id = str(task["id"])
@@ -7752,13 +7759,19 @@ class SqlRepository(HumanInputStorage):
                     WHERE workspace_id = ? AND task_id = ? FOR UPDATE""",
                     (workspace_id, task_id),
                 )
-                if (
-                    dispatch is not None
-                    and dispatch["status"] == "claimed"
-                    and str(dispatch["lease_expires_at"] or "") > recovered_at
+                # Compare the startup snapshot under both row locks. A renewal,
+                # release or new claim invalidates the delayed check permanently.
+                claimed = dispatch is not None and dispatch["status"] == "claimed"
+                if expected_lease is not None and (
+                    not claimed
+                    or any(dispatch[key] != expected_lease[key] for key in (
+                        "revision", "lease_owner", "lease_expires_at"
+                    ))
                 ):
-                    # Another live API worker owns this Task. Startup recovery must
-                    # not pause or rewrite work protected by an unexpired lease.
+                    continue
+                if claimed and str(dispatch["lease_expires_at"] or "") > recovered_at:
+                    if deferred_leases is not None and expected_lease is None:
+                        deferred_leases.append(dict(dispatch))
                     continue
                 attempt = (
                     self._latest_task_attempt_locked(

@@ -11,6 +11,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from datetime import datetime, timezone
 from typing import Any
 
 from alcuin_core.contracts import AgentDefinition, ReasoningEffort, RunCreate
@@ -165,6 +166,7 @@ class TaskCoordinator:
         self.step_runner = step_runner
         self._lease_owner = f"task-coordinator:{uuid.uuid4().hex}"
         self._active: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._lease_checks: set[asyncio.Task[None]] = set()
         self._reschedule: set[tuple[str, str]] = set()
         self._closed = False
 
@@ -186,20 +188,40 @@ class TaskCoordinator:
         )
 
     def recover(self) -> list[dict[str, Any]]:
-        recovered = self.repository.recover_nonterminal_tasks()
+        deferred: list[dict[str, Any]] = []
+        recovered = self.repository.recover_nonterminal_tasks(deferred_leases=deferred)
+        for lease in deferred:
+            check = asyncio.create_task(
+                self._check_startup_lease(lease),
+                name=f"alcuin-task-recovery:{lease['task_id']}",
+            )
+            self._lease_checks.add(check)
+            check.add_done_callback(self._lease_checks.discard)
+        self._schedule_recovered(recovered)
+        return recovered
+
+    async def _check_startup_lease(self, lease: dict[str, Any]) -> None:
+        expires = datetime.fromisoformat(lease["lease_expires_at"])
+        while (remaining := (expires - datetime.now(timezone.utc)).total_seconds()) > 0:
+            await asyncio.sleep(remaining)
+        if not self._closed:
+            recovered = self.repository.recover_nonterminal_tasks(expected_lease=lease)
+            self._schedule_recovered(recovered)
+
+    def _schedule_recovered(self, recovered: list[dict[str, Any]]) -> None:
         for task in recovered:
             if task.get("status") in {"running", "pause_requested", "cancel_requested"}:
                 self.schedule(str(task["workspace_id"]), str(task["id"]))
-        return recovered
 
     async def close(self) -> None:
         self._closed = True
-        workers = list(self._active.values())
+        workers = [*self._active.values(), *self._lease_checks]
         for worker in workers:
             worker.cancel()
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
         self._active.clear()
+        self._lease_checks.clear()
 
     def _forget(self, key: tuple[str, str], completed: asyncio.Task[None]) -> None:
         if self._active.get(key) is completed:
