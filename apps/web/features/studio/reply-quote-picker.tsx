@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft } from "lucide-react";
 import { useI18n } from "@/shared/lib/i18n";
 import { selectVisibleRange, useQuoteField } from "./use-quote-field";
 import { sentenceSelection } from "./message-source-selection";
@@ -35,9 +36,10 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep, fromAnswers, answer, save }: {
+export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
+  onBack?: () => void;
   step?: "original" | "revised";
   save?: boolean;
   fromAnswers?: boolean;
@@ -53,7 +55,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const source = useMemo(() => replyPickerSource(text, sources ?? [], zh), [text, sources, zh]);
   const rangeStart = initialRange?.start;
   const rangeEnd = initialRange?.end;
-  const requireSelection = !!(step || taskStep || save);
+  const requireSelection = !!(step || taskStep || save || answer);
   const initial = useMemo(() => {
     // Avoid preselecting a clipped prefix for a pair, task or saved passage.
     if (requireSelection && rangeStart === undefined && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
@@ -164,11 +166,18 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
     onCancel={event => { event.preventDefault(); close(false); }}>
-    <h2 id={id}>{title}</h2>
+    <div className={styles.heading}>
+      {onBack && <button type="button" disabled={busy} aria-label={zh ? "返回上文列表" : "Back to earlier replies"} onClick={onBack}>
+        <ChevronLeft size={19} aria-hidden />
+      </button>}
+      <h2 id={id}>{title}</h2>
+    </div>
     {taskStep && <p className={styles.step}>{taskStep}</p>}
     <p id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
-      {zh ? "拖选或长按选取文字，也可用 Shift + 方向键调整。"
-      : "Drag or touch and hold to select. Adjust with Shift + arrow keys."}</p>
+      <span className={styles.keyboardHint}>{zh ? "拖选文字，或用 Shift + 方向键调整选区。"
+        : "Drag to select. Adjust with Shift + arrow keys."}</span>
+      <span className={styles.touchHint}>{zh ? "长按选取文字，或轻点一句后选中当前句。"
+        : "Touch and hold to select, or tap a sentence and choose Select sentence."}</span></p>
     <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
       aria-describedby={id + "-help"} />
     <div className={styles.selectionTools}>

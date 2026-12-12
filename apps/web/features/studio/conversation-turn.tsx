@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageReferencePart } from "@alcuin/contracts";
 import { CornerLeftUp, FileText, Globe, PanelRightOpen, PencilLine } from "lucide-react";
 import Link from "next/link";
 import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
@@ -72,7 +73,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string, correction?: string) => Promise<void>;
   canvasApprovals?: readonly string[];
   canvasQuestions?: readonly string[];
-  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
+  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean, reply?: MessageReferencePart) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
   const previews = usePairedPreviews(pairedRevision, turn.messageReferences?.[0], turn.messageReferences?.[1]);
@@ -181,7 +182,7 @@ export const ConversationTurn = memo(function ConversationTurn({
             onCopy={onCopy}
             interaction={turn.runId && questionRecords(turn.events, turn.status).filter(record => !canvasQuestions?.includes(record.id)).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
               source={receiptSource(record, turn.events, threadId, turn.runId)}
-              draftScope={threadId && turn.runId ? { workspaceId, threadId, runId: turn.runId } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
+              draftScope={threadId && turn.runId ? { workspaceId, threadId, runId: turn.runId } : null} onAnswer={(answer, skip, reply) => onAnswer(turn.runId!, record.id, answer, skip, reply)} />)}
           />
           {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&
             <RewriteReview key={turn.runId} runId={turn.runId} workspaceId={workspaceId} threadId={threadId}

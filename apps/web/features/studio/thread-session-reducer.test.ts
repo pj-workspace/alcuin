@@ -106,6 +106,18 @@ test("public search receipts stay with their turn and a full replay replaces its
   assert.deepEqual(turnsFromThreadDetail(history, [full])[0]?.events, [full]);
 });
 
+test("history distinguishes direct tool, task and embedded inputs from ordinary chat", () => {
+  const history = structuredClone(detail);
+  const user = history.messages.find(message => message.role === "user")!;
+  assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, undefined);
+  for (const source of ["requested_tool", "embed"] as const) {
+    user.parts = [{ type: "text", text: "Hello", source }];
+    assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, source);
+  }
+  user.parts = [{ type: "task_instruction", text: "Hello", task_id: "task", step_id: "step" }];
+  assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, "task_instruction");
+});
+
 test("a terminal snapshot enables revision after resuming and retains the canonical origin", () => {
   const history = structuredClone(detail);
   const user = history.messages.find(message => message.role === "user")!;

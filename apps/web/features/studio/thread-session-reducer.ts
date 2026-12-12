@@ -48,6 +48,7 @@ export type ConversationTurn = {
   taskStep?: ThreadMessage["task_step"];
   citationReferences?: CitationReferenceMessagePart[];
   hasSavedReply?: boolean;
+  inputOrigin?: "requested_tool" | "embed" | "task_instruction";
   assistantText: string;
   events: ExecutionEvent[];
   status: RunStatus | "submitting";
@@ -476,7 +477,9 @@ function referencesFromMessage(message: ThreadMessageShape | undefined) {
   const revision = parts.find(part => part.type === "question_revision");
   const updates = parts.filter(part => part.type === "answer_update");
   const followup = parts.find(part => part.type === "followup");
+  const origin = parts.find(part => part.type === "task_instruction" || (part.type === "text" && part.source));
   return {
+    inputOrigin: origin?.type === "text" ? origin.source : origin?.type === "task_instruction" ? origin.type : undefined,
     answerUpdate: updates.length === 1 ? updates[0] : undefined,
     questionRevision: revision && { runId: revision.run_id, excerpt: revision.excerpt },
     webQuery: parts.find(part => part.type === "web_query")?.query,

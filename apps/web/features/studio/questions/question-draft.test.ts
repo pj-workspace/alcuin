@@ -215,7 +215,7 @@ async function encryptedSetup() {
 
 test("a single encrypted step survives reload, replacement and answer edits, including an empty answer", async () => {
   const { data, reload, store } = await encryptedSetup();
-  assert.equal(store.setStepReference(scope, record, step), true);
+  assert.equal(store.setPassage(scope, record, step), true);
   await settled(store);
   const [[key, saved]] = data;
   assert.match(saved, /^q2\.e1\./);
@@ -223,28 +223,28 @@ test("a single encrypted step survives reload, replacement and answer edits, inc
   const fresh = reload();
   await settled(fresh);
   assert.equal(fresh.read(scope, record).answer, "");
-  assert.deepEqual(fresh.read(scope, record).stepReference, step);
+  assert.deepEqual(fresh.read(scope, record).passage, step);
   fresh.write(scope, record, "同意");
   const previous = fresh.read(scope, record);
-  assert.deepEqual(previous.stepReference, step);
+  assert.deepEqual(previous.passage, step);
   const replacement = { ...step, run_id: "earlier", excerpt: "新原文" };
-  fresh.setStepReference(scope, record, replacement);
+  fresh.setPassage(scope, record, replacement);
   fresh.clear(scope, previous.revision);
   await settled(fresh);
   const again = reload();
   await settled(again);
   assert.equal(again.read(scope, record).answer, "同意");
-  assert.deepEqual(again.read(scope, record).stepReference, replacement);
-  again.setStepReference(scope, record, null);
+  assert.deepEqual(again.read(scope, record).passage, replacement);
+  again.setPassage(scope, record, null);
   await settled(again);
   const answerOnly = reload();
   await settled(answerOnly);
   assert.equal(answerOnly.read(scope, record).answer, "同意");
-  assert.ok(!answerOnly.read(scope, record).stepReference);
-  answerOnly.setStepReference(scope, record, step);
+  assert.ok(!answerOnly.read(scope, record).passage);
+  answerOnly.setPassage(scope, record, step);
   answerOnly.write(scope, record, "");
-  assert.deepEqual(answerOnly.read(scope, record).stepReference, step);
-  answerOnly.setStepReference(scope, record, null);
+  assert.deepEqual(answerOnly.read(scope, record).passage, step);
+  answerOnly.setPassage(scope, record, null);
   assert.equal(answerOnly.read(scope, record), EMPTY_QUESTION_DRAFT);
   assert.equal(data.size, 0);
 });
@@ -252,15 +252,15 @@ test("a single encrypted step survives reload, replacement and answer edits, inc
 test("options stay selected across attachments and removal restores index-only storage", async () => {
   const { data, reload, store } = await encryptedSetup();
   store.write(scope, record, "Product", "option");
-  store.setStepReference(scope, record, step);
+  store.setPassage(scope, record, step);
   assert.equal(store.read(scope, record).answer, "Product");
   store.write(scope, record, "Engineering", "option");
   await settled(store);
   const fresh = reload();
   await settled(fresh);
   assert.equal(fresh.read(scope, record).answer, "Engineering");
-  assert.deepEqual(fresh.read(scope, record).stepReference, step);
-  fresh.setStepReference(scope, record, null);
+  assert.deepEqual(fresh.read(scope, record).passage, step);
+  fresh.setPassage(scope, record, null);
   assert.deepEqual([...data.values()], ["0"]);
   fresh.clear(scope);
   assert.equal(data.size, 0);
@@ -270,12 +270,12 @@ test("encrypted step drafts reject stale prompts, invalid sources, and replay in
   const { data, reload, store } = await encryptedSetup();
   for (const change of [{ thread_id: "other" }, { run_id: scope.runId }, { role: "user" as const },
     { end: 14 }, { excerpt: " ".repeat(3) }, { start: -1 }]) {
-    assert.equal(store.setStepReference(scope, record, { ...step, ...change }), false);
+    assert.equal(store.setPassage(scope, record, { ...step, ...change }), false);
   }
-  assert.equal(store.setStepReference(scope, { ...record, state: "answered" }, step), false);
-  assert.equal(store.setStepReference(scope, { ...record, id: "other" }, step), false);
+  assert.equal(store.setPassage(scope, { ...record, state: "answered" }, step), false);
+  assert.equal(store.setPassage(scope, { ...record, id: "other" }, step), false);
   assert.equal(data.size, 0);
-  store.setStepReference(scope, record, step);
+  store.setPassage(scope, record, step);
   await settled(store);
   const [[key, value]] = data;
   for (const field of Object.keys(scope) as (keyof typeof scope)[]) {
@@ -286,11 +286,11 @@ test("encrypted step drafts reject stale prompts, invalid sources, and replay in
     const fresh = reload();
     await settled(fresh, otherPrompt, other);
     assert.equal(fresh.read(other, otherPrompt).persistence, "unavailable");
-    assert.equal(fresh.setStepReference(other, otherPrompt, step), false);
+    assert.equal(fresh.setPassage(other, otherPrompt, step), false);
   }
   const changed = { ...record, question: "New question?" };
-  assert.equal(store.setStepReference(scope, changed, null), false);
-  assert.deepEqual(store.read(scope, record).stepReference, step);
+  assert.equal(store.setPassage(scope, changed, null), false);
+  assert.deepEqual(store.read(scope, record).passage, step);
   const fresh = reload();
   await settled(fresh, changed);
   assert.equal(fresh.read(scope, changed).persistence, "unavailable");
@@ -302,18 +302,18 @@ test("step edits never overwrite an answer being restored, and cleared quotes ca
   store.write(scope, record, "恢复原有内容");
   await settled(store);
   const fresh = reload();
-  assert.equal(fresh.setStepReference(scope, record, step), false);
+  assert.equal(fresh.setPassage(scope, record, step), false);
   assert.equal(fresh.read(scope, record).restoring, true);
   await settled(fresh);
   assert.equal(fresh.read(scope, record).answer, "恢复原有内容");
-  fresh.setStepReference(scope, record, step);
+  fresh.setPassage(scope, record, step);
   await settled(fresh);
   const again = reload();
   again.write(scope, record, "too early");
-  assert.equal(again.setStepReference(scope, record, null), false);
+  assert.equal(again.setPassage(scope, record, null), false);
   await settled(again);
   assert.equal(again.read(scope, record).answer, "恢复原有内容");
-  assert.deepEqual(again.read(scope, record).stepReference, step);
+  assert.deepEqual(again.read(scope, record).passage, step);
   again.clear(scope);
   assert.equal(data.size, 0);
 });
@@ -322,7 +322,7 @@ test("credential-like excerpts and metadata invalidate older persisted choices",
   const { data, store } = setup();
   for (const part of [{ ...step, excerpt: "密码是", end: 13 }, { ...step, thread_title: "Bearer example" }]) {
     store.write(scope, record, "Product", "option");
-    store.setStepReference(scope, record, part);
+    store.setPassage(scope, record, part);
     assert.equal(store.read(scope, record).persistence, "memory");
     assert.equal(store.read(scope, record).answer, "Product");
     assert.equal(data.size, 0);
@@ -338,14 +338,14 @@ test("legacy JSON answers remain text and expired keys leave quoted drafts unava
   const fresh = reload();
   await settled(fresh);
   assert.equal(fresh.read(scope, record).answer, text);
-  assert.equal(fresh.read(scope, record).stepReference, undefined);
-  fresh.setStepReference(scope, record, step);
+  assert.equal(fresh.read(scope, record).passage, undefined);
+  fresh.setPassage(scope, record, step);
   await settled(fresh);
   const [[key, value]] = data;
   const expired = await encryptedSetup();
   expired.data.set(key, value);
   await settled(expired.store);
   assert.equal(expired.store.read(scope, record).persistence, "unavailable");
-  assert.equal(expired.store.read(scope, record).stepReference, undefined);
-  assert.equal(expired.store.setStepReference(scope, record, step), false);
+  assert.equal(expired.store.read(scope, record).passage, undefined);
+  assert.equal(expired.store.setPassage(scope, record, step), false);
 });

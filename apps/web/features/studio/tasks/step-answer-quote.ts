@@ -1,8 +1,6 @@
 import type { Task } from "@alcuin/contracts";
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { alcuinApi } from "@/shared/lib/api";
-import { reviewMarkers, reviewSelection } from "../citations/citation-selection";
-import { verifiedQuoteMarkers } from "../citations/quoted-sources";
+import { verifyAnswerPassage } from "../questions/verify-answer-passage";
 import { questionDraftStore } from "../questions/question-draft";
 import type { AnswerQuoteTarget } from "../reply-quote-context";
 import type { StepResult } from "./task-result-model";
@@ -26,7 +24,7 @@ export function useStepAnswerQuote(task: Task, step: StepResult | undefined, inp
     const prompt = { id: input.id, taskId, question: input.question, options: input.options, state: "pending" as const };
     const draft = questionDraftStore.read(scope, prompt);
     const actions: AnswerQuoteTarget = {
-      mode: draft.stepReference ? "replace" : "attach",
+      mode: draft.passage ? "replace" : "attach",
       threadId,
       async add(pointer, expected, signal) {
         const invalid = zh ? "无法核对这段原文，请重新选取。" : "Couldn’t verify this passage. Select it again.";
@@ -34,17 +32,11 @@ export function useStepAnswerQuote(task: Task, step: StepResult | undefined, inp
         if (!controller || pointer.run_id !== sourceRun || pointer.thread_id !== threadId || pointer.role !== "assistant") {
           throw new Error(invalid);
         }
-        const request = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(12_000)]);
-        const context = await alcuinApi.getMessageReferenceContext(pointer, request).catch(() => null);
-        if (!context?.reference || request.aborted) throw new Error(zh ? "暂时无法读取原文，请重试。" : "Couldn’t load the passage. Try again.");
-        const markers = verifiedQuoteMarkers(pointer, expected, context);
-        const windowMarkers = reviewMarkers(context.reference, context);
-        if (!markers || !windowMarkers) throw new Error(invalid);
-        const selection = reviewSelection(context, windowMarkers, [], zh);
-        if (selection.splitMarker || selection.splitNewline) throw new Error(invalid);
+        const request = AbortSignal.any([signal, controller.signal]);
+        const passage = await verifyAnswerPassage(pointer, expected, request, zh);
+        request.throwIfAborted();
         const previous = questionDraftStore.read(scope, prompt);
-        if (previous.stepReference !== draft.stepReference || !questionDraftStore.setStepReference(scope, prompt,
-          { ...context.reference, citation_markers: markers })) {
+        if (previous.passage !== draft.passage || !questionDraftStore.setPassage(scope, prompt, passage)) {
           throw new Error(zh ? "请先返回提问，检查恢复的草稿。" : "Return to the question to check your draft first.");
         }
       },

@@ -86,6 +86,14 @@
 
 .interaction-card .agent-question-options:disabled input { cursor: default; }
 
+.question-answer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.question-answer-tools:empty { display: none; }
+
 .question-edit-answer {
   display: inline-flex;
   align-items: center;
@@ -101,6 +109,24 @@
 }
 
 .question-edit-answer:hover { color: var(--ink); }
+
+.question-quote-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--muted);
+  font: 400 13px/1.5 var(--font-ui);
+}
+.question-quote-status button {
+  border: 0;
+  padding: 4px;
+  min-height: 44px;
+  background: none;
+  color: var(--ultramarine);
+  font: inherit;
+  cursor: pointer;
+}
 
 .interaction-choice-mark {
   display: grid;

@@ -1,0 +1,99 @@
+.trigger, .dialog button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 2px;
+}
+.trigger:disabled { opacity: .55; cursor: default; }
+.trigger:enabled:hover, .dialog header button:hover { color: var(--ink); }
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(34rem, calc(100vw - 24px));
+  max-height: min(74dvh, 38rem);
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 18px 80px #0003;
+}
+.dialog[open] { display: flex; flex-direction: column; }
+.dialog::backdrop { background: rgb(15 20 30 / 38%); }
+.dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px 6px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.dialog h2 { margin: 0; font-size: 17px; }
+.dialog header button { min-height: 44px; padding: 0 8px; font-size: 14px; }
+.dialog ol {
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 8px;
+}
+.dialog li button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  text-align: start;
+  line-height: 1.55;
+  border-radius: 10px;
+}
+.dialog li span { flex: 1; min-width: 0; }
+.dialog li svg { flex: none; }
+.dialog li strong { margin-inline-end: 8px; color: var(--ultramarine); font-weight: 550; }
+.dialog bdi {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.dialog bdi + bdi {
+  -webkit-line-clamp: 2;
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.dialog li button:is(:hover, :focus-visible) { background: var(--ultramarine-soft); }
+.dialog button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+@media (max-width: 600px) {
+  .trigger { min-height: 44px; }
+  .dialog {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dialog[open] { animation: show 160ms ease-out both; }
+  .dialog[open][data-closing] { animation: hide 150ms ease-in both; }
+  .dialog[open]::backdrop { animation: fade 160ms ease-out both; }
+  .dialog[open][data-closing]::backdrop { animation: fadeOut 150ms ease-in both; }
+  .dialog li button { transition: background-color 120ms ease; }
+  @keyframes show { from { opacity: 0; transform: translateY(8px); } }
+  @keyframes hide { to { opacity: 0; transform: translateY(6px); } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes fadeOut { to { opacity: 0; } }
+}

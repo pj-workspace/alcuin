@@ -7,6 +7,12 @@
 }
 .dialog::backdrop { background: rgb(15 20 30 / 38%); }
 .dialog h2 { margin: 0; font-size: 18px; }
+.heading { display: flex; align-items: center; gap: 4px; }
+.dialog .heading button {
+  display: grid; place-items: center; flex: none; width: 44px; margin: -6px 0 -6px -12px;
+  border: 0; border-radius: 50%; padding: 0; color: var(--muted);
+}
+.dialog .heading button:enabled:hover { background: var(--panel-hover); color: var(--ink); }
 .dialog p { margin: 10px 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
 .dialog .step { color: var(--ink); overflow-wrap: anywhere; margin: 8px 0; font-weight: 550; }
 .dialog textarea {
@@ -19,7 +25,7 @@
   cursor: pointer; font: inherit; color: var(--ink); background: transparent;
   min-height: 44px; padding-inline: 16px; border: 1px solid var(--line); border-radius: 8px;
 }
-.dialog footer button:last-child { background: var(--ultramarine); color: white; }
+.dialog footer button:last-child { background: var(--ultramarine); color: var(--surface-strong); }
 .dialog button:disabled { opacity: .5; cursor: default; }
 .dialog :is(button, textarea):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
@@ -36,7 +42,12 @@
   .dialog[open] { --travel: 10px; }
 }
 
-.dialog textarea::selection { color: HighlightText; background: Highlight; }
+.dialog textarea::selection { color: var(--ink); background: color-mix(in srgb, var(--ultramarine) 30%, var(--panel)); }
+.touchHint { display: none; }
+@media (pointer: coarse) {
+  .keyboardHint { display: none; }
+  .touchHint { display: inline; }
+}
 .dialog textarea:disabled { opacity: .85; }
 .selectionTools { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 6px 0 12px; }
 .selectionTools button { color: var(--ultramarine); border: 0; padding-inline: 4px; font-size: 14px; }

@@ -6,6 +6,8 @@ import { useI18n } from "@/shared/lib/i18n";
 import type { MessageReferencePart, RunStatus } from "@alcuin/contracts";
 import { AlcuinApiError } from "@alcuin/sdk";
 import { AnswerPassage } from "./answer-passage";
+import { EarlierReplyQuote } from "./earlier-reply-quote";
+import { AnswerReplyReceipt } from "./answer-reply-receipt";
 import { EMPTY_QUESTION_DRAFT, questionDraftStore, validQuestionDraftScope, type QuestionDraftScope } from "./question-draft";
 import type { QuestionRecord } from "./question-model";
 import type { CitationSource } from "../citations/citation-model";
@@ -85,7 +87,7 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source, stepRefe
   }, [scope, record.state, runStatus]);
   const [busy, setBusy] = useState(false);
   const disabled = busy || Boolean(draft.restoring);
-  const part = pending ? draft.stepReference : stepReference;
+  const part = pending ? draft.passage : stepReference;
   const [failure, setFailure] = useState<{ message: string; quote?: MessageReferencePart } | null>(null);
   const error = failure && (!failure.quote || failure.quote === part) ? failure.message : null;
   useEffect(() => {
@@ -136,15 +138,24 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source, stepRefe
         </fieldset>}
         {hasOptions && <span id={`${id}-options-hint`} className="visually-hidden">{t("Choose a suggestion to fill in the answer. You can edit it before sending.")}</span>}
         {part && scope && <AnswerPassage part={part} stepLabel={stepLabel?.(part)} disabled={disabled} onRemove={() => {
-          if (questionDraftStore.setStepReference(scope, record, null)) {
+          if (questionDraftStore.setPassage(scope, record, null)) {
             setFailure(null);
             (answerField.current ?? root.current?.querySelector<HTMLElement>(".question-edit-answer"))?.focus({ preventScroll: true });
           }
         }} />}
-        {hasOptions && !showEditor && <button type="button" className="question-edit-answer" disabled={disabled}
-          onClick={() => setEditorRequested(true)}>
-          <PencilLine size={14} aria-hidden />{locale === "zh" ? "补充说明" : "Add details"}
-        </button>}
+        <div className="question-answer-tools">
+          {hasOptions && !showEditor && <button type="button" className="question-edit-answer" disabled={disabled}
+            onClick={() => setEditorRequested(true)}>
+            <PencilLine size={14} aria-hidden />{locale === "zh" ? "补充说明" : "Add details"}
+          </button>}
+          {scope && !record.taskId && <EarlierReplyQuote scope={scope} record={record} part={part}
+            disabled={disabled || draft.persistence === "unavailable"} onPick={next => {
+              if (lock.current || questionDraftStore.read(scope, record).passage !== draft.passage ||
+                !questionDraftStore.setPassage(scope, record, next)) return false;
+              setFailure(null);
+              return true;
+            }} />}
+        </div>
         {showEditor && <>
           <label className="agent-question-answer-label" htmlFor={`${id}-answer`}>{t("Your answer or additional details")}</label>
           <textarea ref={answerField} id={`${id}-answer`} rows={2} maxLength={4000} value={answer} aria-keyshortcuts="Control+Enter Meta+Enter" onKeyDown={(event) => {
@@ -172,6 +183,7 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source, stepRefe
       </form> : record.state === "answered" ? <>
         <blockquote className="agent-question-receipt" dir="auto">{record.answer}</blockquote>
         {part && <AnswerPassage part={part} stepLabel={stepLabel?.(part)} />}
+        {scope && record.hasReplyReference && !record.taskId && <AnswerReplyReceipt scope={scope} />}
         {source && record.answer && <AnswerActions source={source} original={record.answer}
           editable={!record.taskId && runStatus === "completed"} />}
       </> : null}

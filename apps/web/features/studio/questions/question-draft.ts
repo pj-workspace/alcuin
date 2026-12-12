@@ -6,7 +6,7 @@ import type { QuestionRecord } from "./question-model";
 export type QuestionDraftScope = { workspaceId: string; threadId: string; runId: string; inputId: string };
 type Prompt = Pick<QuestionRecord, "id" | "question" | "options" | "taskId"> & Partial<Pick<QuestionRecord, "state">>;
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-type Content = { answer: string; fromOption?: boolean; stepReference?: MessageReferencePart | null };
+type Content = { answer: string; fromOption?: boolean; passage?: MessageReferencePart | null };
 type Draft = Readonly<Content & {
   revision: number;
   restoring?: boolean;
@@ -35,7 +35,7 @@ function recoverableOption(record: Prompt, index: number) {
     && !credentialValue(option) && !sensitivePrompt(record.question);
 }
 
-function validStep(scope: QuestionDraftScope, part: MessageReferencePart) {
+export function validAnswerPassage(scope: QuestionDraftScope, part: MessageReferencePart) {
   return part.type === "message_reference" && part.role === "assistant" && part.thread_id === scope.threadId
     && typeof part.run_id === "string" && !!part.run_id.trim() && part.run_id !== scope.runId
     && typeof part.thread_title === "string" && typeof part.created_at === "string"
@@ -47,7 +47,7 @@ function validStep(scope: QuestionDraftScope, part: MessageReferencePart) {
         && Number.isSafeInteger(m.start) && Number.isSafeInteger(m.end) && m.start >= 0 && m.end > m.start)));
 }
 
-function sensitiveContent({ answer, stepReference: part }: Content) {
+function sensitiveContent({ answer, passage: part }: Content) {
   return credentialValue(answer) || (part && ([part.excerpt, part.thread_title, part.run_id, part.created_at].some(credentialValue)
     || part.citation_markers?.some(m => credentialValue(m.citation_id))));
 }
@@ -100,16 +100,18 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
         entries.set(key, pending);
         void cipher.decrypt(quoted ? key + quotedPrefix + identity : key, ciphertext).then(value => {
           if (entries.get(key) !== pending) return;
-          const content: Content = quoted ? JSON.parse(value) : { answer: value };
+          // Keep the existing q2 wire format so encrypted task drafts survive an upgrade.
+          const decoded = quoted ? JSON.parse(value) : { answer: value };
+          const content: Content = { answer: decoded.answer, fromOption: decoded.fromOption, passage: decoded.stepReference };
           if (typeof content.answer !== "string" || content.answer.length > 4000
-            || (quoted ? !content.stepReference || !validStep(scope, content.stepReference) : !content.answer)) {
+            || (quoted ? !content.passage || !validAnswerPassage(scope, content.passage) : !content.answer)) {
             throw new Error("Invalid draft");
           }
           if (sensitiveContent(content)) {
             clear(scope, pending.revision);
             return;
           }
-          publish(key, { answer: content.answer, fromOption: content.fromOption === true, stepReference: content.stepReference,
+          publish(key, { answer: content.answer, fromOption: content.fromOption === true, passage: content.passage,
             revision: pending.revision, persistence: "session" });
         }).catch(() => {
           if (entries.get(key) !== pending) return;
@@ -147,27 +149,27 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
     const current = read(scope, record);
     // Legacy answers can still be explicitly replaced during restoration. A quoted
     // draft must first recover its attachment so typing cannot silently drop it.
-    if (restoringQuotes.has(current) || (answer.length > 4000 && current.stepReference)) return;
-    save(scope, record, key, { answer, stepReference: current.stepReference, fromOption: source === "option" });
+    if (restoringQuotes.has(current) || (answer.length > 4000 && current.passage)) return;
+    save(scope, record, key, { answer, passage: current.passage, fromOption: source === "option" });
   }
-  function setStepReference(scope: QuestionDraftScope, record: Prompt, stepReference: MessageReferencePart | null) {
+  function setPassage(scope: QuestionDraftScope, record: Prompt, passage: MessageReferencePart | null) {
     const key = storageKey(scope);
     if (!key || scope.inputId !== record.id || (record.state && record.state !== "pending")
-      || (stepReference && !validStep(scope, stepReference))) return false;
+      || (passage && !validAnswerPassage(scope, passage))) return false;
     // A delayed picker callback must never invalidate a newer prompt.
     if (entries.has(key) && prompts.has(key) && prompts.get(key) !== promptIdentity(record)) return false;
     const current = read(scope, record);
     if (current.restoring || current.persistence === "unavailable") return false;
-    if (!stepReference && !current.stepReference) return true;
-    save(scope, record, key, { answer: current.answer, fromOption: current.fromOption, stepReference });
+    if (!passage && !current.passage) return true;
+    save(scope, record, key, { answer: current.answer, fromOption: current.fromOption, passage });
     return true;
   }
   function save(scope: QuestionDraftScope, record: Prompt, key: string, content: Content) {
-    const { answer, stepReference } = content;
-    if ((!answer && !stepReference) || answer.length > 4000) { clear(scope); return; }
+    const { answer, passage } = content;
+    if ((!answer && !passage) || answer.length > 4000) { clear(scope); return; }
     prompts.set(key, promptIdentity(record));
     const next = ++revision;
-    const index = content.fromOption && !stepReference ? record.options.indexOf(answer) : -1;
+    const index = content.fromOption && !passage ? record.options.indexOf(answer) : -1;
     if (sensitivePrompt(record.question) || sensitiveContent(content)) {
       remove(key);
       publish(key, { ...content, revision: next, persistence: "memory" });
@@ -183,11 +185,11 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
       }
       const pending: Draft = { ...content, revision: next, persistence: "pending" };
       publish(key, pending);
-      const aad = stepReference ? key + quotedPrefix + promptIdentity(record) : key;
-      void cipher.encrypt(aad, stepReference ? JSON.stringify(content) : answer).then(encrypted => {
+      const aad = passage ? key + quotedPrefix + promptIdentity(record) : key;
+      void cipher.encrypt(aad, passage ? JSON.stringify({ answer, fromOption: content.fromOption, stepReference: passage }) : answer).then(encrypted => {
         if (entries.get(key) !== pending) return;
         if (encrypted.length > maxQuestionCiphertext) throw new Error("Draft too large");
-        storage.setItem(key, stepReference ? quotedPrefix + encrypted : encrypted);
+        storage.setItem(key, passage ? quotedPrefix + encrypted : encrypted);
         publish(key, { ...pending, persistence: "session" });
       }).catch(() => {
         if (entries.get(key) === pending) publish(key, { ...pending, persistence: "memory" });
@@ -207,7 +209,7 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
       if (!group.size) listeners.delete(key);
     };
   }
-  return { read, write, setStepReference, clear, retry, subscribe };
+  return { read, write, setPassage, clear, retry, subscribe };
 }
 
 export const questionDraftStore = createQuestionDraftStore();

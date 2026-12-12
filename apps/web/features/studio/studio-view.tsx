@@ -1,6 +1,6 @@
 "use client";
 
-import type { StudioAssistant, AttachmentPassageMessagePart, AttachmentPassagePointer, ArtifactReferenceMessagePart, ArtifactResource, ArtifactSelection, CitationReferenceMessagePart, CitationReferencePointer, ContextAssembly, Extension, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
+import type { StudioAssistant, AttachmentPassageMessagePart, AttachmentPassagePointer, ArtifactReferenceMessagePart, ArtifactResource, ArtifactSelection, CitationReferenceMessagePart, CitationReferencePointer, ContextAssembly, Extension, MessageReferencePart, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
 import { AlcuinApiError, type ProviderStatus, type ReasoningEffort } from "@alcuin/sdk";
 import {
   ArrowUp,
@@ -1305,10 +1305,10 @@ export function StudioView({
     }
   }, [draftKey, onPendingRequestsChange, onRunCreated, refreshThread, showToast, t]);
 
-  const onAnswer = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean) => {
+  const onAnswer = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean, reply?: MessageReferencePart) => {
     const view = viewScopeRef.current;
     try {
-      await alcuinApi.answerInput(runId, inputId, answer, skip);
+      await alcuinApi.answerInput(runId, inputId, answer, skip, reply && { reply });
       if (viewScopeRef.current === view) await onRunCreated(runId);
     } finally {
       // Reconcile an uncertain network response in the conversation where it was submitted.

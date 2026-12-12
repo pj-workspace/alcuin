@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageReferencePart } from "@alcuin/contracts";
 import { useContext, type ReactNode, type RefObject } from "react";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
@@ -55,7 +56,7 @@ export function ConversationTimeline({
   onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => Promise<void>;
   canvasApprovals?: ReadonlyMap<string, string[]>;
   canvasQuestions?: ReadonlyMap<string, string[]>;
-  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
+  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean, reply?: MessageReferencePart) => Promise<void>;
   emptyState?: ReactNode;
   history?: ReactNode;
 }) {
