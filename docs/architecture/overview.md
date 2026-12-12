@@ -427,6 +427,27 @@ A Task result records `summary_run_id` for the step that supplied its final summ
 
 Each result step stores its `message_id`, a summary of up to 4,000 Unicode code points and a `summary_truncated` flag. Studio loads the full text for a truncated reply when the reader opens that step. For older snapshots without the flag, a summary at the limit triggers the same check. The operator-only `GET /v1/threads/{thread_id}/runs/{run_id}/reply` requires `run:read` and returns the completed assistant's text parts in order, with the thread, Run and message IDs. The response disables caching. Configured secrets make a reply unavailable to this reader.
 
+Studio previews individual steps on demand. The export selection is local to
+the open dialog and keyed by completed Run, so later steps require explicit
+selection. Closing cancels the pending download. No model call, approval,
+question submission or Artifact creation occurs during export.
+
+`POST /v1/tasks/{task_id}/result/download` is a read-only Studio operation
+requiring `run:read`. The request contains `plan_id`, one to 64 distinct
+`{step_id, run_id}` pairs, a plain title of up to 100 characters, `format`
+(`docx` or `md`) and `locale` (`zh` or `en`). The API checks workspace,
+current plan, latest completed attempts, Run links and saved output messages.
+For a completed task it also checks the final snapshot. Stale selections
+fail together with HTTP 409. Oversized reports return HTTP 422. The response
+is a private, uncached download in plan order.
+
+Each section uses the full reply and that Run's own citation records. The
+document renderer numbers sources by first use across the file and links
+Word references to unique bookmarks. Missing and ambiguous references are
+labelled explicitly. The API excludes separate guidance, approvals, questions
+and saved excerpts of human answers or conversation messages. The selected
+reply itself and cited file or knowledge excerpts can contain private text.
+
 Studio checks the IDs, the last completed attempt and the exact summary prefix before enabling quotes. If that fails, the reader labels the preview and offers a retry. Quoting from a result uses the same server-verified message pointers as chat. Opening an earlier step or adding an excerpt never starts a Run.
 
 In the Evidence tab, **View reply** is available for applied guidance only when the task, step, final completed attempt and linked Run match the delivery record. Any explicit recipient must match that step. For a completed task, the saved result must also match. The reader shares the result loading and citation checks, limits the view to the matched reply, and opens the original instruction alongside it. **Back to guidance** and Escape on the focused reply return to the originating record. A retry that inherited earlier instructions does not create a new delivery receipt.

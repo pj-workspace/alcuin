@@ -241,6 +241,15 @@ export interface TaskPlan {
   updated_at: string;
 }
 
+/** The server resolves each full reply and its cited sources from the selected plan. */
+export interface TaskReportRequest {
+  plan_id: string;
+  steps: { step_id: string; run_id: string }[];
+  title: string;
+  format: "docx" | "md";
+  locale: "en" | "zh";
+}
+
 export interface TaskCheckpoint {
   id: string;
   task_id: string;

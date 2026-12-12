@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import UUID4
 
 from ..security import RequestScope, resolve_scope
+from .downloads import TaskDownload, download_task_result
 from .service import TaskNotFound, TaskService, TaskStateConflict
 from .planning import PlanningError
 
@@ -133,6 +134,16 @@ def create_task_router(service: TaskService) -> APIRouter:
         try:
             return service.get(scope.workspace_id, task_id)
         except TaskNotFound as exc:
+            raise _task_error(exc) from exc
+
+    @router.post("/v1/tasks/{task_id}/result/download", response_class=Response)
+    def download_result(task_id: str, payload: TaskDownload, scope: ScopeDependency) -> Response:
+        # A synchronous endpoint keeps both the repository reads and rendering off the event loop.
+        _ensure_operator(scope)
+        scope.require("run:read")
+        try:
+            return download_task_result(service, scope.workspace_id, task_id, payload)
+        except (TaskNotFound, TaskStateConflict) as exc:
             raise _task_error(exc) from exc
 
     @router.patch("/v1/tasks/{task_id}/plan", response_model=Task)

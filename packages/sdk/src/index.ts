@@ -38,6 +38,7 @@ import type {
   TaskPlanUpdate,
   TaskPlanProposal,
   TaskPlanProposalRequest,
+  TaskReportRequest,
   Thread,
   ThreadBranchMessage,
   ThreadBranchRequest,
@@ -151,8 +152,8 @@ async function responseError(response: Response): Promise<Error> {
   );
 }
 
-function replyDownloadName(disposition: string | null, format: "docx" | "md", locale: "en" | "zh") {
-  const fallback = `${locale === "zh" ? "Alcuin 回复" : "Alcuin reply"}.${format}`;
+function documentName(disposition: string | null, format: "docx" | "md", defaultTitle: string) {
+  const fallback = `${defaultTitle}.${format}`;
   const encoded = /(?:^|;)\s*filename\*=UTF-8'[^']*'([^;\s]+)/i.exec(disposition ?? "")?.[1];
   const quoted = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition ?? "")?.[1];
   let name = quoted;
@@ -275,6 +276,20 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   applyRewrite: (runId: string, signal?: AbortSignal) => request<{ artifact_id: string; applied_version: number }>(
     `/v1/runs/${resourceId(runId)}/apply-rewrite`, { method: "POST", signal }),
   getTask: (taskId: string, signal?: AbortSignal) => request<Task>(`/v1/tasks/${resourceId(taskId)}`, { signal }),
+  downloadTaskReport: async (taskId: string, report: TaskReportRequest, signal?: AbortSignal) => {
+    const { plan_id, title, format, locale, steps } = report;
+    const response = await fetchImpl(`${baseUrl}/v1/tasks/${resourceId(taskId)}/result/download`, {
+      method: "POST", cache: "no-store", signal,
+      headers: { "X-Alcuin-Workspace": workspaceId, "Content-Type": "application/json" },
+      body: JSON.stringify({ plan_id, title, format, locale, steps: steps.map(({ step_id, run_id }) => ({ step_id, run_id })) }),
+    });
+    if (!response.ok) throw await responseError(response);
+    const blob = await response.blob();
+    const type = format === "md" ? "text/markdown" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    if (!blob.size || blob.type.split(";")[0] !== type) throw new Error("Invalid task document");
+    return { blob, filename: documentName(response.headers.get("Content-Disposition"), format,
+      locale === "zh" ? "任务结果" : "Task results") };
+  },
   listTasks: (options: { threadId?: string; statuses?: Task["status"][]; limit?: number } = {}) => {
     const search = new URLSearchParams();
     if (options.threadId) search.set("thread_id", options.threadId);
@@ -471,7 +486,8 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       headers: { "X-Alcuin-Workspace": workspaceId }, cache: "no-store", signal,
     });
     if (!response.ok) throw await responseError(response);
-    return { blob: await response.blob(), filename: replyDownloadName(response.headers.get("Content-Disposition"), format, locale) };
+    return { blob: await response.blob(), filename: documentName(response.headers.get("Content-Disposition"), format,
+      locale === "zh" ? "Alcuin 回复" : "Alcuin reply") };
   },
   downloadArtifact: async (artifactId: string, format: "docx" | "html" | "md") => {
     const query = new URLSearchParams({ format });

@@ -1366,6 +1366,34 @@ test("reply downloads preserve bytes and handle UTF-8 filenames without acceptin
   }
 });
 
+test("task downloads send only selected identities and ignore unsafe download names", async () => {
+  const { signal } = new AbortController();
+  const request = { title: "开放时间", plan_id: "plan1", locale: "zh" as const, format: "md" as const,
+    steps: [{ step_id: "s3", run_id: "r3" }, { step_id: "s5", run_id: "r5" }] };
+  let content = new Response("原文", { headers: { "Content-Type": "text/markdown; charset=utf-8",
+    "Content-Disposition": "attachment; filename*=UTF-8''..%2Fhidden.md" } });
+  const client = createAlcuinClient({ baseUrl: "https://alcuin.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/tasks/task%2F%231/result/download");
+      assert.equal(init?.method, "POST");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "workspace");
+      assert.deepEqual(JSON.parse(String(init.body)), request);
+      return content;
+    },
+  });
+  const draft = { ...request, goal: "private goal", steps: request.steps.map(step => ({ ...step, answer: "private" })) };
+  const save = () => client.downloadTaskReport("task/#1", draft, signal);
+  const { blob, filename } = await save();
+  assert.equal(filename, "任务结果.md");
+  assert.equal(await blob.text(), "原文");
+  content = Response.json({ detail: "Step unavailable" }, { status: 409 });
+  await assert.rejects(save(), e => e instanceof AlcuinApiError && e.status === 409);
+  content = new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
+  await assert.rejects(save(), /Invalid task document/);
+});
+
 test("unavailable saved replies surface the API error without offering an error document", async () => {
   const client = createAlcuinClient({
     baseUrl: "https://alcuin.test", workspaceId: "ws1",

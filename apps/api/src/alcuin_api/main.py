@@ -174,7 +174,7 @@ from .human_input import human_question_tool
 from alcuin_core.human_input import HumanAnswer
 from .web_search_wiring import web_search_config, web_search_tool_definition
 from .run_profile import resolve_run_model_controls
-from .reply_downloads import download_reply
+from .reply_downloads import download_reply, reply_text
 from .artifact_downloads import export_artifact
 from .thread_titles import ThreadTitleService
 
@@ -1887,8 +1887,7 @@ def create_app(
             or message["status"] != run["status"]
         ):
             raise HTTPException(status_code=409, detail="No saved reply is available")
-        content = "".join(part["text"] for part in message["parts"]
-                          if part.get("type") == "text" and isinstance(part.get("text"), str))
+        content = reply_text(message)
         if not content.strip():
             raise HTTPException(status_code=409, detail="The saved reply has no text")
         return message["id"], run["status"], content
@@ -2144,6 +2143,8 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "Provide a single-line title of up to 120 characters and the expected title."})
         if re.fullmatch(r"/v1/threads/[^/]+/tasks", request.url.path):
             return JSONResponse(status_code=422, content={"detail": "Invalid Task submission"})
+        if re.fullmatch(r"/v1/tasks/[^/]+/result/download", request.url.path):
+            return JSONResponse(status_code=422, content={"detail": "Invalid Task result download"})
         if re.fullmatch(r"/v1/tasks/[^/]+/commands", request.url.path):
             # Pydantic model errors can include the entire submitted guidance.
             return JSONResponse(status_code=422, content={"detail": "Invalid Task command"})
