@@ -88,6 +88,17 @@ test("correct a saved answer twice, trace it to the original question and use th
     await edit.click();
     await expect(editor).toHaveValue(previous);
     await editor.fill(answer);
+    if (answer === latest) {
+      // Return to the draft as soon as the editor exits, before the next animation frame.
+      await dialog.evaluate(element => {
+        const exit = new MutationObserver(() => {
+          if (element.isConnected) return;
+          exit.disconnect();
+          document.querySelector<HTMLTextAreaElement>("textarea[data-message-draft-key]")?.focus();
+        });
+        exit.observe(document.body, { childList: true });
+      });
+    }
     const result = await submit(confirm);
     expect(result.run.thread_id).toBe(run.thread_id);
     expect(result.body.input).toBe(answer);
@@ -98,6 +109,7 @@ test("correct a saved answer twice, trace it to the original question and use th
     await expect(changed.locator(".agent-turn")).toContainText(claim(answer), { timeout: 15_000 });
     await expect(more(result.run.id)).toBeVisible();
     await expect(composer).toHaveValue(draft);
+    if (answer === latest) await expect(composer).toBeFocused();
     return changed;
   }
 

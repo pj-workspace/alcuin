@@ -105,9 +105,13 @@ function Editor({ trigger, target, previous, prefill, onClose, send }: {
         accepted = true;
         closeThen(() => {
           onClose();
-          requestAnimationFrame(() => document.querySelector<HTMLElement>(
-            `.conversation-turn[data-run-id="${CSS.escape(runId)}"] .user-turn`,
-          )?.focus({ preventScroll: true }));
+          requestAnimationFrame(() => {
+            // Don't steal focus if the user has already moved on to their next message.
+            if (document.activeElement !== document.body && document.activeElement !== trigger) return;
+            document.querySelector<HTMLElement>(
+              `.conversation-turn[data-run-id="${CSS.escape(runId)}"] .user-turn`,
+            )?.focus({ preventScroll: true });
+          });
         });
       });
       if (!accepted) setError(zh ? "请等当前回复结束后再试。" : "Wait for the current reply to finish, then try again.");
