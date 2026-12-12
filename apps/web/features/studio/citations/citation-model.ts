@@ -7,6 +7,8 @@ export type AnswerReference = {
   original?: CitationReferencePointer;
 };
 
+export type AnswerQuoteReference = Pick<AnswerReference, "threadId" | "runId" | "inputId">;
+
 export interface CitationSource {
   key: string;
   number: number;
@@ -16,8 +18,9 @@ export interface CitationSource {
   locator: string;
   url: string | null;
   snippet: string | null;
-  kind: "web" | "knowledge" | "attachment" | "conversation_message" | "human_answer" | "other";
+  kind: "web" | "knowledge" | "attachment" | "conversation_message" | "human_answer" | "answer_quote" | "other";
   answerReference?: AnswerReference;
+  quoteReference?: AnswerQuoteReference;
   messageReference?: MessageReferencePointer;
   messageCreatedAt?: string;
   documentId: string | null;
@@ -94,8 +97,31 @@ export function isHumanAnswerCitation(meta: Record<string, unknown>, locator: st
 }
 
 export function scopeAnswerEvidence(source: CitationSource, threadId: string | null): CitationSource {
+  if (source.kind === "answer_quote") {
+    return threadId && source.quoteReference?.threadId === threadId ? source
+      : { ...source, quoteReference: undefined, locator: "" };
+  }
   if (source.kind !== "human_answer" || (threadId && source.answerReference?.threadId === threadId)) return source;
   return { ...source, answerReference: undefined, title: "", snippet: null };
+}
+
+// The public event identifies only the answering input. Even a malformed
+// private source must never fall back to a clickable website or a raw snippet.
+function quoteReference(meta: Record<string, unknown>, payload: Record<string, unknown>, runId: string) {
+  const { thread_id, run_id, input_id } = meta;
+  if (payload.source !== "answer_quote" || meta.kind !== "answer_quote" || run_id !== runId ||
+      Object.keys(meta).some(key => !["kind", "thread_id", "run_id", "input_id"].includes(key)) ||
+      typeof thread_id !== "string" || typeof input_id !== "string" ||
+      [thread_id, runId, input_id].some(id => !id || id.length > 512 || /[\s/?#]/u.test(id)) ||
+      "tool" in payload || "call_id" in payload || "source_run_id" in payload || "source_event_id" in payload ||
+      (payload.snippet != null && payload.snippet !== "") || typeof payload.locator !== "string" ||
+      typeof payload.citation_id !== "string" || !/^s[1-9]\d*$/.test(payload.citation_id)) return;
+  const parts = /^conversation:\/\/answer-quote\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)$/.exec(payload.locator);
+  try {
+    if (parts && [thread_id, runId, input_id].every((id, i) => decodeURIComponent(parts[i + 1]) === id)) {
+      return { threadId: thread_id, runId, inputId: input_id };
+    }
+  } catch { return; }
 }
 
 function answerPointer(meta: Record<string, unknown>, locator: string): CitationSource["answerReference"] {
@@ -169,6 +195,17 @@ export function collectCitationSources(events: ExecutionEvent[]): CitationSource
     const answer = isHumanAnswerCitation(meta, locator);
     const answerReference = answer ? answerPointer(meta, locator) : undefined;
     const messageReference = answer ? undefined : conversationPointer(meta, locator);
+    if (meta.kind === "answer_quote" || payload.source === "answer_quote" ||
+        (!messageReference && /^conversation:\/\/answer-quote\//i.test(locator))) {
+      const pointer = quoteReference(meta, payload, event.run_id);
+      sources.push({
+        key: "quote:" + event.id, number: sources.length + 1, ids: id ? [id] : [],
+        kind: "answer_quote", quoteReference: pointer, title: "", publisher: "", snippet: null,
+        locator: pointer ? locator : "", url: null, documentId: null, sourceId: null, chunkIndex: null,
+        pageNumber: null, runId: event.run_id, eventId: event.id, retrievedAt: event.timestamp, reused: false,
+      });
+      continue;
+    }
     const snippet = (answer || messageReference) && typeof payload.snippet === "string" ? payload.snippet : nonempty(payload.snippet);
     const originalRun = nonempty(payload.source_run_id);
     const originalEvent = nonempty(payload.source_event_id);

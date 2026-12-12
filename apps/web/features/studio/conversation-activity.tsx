@@ -15,6 +15,7 @@ import { CorrectionSources } from "./approvals/correction-sources";
 import { ActionValue } from "./approvals/approval-changes";
 import { actionFields, approvalPreviewTitle } from "./approvals/approval-model";
 import { ProposalState } from "./approvals/proposal-navigation";
+import { AnswerQuoteEvidence } from "./citations/answer-quote-evidence";
 import { SourceActions } from "./citations/citation-response";
 import { citationPageLabel, receiptSource, scopeAnswerEvidence, type CitationSource } from "./citations/citation-model";
 import { AddCitationReference } from "./citations/citation-followup";
@@ -48,6 +49,7 @@ function headline({ first, question, approval, citation }: ActivityRow, zh: bool
     return approval.labels?.[zh ? "zh" : "en"]?.title || approvalPreviewTitle(approval.title, approval.tool)
       || (zh ? "请求确认操作" : "Requested confirmation");
   }
+  if (citation?.kind === "answer_quote") return zh ? "将你选的 AI 回复列为来源" : "Added the AI reply you quoted";
   if (citation?.kind === "human_answer") return zh ? "将你的回答列为来源" : "Added your answer as a source";
   if (first.type === "input.answered" && question) {
     if (question.state === "skipped") return zh ? "你跳过了提问" : "You skipped the question";
@@ -69,6 +71,7 @@ function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow;
   const { first, last, approval, question } = row;
   const type = first.type;
   const source = row.citation && scopeAnswerEvidence(row.citation, threadId);
+  const [quoteOpen, setQuoteOpen] = useState(false);
   const history = useContext(AnswerHistoryContext);
   const answer = source?.answerReference ?? receipt?.answerReference;
   const title = answer && answerTitle(answer, history, zh);
@@ -87,7 +90,7 @@ function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow;
   const date = new Date(first.timestamp);
   return <li data-event={type}>
     <span className={styles.node} aria-hidden>{Icon && <Icon size={13} />}</span>
-    <details>
+    <details onToggle={source?.quoteReference ? event => setQuoteOpen(event.currentTarget.open) : undefined}>
       <summary>
         <span className={styles.title}>{title && source
           ? (zh ? `将${title}列为来源` : `Added ${title.toLowerCase()} as a source`)
@@ -101,6 +104,7 @@ function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow;
       {source && <>
         {source.answerReference && <p dir="auto">{source.answerReference.question}</p>}
         {source.snippet && <p dir="auto">{source.snippet}</p>}
+        {quoteOpen && source.quoteReference && <AnswerQuoteEvidence pointer={source.quoteReference} zh={zh} />}
         <SourceActions source={source} />
       </>}
       <code>{type} · #{first.sequence}{first !== last && `–${last.sequence}`}</code>

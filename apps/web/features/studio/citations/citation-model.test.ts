@@ -246,6 +246,40 @@ test("conversation files retain paragraph breaks, exact locators and recorded pa
   assert.equal(citationPageLabel(withoutPage, false), "");
 });
 
+test("an answer quote is an input pointer, never a copied excerpt or a website", () => {
+  const metadata = { kind: "answer_quote", thread_id: "t", run_id: "run-sources", input_id: "提问" };
+  const payload = { citation_id: "s2", source: "answer_quote", snippet: "", metadata,
+    locator: "conversation://answer-quote/t/run-sources/" + encodeURIComponent(metadata.input_id) };
+  const [quote] = collectCitationSources([citation(1, payload)]);
+  assert.deepEqual(quote.quoteReference, { threadId: "t", runId: "run-sources", inputId: "提问" });
+  assert.equal(scopeAnswerEvidence(quote, "t"), quote);
+  for (const thread of [null, "elsewhere"]) {
+    const hidden = scopeAnswerEvidence(quote, thread);
+    assert.equal(hidden.quoteReference, undefined);
+    assert.equal(hidden.locator, "");
+  }
+  for (const change of [
+    { source: "tool" }, { tool: "search" }, { source_run_id: "outside" }, { locator: "https://example.org" },
+    { locator: payload.locator + "%" }, { snippet: "private text" }, { citation_id: "bad" },
+    { metadata: { ...metadata, role: "user" } }, { metadata: { ...metadata, input_id: "another" } },
+    { metadata: { ...metadata, run_id: "other" }, locator: payload.locator.replace("run-sources", "other") },
+  ]) {
+    const [invalid] = collectCitationSources([citation(1, { ...payload, label: "private title", ...change })]);
+    assert.equal(invalid.kind, "answer_quote");
+    assert.equal(invalid.quoteReference, undefined);
+    assert.equal(invalid.title, "");
+    assert.equal(invalid.url, null);
+    assert.equal(invalid.locator, "");
+    assert.equal(invalid.snippet, null);
+  }
+  const collision = collectCitationSources([citation(1, payload), citation(2, { ...payload, source: "tool" })]);
+  assert.equal(resolveCitationSource("alcuin-citation:s2", collision), null);
+  const message = { kind: "conversation_message", thread_id: "answer-quote", run_id: "r", role: "assistant", start: 0, end: 2 };
+  const [ordinary] = collectCitationSources([citation(3, { source: "conversation", metadata: message,
+    locator: "conversation://answer-quote/r/assistant/0-2", snippet: "ok" })]);
+  assert.equal(ordinary.kind, "conversation_message");
+});
+
 test("an original-message link requires the locator and persisted identities to agree", () => {
   const pointer = { thread_id: "thread-1", run_id: "run-2", role: "assistant", start: 9, end: 18 };
   const metadata = { ...pointer, kind: "conversation_message", message_created_at: "2026-08-01T09:00:00Z" };

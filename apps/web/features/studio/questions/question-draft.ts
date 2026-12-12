@@ -35,7 +35,7 @@ function recoverableOption(record: Prompt, index: number) {
     && !credentialValue(option) && !sensitivePrompt(record.question);
 }
 
-export function validAnswerPassage(scope: QuestionDraftScope, part: MessageReferencePart) {
+export function validAnswerPassage(scope: Pick<QuestionDraftScope, "threadId" | "runId">, part: MessageReferencePart) {
   return part.type === "message_reference" && part.role === "assistant" && part.thread_id === scope.threadId
     && typeof part.run_id === "string" && !!part.run_id.trim() && part.run_id !== scope.runId
     && typeof part.thread_title === "string" && typeof part.created_at === "string"

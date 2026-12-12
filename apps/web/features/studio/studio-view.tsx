@@ -282,7 +282,7 @@ export function StudioView({
   const refreshThread = session.refresh;
   const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
-  const questionReturnLink = useRef<HTMLAnchorElement>(null);
+  const passageReturnLink = useRef<HTMLAnchorElement>(null);
   const returnTo = useMemo(() => {
     const origin = destination && "returnTo" in destination ? destination.returnTo : undefined;
     if (!origin || !("inputId" in origin)) return origin;
@@ -1416,11 +1416,16 @@ export function StudioView({
   const branchVisit = destination?.kind === "message" && destination.branchVisit?.workspaceId === workspace.id
     && destination.threadId === passageThreadId ? destination.branchVisit : undefined;
   const questionOrigin = returnTo && "inputId" in returnTo && !origin.fromActivity ? returnTo : null;
+  const citationOrigin = returnTo && "speaker" in returnTo && returnTo.speaker === "assistant" &&
+    returnTo.citation && !origin.fromActivity ? returnTo : null;
   const returnInComposer = questionOrigin && questionOrigin.runId === waitingTurn?.runId && questionOrigin.inputId === questionId;
-  const backToQuestion = questionOrigin && <Link ref={questionReturnLink} data-back-to-question=""
+  const passageOrigin = questionOrigin ?? citationOrigin;
+  const backToPassage = passageOrigin && <Link ref={passageReturnLink} data-back-to-question={questionOrigin ? "" : undefined}
     aria-keyshortcuts="Escape" className={returnInComposer ? undefined : entryStyles.backToResults}
-    href={messageReturnHref(questionOrigin)} scroll={false}>
-    <Undo2 size={15} aria-hidden />{locale === "zh" ? "返回提问" : "Back to question"}
+    href={messageReturnHref(passageOrigin)} scroll={false}>
+    <Undo2 size={15} aria-hidden />{questionOrigin
+      ? (locale === "zh" ? "返回提问" : "Back to question")
+      : (locale === "zh" ? "返回引用处" : "Back to citation")}
   </Link>;
   const branchOrigin = passageThreadId ? state.thread?.branch_origin : null;
   const planLanding = !state.turns.length && !taskSession.task && !branchOrigin && !taskHydrating && Boolean(recovery.saved);
@@ -1463,7 +1468,7 @@ export function StudioView({
               <button type="button" className={entryStyles.mobileLatest} aria-label={t("Back to latest")} aria-describedby={latestTurn ? "mobile-latest-update" : undefined}
                 onClick={jumpToLatest}>{latestTurn && <LatestReplyUpdate key={turnKey} id="mobile-latest-update" turn={latestTurn} zh={locale === "zh"} />}
                 <ArrowDown size={15} aria-hidden/>{locale === "zh" ? "最新" : "Latest"}</button>}
-            {backToQuestion && !returnInComposer ? backToQuestion : onBackToResults
+            {backToPassage && !returnInComposer ? backToPassage : onBackToResults
               ? <button type="button" className={entryStyles.backToResults} onClick={onBackToResults}>
                 <Undo2 size={15} aria-hidden/>{locale === "zh" ? "返回搜索结果" : "Back to search results"}
               </button>
@@ -1487,10 +1492,10 @@ export function StudioView({
             if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !(target instanceof HTMLElement)) return;
             if (target.isContentEditable || target.closest('input, textarea, select, [role="combobox"]') ||
                 document.querySelector('dialog:modal, .citation-preview')) return;
-            if (questionReturnLink.current && target.matches(".agent-turn") &&
+            if (passageReturnLink.current && target.matches(".agent-turn") &&
                 target.closest<HTMLElement>(".conversation-turn")?.dataset.runId === quotedTurn?.runId) {
               event.preventDefault();
-              questionReturnLink.current.click();
+              passageReturnLink.current.click();
               return;
             }
             if (!origin.targetRun || !target.closest('.conversation-turn[data-source-current="true"], .conversation-turn[data-activity-target]')) return;
@@ -1577,7 +1582,7 @@ export function StudioView({
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
           {origin.fromActivity ? <button type="button" className="jump-to-latest visible citation-return" aria-keyshortcuts="Escape" onClick={origin.goBack}>
             <Undo2 size={14} aria-hidden />{locale === "zh" ? "返回执行过程" : "Back to activity"}
-          </button> : returnTo && "inputId" in returnTo ? null : returnTo ? <Link className="jump-to-latest visible citation-return"
+          </button> : passageOrigin ? null : returnTo && "speaker" in returnTo ? <Link className="jump-to-latest visible citation-return"
             href={messageReturnHref(returnTo)} scroll={false}><Undo2 size={14} aria-hidden/>{returnTo.speaker === "user"
               ? (locale === "zh" ? "返回提问" : "Back to question")
               : (locale === "zh" ? "返回引用处" : "Back to citation")}</Link> : branchVisit ? <Link className="jump-to-latest visible branch-return" scroll={false}
@@ -1704,7 +1709,7 @@ export function StudioView({
               {pendingApproval ? <ShieldCheck size={15} aria-hidden /> : <MessageCircleQuestion size={15} aria-hidden />}
               <span id="studio-pending-request" role="status">{pendingApproval
                 ? (locale === "zh" ? "有操作等你确认" : "An action needs your review") : t("Waiting for your answer")}</span>
-              {returnInComposer ? backToQuestion : <button type="button" onClick={goToPendingRequest}>{requestAction}<ArrowUpRight size={13} aria-hidden /></button>}
+              {returnInComposer ? backToPassage : <button type="button" onClick={goToPendingRequest}>{requestAction}<ArrowUpRight size={13} aria-hidden /></button>}
             </div>}
             {draft.questionRevision && <QuestionRevisionDraft source={draft.questionRevision}
               keepsMaterial={Boolean(draft.webSource || draft.passagePointer || selectedReference || attachmentController.items.length

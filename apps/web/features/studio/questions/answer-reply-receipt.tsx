@@ -2,10 +2,10 @@
 
 import type { MessageReferencePart } from "@alcuin/contracts";
 import { useEffect, useRef, useState } from "react";
-import { alcuinApi } from "@/shared/lib/api";
+import { readAnswerQuote } from "./read-answer-quote";
 import { useI18n } from "@/shared/lib/i18n";
 import { AnswerPassage } from "./answer-passage";
-import { type QuestionDraftScope, validAnswerPassage } from "./question-draft";
+import type { QuestionDraftScope } from "./question-draft";
 
 // The event carries only a flag. Read the saved quote as the answer comes
 // into view, independently of the user's now-expired draft and SSE stream.
@@ -21,10 +21,9 @@ export function AnswerReplyReceipt({ scope }: { scope: QuestionDraftScope }) {
     let observer: IntersectionObserver | undefined;
     async function load() {
       observer?.disconnect();
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
-      const saved = await alcuinApi.getAnswerReplyReference(scope.runId, scope.inputId, signal).catch(() => null);
+      const saved = await readAnswerQuote(scope, controller.signal);
       if (controller.signal.aborted) return;
-      if (saved && validAnswerPassage(scope, saved)) setPart(saved);
+      if (saved) setPart(saved);
       else setFailed(true);
     }
     if (window.IntersectionObserver) {

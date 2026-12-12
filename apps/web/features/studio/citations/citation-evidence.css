@@ -5,6 +5,20 @@
 .markdown-answer :is(p, li):has(.citation-inline:last-child) { text-wrap: pretty; }
 .citation-inline { display: inline-flex; align-items: baseline; gap: 3px; max-width: 100%; padding: 0; margin: 0 2px; border: 0; color: var(--ultramarine); background: none; vertical-align: baseline; font: inherit; line-height: inherit; }
 .citation-reference-number { display: inline-flex; justify-content: center; align-items: center; min-width: 19px; height: 18px; padding: 0 5px; border-radius: 5px; color: var(--ultramarine); background: var(--ultramarine-soft); font-size: 10px; font-weight: 680; font-variant-numeric: tabular-nums; vertical-align: super; transform: translateY(-2px); transition: color var(--motion-fast) ease, background var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out); }
+.citation-reference-number:has(svg) { gap: 3px; height: 20px; padding-inline: 5px; border-radius: 7px; font-size: 11px; }
+.agent-turn[data-phrase-highlight] .citation-inline:focus .citation-reference-number {
+  color: var(--surface-strong); background: var(--ultramarine);
+  box-shadow: 0 0 0 3px var(--ultramarine-soft);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-turn[data-phrase-highlight] .citation-inline:focus .citation-reference-number {
+    animation: citation-arrival 200ms var(--ease-out);
+  }
+  @keyframes citation-arrival {
+    from { transform: translateY(-2px) scale(.94); }
+    60% { transform: translateY(-2px) scale(1.08); }
+  }
+}
 .citation-inline:hover .citation-reference-number { color: var(--surface-strong); background: var(--ultramarine); transform: translateY(-3px); }
 .citation-link-label { text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; text-align: left; }
 .citation-inline:focus-visible, .citation-sources button:focus-visible, .citation-preview button:focus-visible, .citation-preview a:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 3px; border-radius: 5px; }
