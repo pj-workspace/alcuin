@@ -154,6 +154,10 @@ Open **Runs → Needs attention** to find conversations waiting for you. Select 
 
 After the agent continues, open the work record again to see your saved answer or approval decision in context.
 
+In a completed task, choose **View task result** and expand **Your answers and decisions**. If the task only involved questions or only involved confirmations, the heading names just that kind of record. You can check which questions you answered or skipped, why you allowed or declined an action, and whether an allowed action succeeded. Expand the action name to see any recorded details. **View reply** takes you to that step’s response. **Back to record** returns to your place without submitting anything.
+
+This summary covers the attempts that produced the displayed replies. Opening a quoted step narrows the summary to that step. Use **Evidence** to review records from an earlier attempt or a replaced plan.
+
 ### Generate an image in Studio
 
 After configuring the official OpenAI connection with an API key or the local vault reference above, open **Generate an image** in the Chat composer. Describe the image and choose **Generate image**. OpenAI receives the description you enter here. You can close the panel and keep writing while the request runs in the open tab.

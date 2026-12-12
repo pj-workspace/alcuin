@@ -288,6 +288,11 @@
 
 /* Size the plan against its own canvas, which can be narrow on a wide screen. */
 .task-canvas { container: task-canvas / inline-size; }
+@container task-canvas (max-width: 360px) {
+  .task-canvas-header { gap: 10px; padding-block: 12px; }
+  .task-canvas-progress { width: 54px; }
+  .task-canvas-heading h2 { text-wrap: balance; overflow-wrap: anywhere; }
+}
 @container task-canvas (max-width: 490px) {
   .task-plan-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .task-step-list { max-block-size: 11rem; overflow-y: auto; border-right: 0; border-bottom: 1px solid var(--line-soft); }

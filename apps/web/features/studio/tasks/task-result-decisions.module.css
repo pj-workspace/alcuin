@@ -1,0 +1,79 @@
+.history {
+  margin: -9px 0 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--line-soft);
+  padding-bottom: 5px;
+}
+.history button, .back {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  gap: 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 5px 7px;
+  color: var(--muted);
+  font: 510 14px/1.45 var(--font-ui);
+  cursor: pointer;
+  text-align: start;
+}
+.history svg, .back svg { flex: none; }
+.toggle { width: 100%; }
+.toggle span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.toggle svg:last-child { margin-inline-start: auto; }
+.history[data-open="true"] .toggle { color: var(--ink); }
+.history[data-open="true"] .toggle svg:last-child, .scope[data-open="true"] button svg { transform: rotate(180deg); }
+.body { display: grid; grid-template-rows: 0fr; opacity: 0; }
+.body[aria-hidden="true"] { visibility: hidden; }
+.body > div { min-height: 0; overflow: hidden; }
+.body[aria-hidden="false"] { grid-template-rows: 1fr; opacity: 1; }
+.step { padding-block-end: 9px; }
+.history .jump { width: 100%; color: var(--ink); }
+.jump span { flex: none; color: var(--muted); font-size: 12px; }
+.jump strong { font-weight: 590; overflow-wrap: anywhere; }
+.jump .view { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; color: var(--ultramarine); font-size: 13px; }
+.entry {
+  position: relative;
+  padding: 3px 7px 5px 31px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.entry::before { content: ""; position: absolute; inset: 25px auto 5px 14px; border-inline-start: 1px solid var(--line); }
+.meta { display: flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 550; }
+.meta svg { position: absolute; inset: 5px auto auto 7px; color: var(--muted); }
+.meta time { flex: none; margin-inline-start: auto; font-size: 12px; color: var(--muted); font-weight: 420; font-variant-numeric: tabular-nums; }
+.meta [data-outcome="succeeded"] { color: var(--success); }
+.meta [data-outcome="failed"] { color: var(--danger); }
+.entry p { margin: 3px 0 0; white-space: pre-wrap; }
+.context { color: var(--muted); }
+.scope { margin: -3px 0 -4px -7px; }
+.scope button { max-width: 100%; font-weight: 440; gap: 4px; }
+.scope dl { margin: 0 0 6px 7px; font-size: 13px; }
+.scope dl > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 9px; padding-block: 4px; border-bottom: 1px solid var(--line-soft); }
+.scope dt, .scope p { color: var(--muted); }
+.scope dd { margin: 0; }
+.scope p { margin: 0 0 6px 7px; font-size: 13px; }
+.returnRow { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.returnRow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
+.back { flex: none; color: var(--ultramarine); font-size: 13px; }
+.history button:focus-visible, .back:focus-visible {
+  outline: 2px solid var(--ultramarine);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .history button:hover, .back:hover { background-color: var(--panel-hover); color: var(--ink); }
+  .jump:hover svg { transform: translate(1px, 1px); }
+  .back:hover svg { transform: translate(-1px, -1px); }
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .history button, .back { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .body { transition: grid-template-rows var(--task-motion-base) var(--task-ease-out), opacity var(--task-motion-fast) ease, visibility var(--task-motion-base); }
+  .history button, .back { transition: background-color 150ms ease, color 150ms ease; }
+  .history button svg, .back svg { transition: transform var(--task-motion-base) var(--task-ease-out); }
+  .back { animation: appear var(--task-motion-base) var(--task-ease-out) both; }
+  @keyframes appear { from { opacity: 0; transform: translateY(-3px); } }
+}

@@ -14,6 +14,8 @@
 .task-result-step[data-expanded="true"] > button svg { transform: rotate(180deg); }
 .task-result-step-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--task-motion-base) var(--task-ease-out), opacity var(--task-motion-fast) ease-out; }
 .task-result-step-body > div { min-height: 0; overflow: hidden; }
+/* Give a jumped-to reply its final height before measuring the scroll target. */
+.task-result-step[data-from-decision] > .task-result-step-body { transition: none; }
 :is(.task-result-step, .task-result-notes)[data-expanded="true"] > .task-result-step-body { grid-template-rows: 1fr; opacity: 1; }
 .task-result-step-body > div > :last-child { margin-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) {

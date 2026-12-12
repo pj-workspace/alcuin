@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Task, TaskEvidence, TaskEvent, TaskIntervention } from "@alcuin/contracts";
+import type { Task, TaskApproval, TaskClarification, TaskEvidence, TaskEvent, TaskIntervention } from "@alcuin/contracts";
 
 import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
 
-import { matchesStepReply, taskResultModel } from "./task-result-model.ts";
+import { matchesStepReply, resultDecisionGroups, taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
 import { canWithdrawGuidance, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
 import { initialTaskSessionState, taskSessionReducer, withdrawalCommand } from "./task-session-reducer.ts";
@@ -472,4 +472,76 @@ test("replace only document evidence already represented by a link in that step"
     ["source", "previous-step", "missing", "different", "note"]);
   assert.equal(remainingTaskEvidence([base], docs).length, 0);
   assert.equal(evidence.length, 7);
+});
+
+function taskWithDecisions() {
+  const record = task("completed");
+  const steps = record.plan.steps.map(step => {
+    step.status = "completed";
+    step.title = "Review";
+    step.attempts = ["old", "final"].map((key, i) => ({
+      id: key + step.id, task_id: record.id, step_id: step.id, number: i + 1,
+      status: "completed", run_id: "run_" + key + step.id,
+    }));
+    return { step_id: step.id, run_id: step.attempts[1].run_id, summary: "Reply " + step.ordinal };
+  });
+  record.result = { steps, summary: steps[1].summary, summary_run_id: steps[1].run_id };
+  const input: TaskClarification = {
+    id: "question", run_id: steps[0].run_id!, step_id: steps[0].step_id, attempt_id: record.plan.steps[0].attempts[1].id,
+    status: "answered", question: "For whom?", options: [], answer: "Everyone", created_at: timestamp, answered_at: timestamp,
+  };
+  const action: TaskApproval = {
+    id: "action", step_id: steps[1].step_id, run_id: steps[1].run_id!, attempt_id: record.plan.steps[1].attempts[1].id,
+    step_title: "Review", title: "Share", tool: "share", description: "", arguments: { extra: "not included" },
+    state: "failed", decision: "approved", note: "Once only", decided_at: timestamp,
+  };
+  record.clarifications = [input];
+  record.approvals = [action];
+  return { record, input, action };
+}
+
+test("result records belong to the exact visible reply, even for repeated step titles and retries", () => {
+  const { record, input, action } = taskWithDecisions();
+  const { steps, source } = taskResultModel(record)!;
+  const visible = [source, ...steps];
+  const old = record.plan.steps[0].attempts[0];
+  record.clarifications!.push(
+    { ...input, id: "retry", attempt_id: old.id, run_id: old.run_id! },
+    { ...input, id: "mismatch", attempt_id: old.id },
+    { ...input, id: "pending", status: "pending" },
+    { ...input, id: "closed", status: "cancelled" },
+  );
+  record.approvals!.push(
+    { ...action, id: "wrong-run", run_id: input.run_id },
+    { ...action, id: "wrong-step", step_id: input.step_id },
+    { ...action, id: "pending", state: "pending" },
+    { ...action, id: "no-decision", decision: null, state: "succeeded" },
+  );
+  const groups = resultDecisionGroups(record, visible);
+  assert.deepEqual(groups.map(group => group.entries.map(item => item.id)), [["question"], ["action"]]);
+  assert.deepEqual(resultDecisionGroups(record, [source]), [groups[1]]);
+  assert.deepEqual(resultDecisionGroups(record, steps), [groups[0]]);
+  record.plan.steps[1].attempts[1].status = "interrupted";
+  assert.deepEqual(resultDecisionGroups(record, [taskResultModel(record)!.source]), []);
+});
+
+test("records retain the user's choice separately from tool outcomes and omit unrelated fields", () => {
+  const { record, input, action } = taskWithDecisions();
+  const { steps, source } = taskResultModel(record)!;
+  input.status = "skipped";
+  const groups = () => resultDecisionGroups(record, [source, ...steps]);
+  assert.deepEqual(groups()[0].entries, [{ kind: "question", id: input.id, at: timestamp,
+    question: input.question, skipped: true, answer: null }]);
+  for (const state of ["succeeded", "failed", "approved", "unavailable", "denied"] as const) {
+    action.state = state;
+    action.decision = state === "denied" ? "denied" : "approved";
+    assert.deepEqual(groups()[1].entries, [{ kind: "action", id: action.id, at: timestamp,
+      title: action.title, tool: action.tool, note: action.note, decision: action.decision, preview: undefined,
+      outcome: state === "denied" ? null : state === "approved" || state === "unavailable" ? "unconfirmed" : state }]);
+  }
+  action.arguments_partial = true;
+  action.arguments = { file_name: "Report" };
+  const entry = groups()[1].entries[0];
+  assert.equal(entry.kind, "action");
+  assert.deepEqual(entry.preview, { fields: [{ label: "file name", value: "Report" }], partial: true });
 });

@@ -10,7 +10,7 @@ const part: MessageReferencePart = {
 
 test("only a verified completed step in the same thread and run can replace the task summary", () => {
   const step = {
-    id: "step", title: "Read", ordinal: 1, completedReply: true, runId: "run",
+    id: "step", title: "Read", ordinal: 1, completedReply: true, runId: "run", attemptId: "attempt",
     messageId: null, content: "preview", needsFullText: true, hasSources: false,
   };
   const landing = { stepId: step.id, part };

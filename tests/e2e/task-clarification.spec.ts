@@ -112,6 +112,14 @@ test("a clarification resumes its original Task step and leaves one durable sour
   await expect(source).toHaveCount(1);
   await expect(source).toBeVisible();
   await capture(page, testInfo, "completed-task-evidence");
+  await canvas.getByRole("tab", { name: zh ? "结果" : "Result", exact: true }).click();
+  const history = canvas.locator("[data-result-decisions]");
+  await history.getByRole("button", { name: zh ? /问答记录/ : /Your questions and answers/ }).click();
+  const entry = history.locator(`[data-result-input="${input.id}"]`);
+  await expect(entry).toContainText(prompt);
+  await expect(entry).toContainText(zh ? "已跳过提问" : answer);
+  if (zh) await expect(entry.locator("p")).toHaveCount(1);
+  await canvas.getByRole("tab", { name: zh ? /证据/ : /Evidence/ }).click();
   // The most recently created Task would normally win thread hydration.
   const newer = await page.request.post(response.url(), {
     headers: { "X-Alcuin-Workspace": task.workspace_id },

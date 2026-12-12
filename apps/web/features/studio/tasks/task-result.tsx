@@ -1,7 +1,7 @@
 "use client";
 
-import { CheckCircle2, ChevronDown, FileOutput, LoaderCircle, MessageSquarePlus, RotateCw } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowUpLeft, CheckCircle2, ChevronDown, FileOutput, LoaderCircle, MessageSquarePlus, RotateCw } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionEvent, Task, ThreadReply } from "@alcuin/contracts";
 
 import { MarkdownContent } from "@/shared/components/markdown-content";
@@ -15,7 +15,9 @@ import { ReplySelectionShortcut } from "../reply-selection-shortcut";
 import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-list";
 import { guidanceForTask } from "./task-guidance";
 import { taskCopy } from "./task-copy";
-import { matchesStepReply, taskResultModel, type StepResult } from "./task-result-model";
+import { matchesStepReply, resultDecisionGroups, taskResultModel, type StepResult } from "./task-result-model";
+import { ResultDecisions } from "./task-result-decisions";
+import decisionStyles from "./task-result-decisions.module.css";
 import { quotedResultStep, resultQuoteSelection, type ResultQuoteLanding } from "./task-result-quote";
 import { ResultQuoteLocation } from "./task-result-quote-landing";
 import "./task-result-reading.css";
@@ -35,6 +37,8 @@ type ReadingProps = {
   text?: string;
   quoteLanding?: ResultQuoteLanding | null;
   onLoaded: (reply: ThreadReply) => void;
+  onBack?: () => void;
+  primary?: boolean;
 };
 
 function StepInstructions({ task, step }: Pick<ReadingProps, "task" | "step">) {
@@ -42,8 +46,7 @@ function StepInstructions({ task, step }: Pick<ReadingProps, "task" | "step">) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const notes = guidanceForTask(task).filter(item => item.status === "applied" && item.target_step_id === step.id
-    && item.target_run_id && task.plan.steps.find(s => s.id === step.id)?.attempts.some(
-      attempt => attempt.id === item.target_attempt_id && attempt.run_id === item.target_run_id));
+    && step.attemptId && item.target_attempt_id === step.attemptId && item.target_run_id === step.runId);
   if (!notes.length) return null;
   return <div className="task-result-notes" data-expanded={open}>
     <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
@@ -57,7 +60,7 @@ function StepInstructions({ task, step }: Pick<ReadingProps, "task" | "step">) {
   </div>;
 }
 
-function StepReply({ task, step, text, onLoaded, quoteLanding }: ReadingProps) {
+function StepReply({ task, step, text, onLoaded, quoteLanding, onBack, primary }: ReadingProps) {
   const zh = useI18n().locale === "zh";
   const [failed, setFailed] = useState(false);
   const { runId, completedReply, messageId, content } = step;
@@ -82,7 +85,20 @@ function StepReply({ task, step, text, onLoaded, quoteLanding }: ReadingProps) {
 
   if (!runId || !step.completedReply) return <StepMarkdown content={step.content} runId={runId} hasSources={step.hasSources} />;
   const stepName = (zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`) + " · " + step.title;
-  return <div className="task-result-reply" data-step-reply={runId} tabIndex={-1}>
+  return <div className="task-result-reply" data-step-reply={runId} tabIndex={-1} role="group" aria-label={stepName}
+    onKeyDown={event => {
+      if (onBack && event.key === "Escape" && !event.defaultPrevented && event.currentTarget === event.target) {
+        event.preventDefault();
+        event.stopPropagation();
+        onBack();
+      }
+    }}>
+    {onBack && <div className={decisionStyles.returnRow}>
+      <button type="button" className={decisionStyles.back} data-back-to-decision="" onClick={onBack}>
+        <ArrowUpLeft size={15} aria-hidden />{zh ? "返回记录" : "Back to record"}
+      </button>
+      {primary && <span title={stepName}>{stepName}</span>}
+    </div>}
     <StepInstructions task={task} step={step} />
     {selection && text && <ResultQuoteLocation selection={selection} text={text} />}
     {text ? <CitationResponse content={text} events={noEvents} runId={runId} variant="artifact" withSourcePositions
@@ -103,19 +119,18 @@ function StepReply({ task, step, text, onLoaded, quoteLanding }: ReadingProps) {
   </div>;
 }
 
-function StepReading(props: ReadingProps) {
+function StepReading({ expanded, onToggle, ...props }: ReadingProps & { expanded?: boolean; onToggle(): void }) {
   const { step } = props;
   const { locale } = useI18n();
-  const [state, setState] = useState<"unread" | "open" | "closed">("unread");
-  const open = state === "open";
+  const open = expanded === true;
   const id = useId();
-  return <section className="task-result-step" data-expanded={open}>
-    <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setState(open ? "closed" : "open")}>
+  return <section className="task-result-step" data-expanded={open} data-from-decision={Boolean(props.onBack) || undefined}>
+    <button type="button" aria-expanded={open} aria-controls={id} onClick={onToggle}>
       <span className="task-result-step-number">{locale === "zh" ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`}</span>
       <strong>{step.title}</strong><ChevronDown size={16} aria-hidden />
     </button>
     <div id={id} className="task-result-step-body" inert={!open} aria-hidden={!open}>
-      <div>{state !== "unread" && <StepReply {...props} />}</div>
+      <div>{expanded !== undefined && <StepReply {...props} />}</div>
     </div>
   </section>;
 }
@@ -124,6 +139,15 @@ type TaskResultProps = { task: Task } & (
   | (TaskDocumentListProps & { quoteLanding?: never })
   | { quoteLanding: ResultQuoteLanding }
 );
+
+function scrollToRecord(target: Element, inset: number) {
+  const panel = target.closest(".task-canvas-body");
+  if (!panel) return;
+  const offset = Math.max(0, Math.min(inset, panel.clientHeight - target.clientHeight));
+  const delta = target.getBoundingClientRect().top - panel.getBoundingClientRect().top - offset;
+  const animate = Math.abs(delta) < 2 * panel.clientHeight && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  panel.scrollTo({ top: panel.scrollTop + delta, behavior: animate ? "smooth" : "instant" });
+}
 
 export function TaskResult(props: TaskResultProps) {
   const { task, quoteLanding } = props;
@@ -136,6 +160,28 @@ export function TaskResult(props: TaskResultProps) {
     const source = quotedResultStep(task.thread_id, [model.source, ...model.steps], quoteLanding);
     return source ? { ...model, source, title: source.title, steps: [] } : null;
   }, [task, quoteLanding]);
+  const groups = useMemo(() => display ? resultDecisionGroups(task, [display.source, ...display.steps]) : [], [display, task]);
+  const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
+  const [visit, setVisit] = useState<{ step: StepResult; trigger: HTMLButtonElement; inset: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!visit?.step.runId) return;
+    const reply = surface.current?.querySelector<HTMLElement>(`[data-step-reply="${CSS.escape(visit.step.runId)}"]`);
+    if (!reply) return;
+    reply.focus({ preventScroll: true });
+    scrollToRecord(reply.closest(".task-result-step") ?? reply, 10);
+  }, [visit]);
+  function viewReply(step: StepResult, trigger: HTMLButtonElement) {
+    setExpanded(current => new Map(current).set(step.id, true));
+    const panel = trigger.closest(".task-canvas-body");
+    const inset = trigger.getBoundingClientRect().top - (panel?.getBoundingClientRect().top ?? 0);
+    setVisit({ step, trigger, inset });
+  }
+  function returnToDecision() {
+    setVisit(null);
+    if (!visit?.trigger.isConnected) return;
+    visit.trigger.focus({ preventScroll: true });
+    scrollToRecord(visit.trigger, visit.inset);
+  }
   const [loaded, setLoaded] = useState(() => new Map<string, ThreadReply>());
   const onLoaded = useCallback((reply: ThreadReply) => {
     setLoaded(current => new Map(current).set(reply.run_id, reply));
@@ -156,7 +202,10 @@ export function TaskResult(props: TaskResultProps) {
   if (!display) return <div className="task-result-empty"><FileOutput size={17}/><p>{copy.noResult}</p></div>;
   const { source } = display;
   const title = display.title && display.title !== "Task result" ? display.title : source?.title ?? copy.result;
-  const reading = (step: StepResult) => ({ task, step, text: step.runId ? replies.get(step.runId) : undefined, onLoaded });
+  const reading = (step: StepResult) => ({
+    task, step, text: step.runId ? replies.get(step.runId) : undefined, onLoaded,
+    onBack: visit?.step.id === step.id && visit.step.runId === step.runId ? returnToDecision : undefined,
+  });
   return <article ref={surface} className="task-result" data-completed={task.status === "completed" || undefined}>
     <header>
       <span>{task.status === "completed" ? <CheckCircle2 size={15}/> : <FileOutput size={15}/>}</span>
@@ -164,14 +213,19 @@ export function TaskResult(props: TaskResultProps) {
         {source?.completedReply && (locale === "zh" ? ` · 第 ${source.ordinal + 1} 步` : ` · Step ${source.ordinal + 1}`)}
       </small>}<h3 tabIndex={-1}>{title}</h3></div>
     </header>
+    <ResultDecisions groups={groups} onView={viewReply} onClose={() => setVisit(null)} />
     {!props.quoteLanding && <TaskDocumentList {...props} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />}
-    {source ? <StepReply key={source.id} {...reading(source)} quoteLanding={quoteLanding} />
+    {source ? <StepReply key={source.id} {...reading(source)} primary quoteLanding={quoteLanding} />
       : display.contentType === "application/json" ? <pre>{display.content}</pre>
         : display.contentType === "text/plain" ? <p className="task-result-plain">{display.content}</p>
           : <StepMarkdown content={display.content} />}
     {display.steps.length > 0 && <section className="task-result-history">
       <h4>{locale === "zh" ? "步骤结果" : "Step results"}</h4>
-      {display.steps.map(step => <StepReading key={step.id} {...reading(step)} />)}
+      {display.steps.map(step => <StepReading key={step.id} {...reading(step)} expanded={expanded.get(step.id)}
+        onToggle={() => {
+          if (visit?.step.id === step.id) setVisit(null);
+          setExpanded(current => new Map(current).set(step.id, !current.get(step.id)));
+        }} />)}
     </section>}
     <ReplySelectionShortcut timelineRef={surface} stepReplies={replies} />
   </article>;
