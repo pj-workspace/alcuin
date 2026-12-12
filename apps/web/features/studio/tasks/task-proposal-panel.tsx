@@ -13,9 +13,10 @@ import "./task-proposal.css";
 
 gsap.registerPlugin(useGSAP);
 
-export function TaskProposalPanel({ proposal, confirming, onConfirm }: {
+export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onConfirm }: {
   proposal: TaskProposalController;
   confirming: boolean;
+  confirmDisabled: boolean;
   onConfirm: () => void;
 }) {
   const { locale } = useI18n();
@@ -55,7 +56,7 @@ export function TaskProposalPanel({ proposal, confirming, onConfirm }: {
       ) : proposal.draft ? (
         <>
           <div className="proposal-note"><span>{zh ? "尚未执行 · 确认后逐步开始" : "Not started · Runs after your confirmation"}</span><p>{zh ? "可以修改步骤、调整顺序，或删去不需要的部分。" : "Edit, reorder, or remove steps to make the plan yours."}</p></div>
-          <TaskPlanEditor proposal draft={proposal.draft} maxSteps={8} busy={confirming} onChange={proposal.changeDraft} onSave={onConfirm} onCancel={proposal.cancel} submitLabel={zh ? "确认并执行" : "Confirm & run"} />
+          <TaskPlanEditor proposal draft={proposal.draft} maxSteps={8} busy={confirming} submitDisabled={confirmDisabled} onChange={proposal.changeDraft} onSave={onConfirm} onCancel={proposal.cancel} submitLabel={zh ? "确认并执行" : "Confirm & run"} />
           <footer className="proposal-footnote"><ArrowRight size={12} /><span>{proposal.model ? (zh ? "AI 生成草案，执行沿用此次模型设置" : "AI draft · Uses the same model settings to execute") : (zh ? "手动计划" : "Manual plan")}</span></footer>
         </>
       ) : null}

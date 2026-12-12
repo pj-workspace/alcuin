@@ -202,6 +202,31 @@ test("changing threads during generation discards the old proposal and unlocks p
   expect(lifecycle.creates).toHaveLength(0);
 });
 
+test("confirmation waits for task lookup while keeping the plan editable", async ({ page }) => {
+  const lifecycle = await mockTaskLifecycle(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/v1\/tasks\?/, async route => {
+    await gate;
+    await route.fulfill({ json: [] });
+  });
+  await page.route(proposalUrl, route => route.fulfill({ json: proposal }));
+  await openPlanning(page);
+  await page.getByRole("button", { name: "Generate task plan", exact: true }).click();
+  const preview = page.getByRole("region", { name: "Task plan preview" });
+  const confirm = preview.getByRole("button", { name: "Confirm & run" });
+  try {
+    await expect(confirm).toBeDisabled();
+    await expect(preview.getByRole("textbox").first()).toBeEditable();
+    expect(lifecycle.creates).toHaveLength(0);
+  } finally {
+    release();
+  }
+  await confirm.click();
+  await expect.poll(() => lifecycle.commands).toEqual(["start"]);
+  expect(lifecycle.creates).toHaveLength(1);
+});
+
 test("a failed start retains the created Task and retries without creating a duplicate", async ({ page }) => {
   const lifecycle = await mockTaskLifecycle(page, { failFirstStart: true });
   await page.route(proposalUrl, (route) => route.fulfill({ json: proposal }));

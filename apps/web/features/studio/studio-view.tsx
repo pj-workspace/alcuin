@@ -932,8 +932,9 @@ export function StudioView({
     promptRef.current?.focus();
   }
 
+  const confirmationBlocked = Boolean(hasCitations || draft.passagePointer || activeTask || blocked || taskSession.busy);
   async function confirmPlan() {
-    if (hasCitations || draft.passagePointer || !proposal.draft || confirmationRef.current || activeTask || blocked || taskSession.busy) return;
+    if (!proposal.draft || confirmationRef.current || confirmationBlocked) return;
     const viewScope = viewScopeRef.current;
     const revision = proposalTextRevision.current;
     confirmationRef.current = true;
@@ -1440,7 +1441,7 @@ export function StudioView({
             <ArtifactCanvas onResourcesChange={setCanvasResources} onRewriteLookup={setLocatingRewrite} workspaceId={workspace.id} citationReturnRef={citationReturnRef} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled || taskReader.hasOrigin} readingTaskDocument={backToTask} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
-            {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
+            {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
               session={canvasSession.state}
               landing={taskLanding}
               onOpenArtifact={taskReader.open}
