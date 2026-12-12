@@ -228,6 +228,56 @@ def assembled(run):
     return event
 
 
+def historical_changes(message):
+    _, marker, block = message["content"].rpartition("\n\nHistorical user corrections to denied proposals")
+    assert marker
+    return json.loads(block.splitlines()[-1])
+
+
+@pytest.mark.parametrize("decision, outcome", [("approved", "succeeded"), ("denied", "declined")])
+def test_later_studio_run_includes_outcome_of_linked_revision(decision, outcome):
+    client, payloads, executions = approval_client(request_revision=True)
+    with client:
+        thread, run, original = start_approval(client)
+        approvals = f"/v1/runs/{run['id']}/approvals"
+        response = client.post(f"{approvals}/{original['approval_id']}", headers=HEADERS, json={
+            "decision": "denied", "correction": CORRECTION, "note": NOTE,
+        })
+        assert response.status_code == 200, response.text
+        pending = _wait_for_run(client, run["id"], HEADERS, terminal={"waiting_for_approval", "completed", "failed"})
+        assert pending["status"] == "waiting_for_approval", pending
+        source, = [e for e in pending["events"] if e["type"] == "approval.decided"]
+        _, revised = [e["payload"] for e in pending["events"] if e["type"] == "approval.required"]
+        assert revised["corrected_from_approval_id"] == original["approval_id"]
+        assert revised["tool"] == original["tool"]
+        response = client.post(f"{approvals}/{revised['approval_id']}", headers=HEADERS, json={
+            "decision": decision, "note": "Private revision note",
+        })
+        assert response.status_code == 200, response.text
+        done = _wait_for_run(client, run["id"], HEADERS)
+        assert done["status"] == "completed", done
+        writes = [args for name, args in executions if name == "ops.update_ticket"]
+        assert writes == ([{"ticket_id": "INC-104", "status": "monitoring"}] if decision == "approved" else [])
+
+        prompt = "Summarize the latest reply"
+        reply = client.post(f"/v1/threads/{thread['id']}/runs", headers=HEADERS, json={"input": prompt})
+        assert reply.status_code == 202, reply.text
+        later = _wait_for_run(client, reply.json()["id"], HEADERS)
+        assert later["status"] == "completed", later
+        assert assembled(later)["payload"]["approval_corrections"] == [{
+            "run_id": run["id"], "approval_id": original["approval_id"], "event_id": source["id"],
+        }]
+        messages = payloads[-1]["messages"]
+        previous, current = [m for m in messages if m["role"] == "user"]
+        assert current == {"role": "user", "content": prompt}
+        assert historical_changes(previous) == [{"change": CORRECTION, "next_proposal": outcome}]
+        serialized = json.dumps(messages, ensure_ascii=False)
+        assert serialized.count(CORRECTION) == 1
+        for private in (NOTE, "Private revision note", "INC-104", "Incident ticket updated", "Update receipt"):
+            assert private not in serialized
+        assert "monitoring" not in previous["content"]
+
+
 def test_later_studio_run_uses_historical_correction_once_and_requires_new_approval():
     client, payloads, executions = approval_client(request_followup_write=True)
     with client:
@@ -248,8 +298,7 @@ def test_later_studio_run_uses_historical_correction_once_and_requires_new_appro
         messages = payloads[-1]["messages"]
         previous, current = [m for m in messages if m["role"] == "user"]
         assert "Resolve the ticket and summarize the result" in previous["content"]
-        assert CORRECTION in previous["content"]
-        assert "historical" in previous["content"].lower()
+        assert historical_changes(previous) == [{"change": CORRECTION}]
         assert current == {"role": "user", "content": prompt}
         serialized = json.dumps(messages, ensure_ascii=False)
         assert serialized.count(CORRECTION) == 1

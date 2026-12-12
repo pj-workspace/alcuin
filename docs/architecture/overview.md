@@ -234,7 +234,13 @@ For later ordinary Studio runs, the context composer considers the last eight
 visible ordinary turns in this thread. Both messages must be complete. Up to
 six verified change requests fit into the remaining budget, newest first,
 then appear in chronological order with their original user messages as
-untrusted history. No audit note or prior tool arguments enter this projection.
+untrusted history. Each entry contains the user's `change` and an optional `next_proposal`.
+That status concerns the immediately linked proposal only. A unique matched
+denial supports `declined`. Reporting `succeeded` or `failed` requires an
+approved decision followed by one matching execution receipt before the
+next approval. Missing or conflicting evidence leaves the status out. A
+successful invocation alone cannot establish which fields were changed.
+No audit note, prior tool arguments or result body enter this projection.
 The original messages and compaction sources stay unchanged. Parent threads,
 summarized turns, the question being revised, tasks, direct tools and embedded
 sessions do not supply adjustments.
@@ -246,6 +252,14 @@ detail field `correction_context_events` for up to 50 recent runs. Embedded
 clients do not receive this projection. The disclosure resolves each pointer
 against the earlier request and denial in the same conversation. It records
 context inclusion, which does not prove model reliance or authorize work.
+
+Action history links adjacent proposals within one run through
+`corrected_from_approval_id`. Each link requires the preceding denial,
+a correction and a matching tool. Each decision must match its own request
+by approval and call ID. A pending proposal can be inspected without
+authorizing it. A read-only tab switch only changes the viewed record.
+Refreshing restores the links from recorded events. Legacy unbound tool
+receipts cannot establish success for a revised proposal.
 
 ### Composer and model selection
 

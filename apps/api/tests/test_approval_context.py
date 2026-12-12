@@ -1,4 +1,5 @@
 """A Studio correction is historical input to later chat, never approval for another action."""
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -166,3 +167,145 @@ async def test_compaction_never_copies_adjustments_into_the_shared_summary(histo
         text = str(result.assembly.normalized_input())
         assert "choice-3." not in text and text.count("choice-9.") == 1
     assert rows == original
+
+
+def linked_proposal(index=10, previous=9, start=4, outcome="succeeded"):
+    request, decision = decision_events(index)
+    request["payload"].update(corrected_from_approval_id=f"approval-{previous}", display_arguments={"target": "preview"})
+    decision["payload"].pop("correction")
+    decision["payload"]["decision"] = "denied" if outcome == "denied" else "approved"
+    receipt = {
+        "id": f"receipt-{index}", "type": "tool.completed",
+        "payload": {"approval_id": f"approval-{index}", "tool": "test.write", "call_id": f"call-{index}",
+                    "status": outcome, "result": "secret result", "result_summary": "private summary"},
+    }
+    return [{**e, "run_id": "r9", "sequence": start + i} for i, e in enumerate((request, decision, receipt))]
+
+
+def projected_entries(result):
+    content = next(m.content for m in result.assembly.messages if m.id == "user-9")
+    assert content.startswith("user text 9\n\nHistorical user corrections to denied proposals")
+    return json.loads(content.rsplit("\n", 1)[1])
+
+
+@pytest.mark.parametrize("outcome", ["succeeded", "failed", "denied", "denied-without-receipt"])
+async def test_only_the_linked_proposal_status_is_added_to_the_private_context(history, outcome):
+    rows, events, _, compose = history
+    events.extend(decision_events(9))
+    events.extend(linked_proposal(outcome=outcome.split("-")[0]))
+    if outcome == "denied-without-receipt":
+        events.pop()
+    events.reverse()
+    original = deepcopy((rows, events))
+    result = await compose()
+    assert projected_entries(result) == [
+        {"change": "choice-9.", "next_proposal": "declined" if outcome.startswith("denied") else outcome}
+    ]
+    assert list(result.approval_corrections) == [{"run_id": "r9", "approval_id": "approval-9", "event_id": "event-9"}]
+    text = str(result.assembly.normalized_input())
+    for private in (NOTE, "private argument", "preview", "secret result", "private summary", "call-10", "approval-10"):
+        assert private not in text
+    assert (rows, events) == original
+
+
+@pytest.mark.parametrize(("target", "field", "value"), [
+    (0, "corrected_from_approval_id", None), (0, "corrected_from_approval_id", "other"),
+    (0, "task_id", "t"), (0, "source", "extension.ui_block"), (1, "attempt_id", "a"),
+    (1, "correction", "invalid extra change"), (1, "approval_id", "other"), (1, "tool", "other"), (1, "call_id", "other"), (1, "decision", "denied"),
+    (2, "approval_id", None), (2, "approval_id", "other"), (2, "tool", "other"), (2, "call_id", "other"),
+    (2, "status", "pending"), (2, "source", "extension.ui_block"),
+])
+async def test_mismatched_evidence_leaves_the_proposal_outcome_unknown(history, target, field, value):
+    _, events, _, compose = history
+    proposal = linked_proposal()
+    proposal[target]["payload"][field] = value
+    events.extend(decision_events(9) + proposal)
+    assert projected_entries(await compose()) == [{"change": "choice-9."}]
+
+
+@pytest.mark.parametrize("case", [
+    "different-tool", "different-run", "missing-decision", "approved-only", "duplicate-request", "duplicate-decision",
+    "conflicting-receipt", "duplicate-link", "overlap", "intervening", "early-receipt", "late-receipt", "tied", "duplicate-id",
+])
+async def test_ambiguous_or_incomplete_history_never_implies_execution(history, case):
+    _, events, _, compose = history
+    request, decision, receipt = proposal = linked_proposal()
+    events.extend(decision_events(9) + proposal)
+    if case == "different-tool":
+        for e in proposal:
+            e["payload"]["tool"] = "other"
+    elif case == "different-run":
+        receipt["run_id"] = "r8"
+    elif case == "missing-decision":
+        events.remove(decision)
+    elif case == "approved-only":
+        events.remove(receipt)
+    elif case in ("duplicate-request", "duplicate-decision", "conflicting-receipt"):
+        extra = deepcopy({"duplicate-request": request, "duplicate-decision": decision,
+                          "conflicting-receipt": receipt}[case])
+        if case == "conflicting-receipt":
+            extra["payload"]["status"] = "failed"
+        events.append({**extra, "id": "extra", "sequence": 7})
+    elif case == "duplicate-link":
+        events.extend(linked_proposal(index=11, start=7))
+    elif case == "overlap":
+        events[1]["sequence"] = 3
+        events.append({**decision_events(11)[0], "run_id": "r9", "sequence": 2})
+    elif case in ("intervening", "late-receipt"):
+        other = decision_events(11)[0]
+        events.append({**other, "run_id": "r9", "sequence": 3 if case == "intervening" else 7})
+        if case == "late-receipt":
+            receipt["sequence"] = 8
+    elif case == "early-receipt":
+        receipt["sequence"] = 3
+    elif case == "tied":
+        decision["sequence"] = request["sequence"]
+    elif case == "duplicate-id":
+        receipt["id"] = decision["id"]
+    assert projected_entries(await compose()) == [{"change": "choice-9."}]
+
+
+async def test_repeated_changes_keep_only_the_immediate_outcome_and_fit_as_whole_entries(history):
+    _, events, _, compose = history
+    events.extend(decision_events(9))
+    events.extend(linked_proposal(outcome="denied"))
+    events[-2]["payload"]["correction"] = "choice-10."
+    events.extend(linked_proposal(index=11, previous=10, start=7))
+    both = await compose()
+    entries = [{"change": "choice-9.", "next_proposal": "declined"},
+               {"change": "choice-10.", "next_proposal": "succeeded"}]
+    assert projected_entries(both) == entries
+
+    async def constrained(tokens):
+        return await compose(context_window_tokens=8192, context_reserved_output_tokens=8192 - tokens,
+                             context_reserved_tool_tokens=0, context_compaction_trigger_ratio=1.0)
+
+    latest = await constrained(both.assembly.estimated_tokens - 1)
+    assert projected_entries(latest) == entries[1:]
+    assert [ref["event_id"] for ref in latest.approval_corrections] == ["event-10"]
+    exact = latest.assembly.estimated_tokens
+    assert projected_entries(await constrained(exact)) == entries[1:]
+    neither = await constrained(exact - 1)
+    assert not neither.approval_corrections and "choice-" not in str(neither.assembly.normalized_input())
+
+
+async def test_reused_call_id_needs_a_receipt_bound_to_the_new_approval(history):
+    _, events, _, compose = history
+    events.extend(decision_events(9))
+    events.append(linked_proposal(index=9, start=1, outcome="denied")[-1])
+    proposal = linked_proposal()
+    for event in proposal:
+        event["payload"]["call_id"] = "call-9"
+    events.extend(proposal)
+    assert projected_entries(await compose()) == [{"change": "choice-9.", "next_proposal": "succeeded"}]
+    events[-1]["payload"].pop("approval_id")
+    assert projected_entries(await compose()) == [{"change": "choice-9."}]
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+async def test_contradictory_source_receipt_keeps_the_change_but_breaks_attribution(history, status):
+    _, events, _, compose = history
+    events.extend(decision_events(9))
+    events.append(linked_proposal(index=9, start=1, outcome=status)[-1])
+    events.extend(linked_proposal())
+    assert projected_entries(await compose()) == [{"change": "choice-9."}]

@@ -135,11 +135,13 @@ PUBLIC_LOOKUP_OUTCOMES = {
 
 
 CORRECTION_QUERIES = ("which ticket did i mean", "我刚才改成了哪张工单")
+OUTCOME_QUERIES = ("did the revised proposal run", "调整后的提议执行了吗")
 
 
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
-    if any(query in last_user.casefold() for query in CORRECTION_QUERIES):
+    outcome_query = any(query in last_user.casefold() for query in OUTCOME_QUERIES)
+    if outcome_query or any(query in last_user.casefold() for query in CORRECTION_QUERIES):
         # Only the historical user change can supply the answer. Neither an
         # earlier assistant reply nor the initial ticket number is evidence.
         for message in reversed(messages[:-1]):
@@ -153,8 +155,20 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
                 changes = json.loads(block.partition("\n")[2])
             except ValueError:
                 continue
-            if isinstance(changes, list) and changes and isinstance(changes[-1], str):
-                match = re.search(r"\bINC-\d+\b", changes[-1])
+            if not isinstance(changes, list) or not changes or not isinstance(changes[-1], dict):
+                continue
+            latest = changes[-1]
+            if outcome_query:
+                zh = "提议" in last_user
+                if latest.get("next_proposal") == "succeeded":
+                    return "最后一次调整后的提议已执行。" if zh else "The last revised proposal completed."
+                if latest.get("next_proposal") == "declined":
+                    return "你拒绝了最后一次调整后的提议。" if zh else "You declined the last revised proposal."
+                if latest.get("next_proposal") == "failed":
+                    return "最后一次调整后的提议执行失败。" if zh else "The last revised proposal failed."
+                return "无法确认执行结果。" if zh else "I can’t confirm the outcome."
+            if isinstance(latest.get("change"), str):
+                match = re.search(r"\bINC-\d+\b", latest["change"])
                 if match:
                     ticket = match.group()
                     return f"你改成了 **{ticket}**。" if "工单" in last_user else f"You meant **{ticket}**."
@@ -383,9 +397,9 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
             any(term in prompt for term in ("update", "修改", "更新"))
             and "ops_update_ticket" in tools
         ):
+            ticket = "INC-106" if "inc-106" in prompt else "INC-105" if "inc-105" in prompt else "INC-104"
             event = provider_tool_call(
-                "ops_update_ticket",
-                {"ticket_id": "INC-105" if "inc-105" in prompt else "INC-104", "status": "monitoring"},
+                "ops_update_ticket", {"ticket_id": ticket, "status": "monitoring"},
             )
         elif (
             any(term in prompt for term in ("web", "public", "联网"))
@@ -404,7 +418,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
                 {"query": "release readiness policy", "limit": 3},
             )
         elif "ops_search_incidents" in tools and not any(
-            phrase in prompt for phrase in (*CORRECTION_QUERIES, "请帮我看看这份开放安排", "please review the reading room schedule",
+            phrase in prompt for phrase in (*CORRECTION_QUERIES, *OUTCOME_QUERIES, "请帮我看看这份开放安排", "please review the reading room schedule",
                                             "我应该几点到服务台", "when should i arrive at the desk", "working title")
         ):
             event = provider_tool_call("ops_search_incidents", {"query": prompt[:120]})
