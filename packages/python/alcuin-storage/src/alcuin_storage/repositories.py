@@ -164,6 +164,7 @@ class ConversationRepository(Protocol):
         estimated_tokens: int,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         attachment_ids: tuple[str, ...] = (),
         max_total_attachment_bytes: int = 20 * 1024 * 1024,
     ) -> Record: ...
@@ -1080,6 +1081,7 @@ class ControlPlaneRepository(
         prompt: str,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         message_parts: list[Record] | None = None,
         estimated_tokens: int | None = None,
     ) -> Record: ...

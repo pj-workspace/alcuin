@@ -2168,6 +2168,7 @@ class SqlRepository(HumanInputStorage):
         prompt: str,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         message_parts: list[dict[str, Any]] | None = None,
         estimated_tokens: int | None = None,
         attachment_ids: tuple[str, ...] = (),
@@ -2176,6 +2177,10 @@ class SqlRepository(HumanInputStorage):
         run_id, message_id, created_at = new_id("run"), new_id("msg"), utc_now()
         parts = message_parts or ([{"type": "text", "text": prompt}] if prompt else [])
         self._validate_persisted_parts(parts)
+        if any(part.get("type") == "followup" for part in parts):
+            raise ValueError("follow-up metadata must be derived from the preceding Run")
+        if followup_delivery is not None and (followup_delivery != "after_reply" or not followup_to_run_id):
+            raise ValueError("after_reply requires a follow-up Run pointer")
         if len(attachment_ids) > 4:
             raise AttachmentBindingError(
                 "too_many_attachments",
@@ -2221,18 +2226,22 @@ class SqlRepository(HumanInputStorage):
             if followup_to_run_id is not None:
                 predecessor = self._one(
                     """SELECT r.id, r.status FROM messages m
-                    JOIN runs r ON r.id = m.run_id AND r.workspace_id = m.workspace_id
+                    JOIN runs r ON r.id = m.run_id AND r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id
                     WHERE m.workspace_id = ? AND m.thread_id = ? AND m.role = 'user'
                     ORDER BY m.sequence DESC LIMIT 1""",
                     (workspace_id, thread_id),
                 )
+                allowed_statuses = ("completed",) if followup_delivery == "after_reply" else ("cancelled", "completed")
                 if (
                     not predecessor
                     or predecessor["id"] != followup_to_run_id
-                    or predecessor["status"] not in ("cancelled", "completed")
+                    or predecessor["status"] not in allowed_statuses
                 ):
                     raise RepositoryConflict("The current Run cannot accept this follow-up")
-                parts = [*parts, {"type": "followup", "run_id": followup_to_run_id}]
+                followup = {"type": "followup", "run_id": followup_to_run_id}
+                if followup_delivery is not None:
+                    followup["delivery"] = followup_delivery
+                parts = [*parts, followup]
             active = self._one(
                 """SELECT id FROM runs WHERE workspace_id = ? AND thread_id = ?
                 AND status IN ('queued', 'running', 'waiting_for_approval', 'waiting_for_input', 'cancel_requested') LIMIT 1""",
@@ -2361,6 +2370,7 @@ class SqlRepository(HumanInputStorage):
         estimated_tokens: int,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         attachment_ids: tuple[str, ...] = (),
         max_total_attachment_bytes: int = 20 * 1024 * 1024,
     ) -> dict[str, Any]:
@@ -2371,6 +2381,7 @@ class SqlRepository(HumanInputStorage):
             agent_version_id,
             prompt,
             followup_to_run_id=followup_to_run_id,
+            followup_delivery=followup_delivery,
             message_parts=parts,
             estimated_tokens=estimated_tokens,
             attachment_ids=attachment_ids,

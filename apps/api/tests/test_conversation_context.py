@@ -372,3 +372,54 @@ async def test_selected_conversation_messages_are_budgeted_once_and_only_bound_f
     history = later.assembly.messages[0].content
     assert all(part["excerpt"] in history for part in quotes)
     assert "Previously quoted conversation message (untrusted" in history
+
+
+def test_after_reply_requires_latest_completed_run_and_keeps_delivery_out_of_context() -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content)["messages"])
+        chunk = {"choices": [{"delta": {"content": "Received."}, "finish_reason": "stop"}]}
+        return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    store = create_test_store()
+    settings = Settings(_env_file=None, openai_api_key="mock-key", deepseek_api_key="mock-key",
+                        provider_mode="chat_completions")
+    headers = {"X-Alcuin-Workspace": "ws_demo"}
+    with TestClient(create_app(settings, store=store, provider_transport=httpx.MockTransport(handler))) as client:
+        thread = client.post("/v1/threads", headers=headers,
+                             json={"agent_id": "agt_starter", "title": "Follow-up delivery"}).json()
+        url = f"/v1/threads/{thread['id']}"
+        endpoint = url + "/runs"
+        payload = {"input": "Explain the next step", "followup_delivery": "after_reply"}
+        assert client.post(endpoint, headers=headers, json=payload).status_code == 422
+        for status in ("cancelled", "failed"):
+            previous = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], "Initial question")
+            payload["followup_to_run_id"] = previous["id"]
+            assert client.post(endpoint, headers=headers, json=payload).status_code == 409
+            store.set_run_status("ws_demo", previous["id"], status)
+            assert client.post(endpoint, headers=headers, json=payload).status_code == 409
+
+        previous = client.post(endpoint, headers=headers, json={"input": "Describe the plan"}).json()
+        assert _wait_for_run(client, previous["id"], headers)["status"] == "completed"
+        payload["followup_to_run_id"] = previous["id"]
+        accepted = client.post(endpoint, headers=headers, json=payload)
+        assert accepted.status_code == 202, accepted.text
+        run = accepted.json()
+        assert _wait_for_run(client, run["id"], headers)["status"] == "completed"
+        assert client.post(endpoint, headers=headers, json=payload).status_code == 409
+        for messages in (
+            client.get(url, headers=headers).json()["messages"],
+            client.get(url + "/messages", headers=headers).json(),
+        ):
+            followups = [message["parts"] for message in messages if message["id"] == run["input_message_id"]]
+            assert followups == [[
+                {"type": "text", "text": payload["input"]},
+                {"type": "followup", "run_id": previous["id"], "delivery": "after_reply"},
+            ]]
+        later = client.post(endpoint, headers=headers, json={"input": "Continue the discussion"})
+        assert _wait_for_run(client, later.json()["id"], headers)["status"] == "completed"
+        assert requests[-2][-1] == {"role": "user", "content": payload["input"]}
+        assert requests[-2][-1] in requests[-1]
+        assert requests[-1][-1]["content"] == "Continue the discussion"
+        assert "after_reply" not in str(requests)

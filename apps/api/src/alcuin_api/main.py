@@ -1803,6 +1803,7 @@ def create_app(
                 ),
                 attachment_ids=tuple(payload.attachment_ids),
                 followup_to_run_id=payload.followup_to_run_id,
+                followup_delivery=payload.followup_delivery,
                 max_total_attachment_bytes=settings.attachment_run_total_max_bytes,
             )
         except QuestionRevisionUnavailable as exc:

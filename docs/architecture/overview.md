@@ -569,6 +569,18 @@ qualification survives compaction while canonical stored text and existing
 summary digests stay intact.
 
 In a streaming Studio chat, typing a second message leaves it in the thread draft.
+**Send after reply** arms a one-time action in the open Studio view for that
+thread, predecessor Run, event cursor and unchanged draft. No background
+worker receives the draft. Navigation, reload, editing, cancellation, a
+failed Run or a new human checkpoint disarms it. Studio checks for requests
+even when a single stream batch also contains the final event. Only a
+successful completion can trigger submission. An ambiguous network response
+causes a readback without an automatic retry.
+After submission the open tab tracks the pending draft revision across
+conversation switches until Run creation settles. A late acknowledgement
+cannot erase newer text. Neither the intent nor this pending marker is
+written to browser storage.
+
 **Stop and send** requests cancellation, waits for a confirmed terminal receipt,
 and submits the unchanged draft to the same conversation. A lost stop response,
 navigation, a pending human decision, or an edited draft leaves sending to the
@@ -577,7 +589,10 @@ The operator-only `followup_to_run_id` option on the ordinary Run creation
 endpoint is checked under the Thread row lock against the latest persisted
 user turn. A stale predecessor returns 409. A successful follow-up stores a
 `followup` pointer in its user Message so readers can reopen the earlier
-reply. The pointer stays out of the model prompt.
+reply. Supplying `followup_delivery: "after_reply"` (SDK `followupDelivery`)
+requires this pointer and narrows the accepted status to `completed`.
+The server records `delivery: "after_reply"` on the saved pointer in that
+case. The pointer and delivery mode stay out of the model prompt.
 
 An operator may also submit an explicitly revised question with
 `POST /v1/threads/{thread_id}/runs`, passing the new `input` and the

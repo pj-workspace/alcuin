@@ -758,19 +758,29 @@ def test_startup_recovery_atomically_fails_only_interrupted_runs(store: Postgres
     assert resumed["status"] == "queued"
 
 
-@pytest.mark.parametrize("terminal", ["completed", "cancelled"])
-def test_followup_checks_latest_run_under_thread_lock(store: PostgresStore, terminal: str) -> None:
+@pytest.mark.parametrize(("terminal", "delivery"), [("completed", None), ("cancelled", None), ("completed", "after_reply")])
+def test_followup_checks_latest_run_under_thread_lock(store: PostgresStore, terminal: str, delivery) -> None:
     run = create_run(store)
     workspace, thread, version = "ws_demo", run["thread_id"], run["agent_version_id"]
 
     def followup(predecessor: str) -> dict[str, Any]:
-        return store.create_run(workspace, thread, version, "Change direction", followup_to_run_id=predecessor)
+        return store.create_run(workspace, thread, version, "Change direction",
+                                followup_to_run_id=predecessor, followup_delivery=delivery)
 
     with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
         followup(run["id"])
     if terminal == "cancelled":
         store.request_run_cancel(workspace, run["id"])
     store.finalize_run_with_event(workspace, run["id"], terminal, "", 0, f"run.{terminal}", {})
+    if terminal == "cancelled":
+        with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
+            store.create_run(workspace, thread, version, "Wait", followup_to_run_id=run["id"],
+                             followup_delivery="after_reply")
+
+    sibling = create_run(store)
+    store.set_run_status(workspace, sibling["id"], "completed")
+    with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
+        followup(sibling["id"])
 
     add_workspace(store, "ws_other")
     other_agent = store.create_agent("ws_other", AgentCreate(slug="foreign-agent", definition=definition("Foreign agent")))
@@ -786,11 +796,26 @@ def test_followup_checks_latest_run_under_thread_lock(store: PostgresStore, term
     assert len(successes) == len(failures) == 1
     assert isinstance(failures[0], RepositoryConflict)
     assert successes[0]["input"] == "Change direction"
-    assert store.list_messages(workspace, thread)[-1]["parts"] == [
-        {"type": "text", "text": "Change direction"}, {"type": "followup", "run_id": run["id"]},
-    ]
+    marker = {"type": "followup", "run_id": run["id"]}
+    if delivery:
+        marker["delivery"] = delivery
+    assert store.list_messages(workspace, thread)[-1]["parts"] == [{"type": "text", "text": "Change direction"}, marker]
     successor = successes[0]["id"]
     store.finalize_run_with_event(workspace, successor, "failed", "", 0, "run.failed", {})
     for unavailable in (run["id"], successor):
         with pytest.raises(RepositoryConflict, match="cannot accept this follow-up"):
             followup(unavailable)
+
+
+def test_after_reply_rejects_unbound_or_forged_metadata(store: PostgresStore) -> None:
+    run = create_run(store)
+    args = ("ws_demo", run["thread_id"], run["agent_version_id"], "Continue")
+    store.set_run_status("ws_demo", run["id"], "completed")
+    with pytest.raises(ValueError, match="requires a follow-up Run pointer"):
+        store.create_run(*args, followup_delivery="after_reply")
+    with pytest.raises(ValueError, match="must be derived"):
+        store.create_run(*args, message_parts=[
+            {"type": "text", "text": "Continue"},
+            {"type": "followup", "run_id": run["id"], "delivery": "after_reply"},
+        ])
+    assert len(store.list_messages("ws_demo", run["thread_id"])) == 1

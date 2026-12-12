@@ -558,6 +558,7 @@ class RunCreate(StrictModel):
     updates_answer: CitationReferenceInput | None = None
     revises_run_id: str | None = Field(default=None, min_length=1, max_length=200, strict=True)
     followup_to_run_id: str | None = Field(default=None, min_length=1, max_length=200)
+    followup_delivery: Literal["after_reply"] | None = None
     message_references: list[MessageReferenceInput] = Field(default_factory=list, max_length=4)
     citation_references: list[CitationReferenceInput] = Field(default_factory=list, max_length=4)
     passage_reference: PassageReferenceInput | None = None
@@ -592,6 +593,8 @@ class RunCreate(StrictModel):
             raise ValueError("question revisions require explicit text in a regular run")
         if self.web_query is not None and (not self.web_query.strip() or not self.input.strip() or self.requested_tool):
             raise ValueError("web_query requires a standalone query and a regular text message")
+        if self.followup_delivery is not None and self.followup_to_run_id is None:
+            raise ValueError("followup_delivery requires followup_to_run_id")
         if self.followup_to_run_id is not None and (not self.input.strip() or self.requested_tool):
             raise ValueError("follow-ups require explicit text in a regular run")
         if self.message_references:

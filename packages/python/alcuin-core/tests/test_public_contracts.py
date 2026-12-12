@@ -90,6 +90,13 @@ def test_run_controls_remain_optional_and_provider_neutral() -> None:
 def test_followup_requires_regular_chat_with_explicit_text() -> None:
     followup = RunCreate(input="Continue here", followup_to_run_id="run_prev")
     assert followup.followup_to_run_id == "run_prev"
+    assert followup.followup_delivery is None
+    delayed = RunCreate(input="Continue here", followup_to_run_id="run_prev", followup_delivery="after_reply")
+    assert delayed.model_dump(exclude_none=True)["followup_delivery"] == "after_reply"
+    with pytest.raises(ValidationError, match="followup_delivery requires followup_to_run_id"):
+        RunCreate(input="Continue here", followup_delivery="after_reply")
+    with pytest.raises(ValidationError, match="followup_delivery"):
+        RunCreate.model_validate({"input": "Continue", "followup_to_run_id": "run_prev", "followup_delivery": "later"})
     for payload in [
         {"input": "  ", "attachment_ids": ["attachment"]},
         {
