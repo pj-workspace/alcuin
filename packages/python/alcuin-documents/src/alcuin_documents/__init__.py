@@ -14,6 +14,7 @@ from .export import (
     DocumentExportError,
     export_artifact_docx,
     export_artifact_markdown,
+    without_citation_markers,
 )
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "DocumentExportError",
     "export_artifact_docx",
     "export_artifact_markdown",
+    "without_citation_markers",
     "DocumentLimits",
     "DocumentParseError",
     "DocumentParser",

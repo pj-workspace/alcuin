@@ -501,3 +501,17 @@ def test_confirmed_answer_notes_preserve_number_without_private_fields(metadata,
     for result in (markdown, xml):
         assert "[2] Confirmed answer" in result
         assert "private" not in result and "answer://" not in result
+
+
+def test_quoted_markdown_only_drops_prior_prose_citations():
+    from alcuin_documents import without_citation_markers
+
+    examples = (
+        "Inline `[[cite:s9]]` and [example](https://example.org)\n\n"
+        "~~~md\n[[cite:s3]]\n~~~\n\n"
+        "[old](#alcuin-citation-s1) and [link][manual]\n\n"
+        "[manual]: knowledge://guide/14"
+    )
+    assert without_citation_markers("甲[[cite:s1]]，乙[[cite:s2]]。\n\n" + examples) == (
+        "甲，乙。\n\n" + examples
+    )

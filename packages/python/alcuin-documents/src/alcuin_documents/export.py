@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from io import BytesIO
 import json
 import re
@@ -38,30 +38,16 @@ class DocumentExportError(ValueError):
     """The Artifact cannot be exported through the supported text document path."""
 
 
-def export_artifact_markdown(
-    content: str, *, citations: Sequence[Mapping[str, Any]] = (),
-    locale: Locale | None = None, incomplete_notice: str | None = None,
+def without_citation_markers(content: str) -> str:
+    """Drop run-local prose markers from quoted Markdown while preserving literal examples."""
+    if "[[cite:" not in content:
+        return content
+    return _rewrite_markdown_markers(content, lambda _identifier: "", None)
+
+
+def _rewrite_markdown_markers(
+    content: str, marker: Callable[[str], str], registry: _Citations | None,
 ) -> str:
-    """Keep Markdown source intact while making exact evidence markers portable."""
-    if len(content) > MAX_EXPORT_CHARS:
-        raise DocumentExportError("Artifact exceeds the document export limit")
-    registry = _Citations(citations, locale)
-
-    def escape(value: object) -> str:
-        single_line = re.sub(r"\s+", " ", _clean(value)).strip()
-        return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
-
-    def marker(identifier: str) -> str:
-        record = registry.records.get(identifier)
-        if record is None:
-            return registry.unresolved(identifier)
-        registry.used.add(identifier)
-        number = registry.numbers[identifier]
-        href = _source_url(record)
-        if href:
-            return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
-        return f"[{number}]"
-
     def inline(value: str) -> str:
         # Let CommonMark identify actual text. A global substitution would corrupt
         # code, existing link destinations/labels, escaped syntax or HTML attributes.
@@ -87,7 +73,7 @@ def export_artifact_markdown(
                 start, first_token = current.pos, len(current.tokens)
                 if not rule(current, silent):
                     return False
-                if silent or current is not state or current.linkLevel:
+                if registry is None or silent or current is not state or current.linkLevel:
                     return True
                 # CommonMark owns link syntax, including reference lookups, titles,
                 # nested emphasis and autolinks. Capture its original source span.
@@ -125,7 +111,7 @@ def export_artifact_markdown(
     parts: list[str] = []
     cursor = 0
     for token in blocks:
-        private_definition = token.type == "definition" and token.meta["url"].lower().startswith(
+        private_definition = registry is not None and token.type == "definition" and token.meta["url"].lower().startswith(
             (*_PRIVATE_LOCATORS, *_CITATION_LINKS)
         )
         if not token.map or (token.type != "inline" and not private_definition):
@@ -138,7 +124,34 @@ def export_artifact_markdown(
             parts.append(inline("".join(lines[start:end])))
         cursor = end
     parts.append("".join(lines[cursor:]))
-    result = "".join(parts)
+    return "".join(parts)
+
+
+def export_artifact_markdown(
+    content: str, *, citations: Sequence[Mapping[str, Any]] = (),
+    locale: Locale | None = None, incomplete_notice: str | None = None,
+) -> str:
+    """Keep Markdown source intact while making exact evidence markers portable."""
+    if len(content) > MAX_EXPORT_CHARS:
+        raise DocumentExportError("Artifact exceeds the document export limit")
+    registry = _Citations(citations, locale)
+
+    def escape(value: object) -> str:
+        single_line = re.sub(r"\s+", " ", _clean(value)).strip()
+        return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
+
+    def marker(identifier: str) -> str:
+        record = registry.records.get(identifier)
+        if record is None:
+            return registry.unresolved(identifier)
+        registry.used.add(identifier)
+        number = registry.numbers[identifier]
+        href = _source_url(record)
+        if href:
+            return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
+        return f"[{number}]"
+
+    result = _rewrite_markdown_markers(content, marker, registry)
     if incomplete_notice:
         result = f"> {escape(incomplete_notice)}\n\n" + result
     if not registry.used:
