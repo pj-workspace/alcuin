@@ -110,6 +110,8 @@ import { ComposerPassage } from "./attachments/composer-passage";
 import { ComposerWebSource } from "./composer-web-source";
 import { QuestionRevisionDraft } from "./question-revision-draft";
 import { ReplyCorrections, type SendReplyCorrection } from "./reply-correction";
+import { createHistorySelector } from "./reply-correction-history";
+import { CorrectionHistoryContext } from "./correction-history";
 import { SendAnswerUpdate } from "./questions/answer-update";
 import { QuestionRevisionSources } from "./question-revision-sources";
 import { ComposerContextNotice } from "./composer-context-notice";
@@ -945,6 +947,14 @@ export function StudioView({
     },
   } : null, [passageThreadId, clearActivityVisit, showActivity]);
   const copyResponse = useCallback((text: string) => navigator.clipboard.writeText(text), []);
+  const selectHistory = useMemo(() => createHistorySelector(), []);
+  const correctionHistory = selectHistory(passageThreadId, state.turns);
+  const correctionScope = useMemo(() => passageThreadId && correctionHistory
+    ? { threadId: passageThreadId, history: correctionHistory, onCopy: copyResponse }
+    : null, [passageThreadId, correctionHistory, copyResponse]);
+  const fromOriginalReply = returnTo && "speaker" in returnTo && returnTo.speaker === "assistant"
+    && destination?.kind === "message" && destination.speaker === "assistant" && returnTo.threadId === passageThreadId
+    && correctionScope?.history.links(returnTo.runId, destination.runId);
 
   async function submit(input = prompt, asNewMessage = false) {
     if (interruptRequest.current || pendingFollowup || staleRecipient) return;
@@ -1450,6 +1460,7 @@ export function StudioView({
   const revisionRunId = draft.questionRevision?.runId;
   const revisionOrigin = revisionRunId ? state.turns.find(turn => turn.runId === revisionRunId) : undefined;
   return (
+    <CorrectionHistoryContext.Provider value={correctionScope}>
     <AnswerHistoryContext.Provider value={answerHistory}>
     <CitationThreadContext.Provider value={passageThreadId}><CitationNavigationContext.Provider value={origin.navigation}><CitationFollowupContext.Provider value={citationActions}><PassageFollowupContext.Provider value={passageActions}>
     <div className={clsx("studio-layout", !visibleCanvas && "canvas-closed")}>
@@ -1599,6 +1610,7 @@ export function StudioView({
           </button> : passageOrigin ? null : returnTo && "speaker" in returnTo ? <Link className="jump-to-latest visible citation-return"
             href={messageReturnHref(returnTo)} scroll={false}><Undo2 size={14} aria-hidden/>{returnTo.speaker === "user"
               ? (locale === "zh" ? "返回提问" : "Back to question")
+              : fromOriginalReply ? (locale === "zh" ? "返回原回答" : "Back to original reply")
               : (locale === "zh" ? "返回引用处" : "Back to citation")}</Link> : branchVisit ? <Link className="jump-to-latest visible branch-return" scroll={false}
             href={`/studio?thread=${encodeURIComponent(branchVisit.branchId)}`} onNavigate={() => returnToBranch(branchVisit)}>
             <Undo2 size={14} aria-hidden/>{locale === "zh" ? "返回分支对话" : "Back to branch"}
@@ -1917,6 +1929,7 @@ export function StudioView({
     </div>
     </PassageFollowupContext.Provider></CitationFollowupContext.Provider></CitationNavigationContext.Provider></CitationThreadContext.Provider>
     </AnswerHistoryContext.Provider>
+    </CorrectionHistoryContext.Provider>
   );
 }
 

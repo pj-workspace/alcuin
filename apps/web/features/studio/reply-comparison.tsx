@@ -41,13 +41,14 @@ export function CompareReplies(props: Comparison) {
   </>;
 }
 
-export function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy, clarification }: Comparison & {
+export function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy, clarification, onBackToCorrections }: Comparison & {
   trigger: HTMLButtonElement; title: string; onClose(): void;
+  onBackToCorrections?: () => void;
   clarification?: { question: string; answers: [string, string]; onBack(): void };
 }) {
   const zh = useI18n().locale === "zh";
   const id = useId();
-  const { dialog, closing, close, closeThen } = useAttachmentDialog(trigger, onClose);
+  const { dialog, closing, close, closeThen } = useAttachmentDialog(trigger, onBackToCorrections ?? onClose);
   const [selected, setSelected] = useState(1);
   const tabs = useRef<HTMLDivElement>(null);
   const pair = useRef<HTMLDivElement>(null);
@@ -66,7 +67,9 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
   const quote = useContext(ReplyQuoteContext);
   const citation = useContext(CitationFollowupContext);
   const labels = replyPairLabels(!!clarification, zh);
-  const back = zh ? "返回回答记录" : "Back to answer history";
+  const goBack = onBackToCorrections ?? clarification?.onBack;
+  const back = onBackToCorrections ? (zh ? "返回更正记录" : "Back to correction history")
+    : zh ? "返回回答记录" : "Back to answer history";
   const highlight = zh ? "标出回复差异" : "Highlight differences";
   const identical = original.assistantText === revised.assistantText;
 
@@ -91,8 +94,8 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
     }}>
     <div className={styles.layout}>
       <header className={styles.heading}>
-        {clarification ? <button type="button" className={styles.back} aria-label={back} title={back}
-          onClick={() => closeThen(clarification.onBack)}><ArrowLeft size={18} aria-hidden /></button>
+        {goBack ? <button type="button" className={styles.back} aria-label={back} title={back}
+          onClick={() => closeThen(goBack)}><ArrowLeft size={18} aria-hidden /></button>
           : <Columns2 size={19} aria-hidden />}
         <h2 id={id}>{title}</h2>
         {identical && <span>{zh ? "两次回答的正文相同" : "Both replies have the same text"}</span>}

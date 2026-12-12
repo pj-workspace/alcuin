@@ -13,6 +13,7 @@ import type { ConversationAttachment } from "./thread-session-reducer";
 import { DocumentQuoteActions } from "./artifacts/document-quote-actions";
 import { failureDescription } from "./run-failure-description";
 import { ReplyMoreActions } from "./reply-more-actions";
+import { CorrectionHistory } from "./correction-history";
 import { ThinkingMarkdown } from "@/shared/components/thinking-markdown";
 import { useI18n } from "@/shared/lib/i18n";
 import { activeRunDuration } from "@/features/studio/run-duration";
@@ -220,7 +221,9 @@ export function RunOutput({
         <DocumentQuoteActions passageReference={passageReference} reference={documentReference} attachments={attachments}>
           <CitationResponse allowReplySources pairedRevision={pairedRevision} afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
             withSourcePositions={quoteAvailable}
-            extraAction={runId && (status === "completed" || saveKind) && <>{comparison}<ReplyMoreActions key={runId}
+            extraAction={runId && (status === "completed" || saveKind) && <>{comparison}
+              {status === "completed" && quoteThreadId && <CorrectionHistory runId={runId}/>}
+              <ReplyMoreActions key={runId}
               events={events} receiptThreadId={quoteThreadId}
               branchable={canBranch === true && status === "completed"}
               runId={runId} threadId={quoteAvailable ? quoteThreadId : null} saveThreadId={saveKind ? quoteThreadId : null} incomplete={saveKind === "incomplete"}

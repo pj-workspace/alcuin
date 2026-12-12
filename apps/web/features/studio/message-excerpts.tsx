@@ -15,6 +15,7 @@ import { MessageSourceReader } from "./message-source-reader";
 import { useTaskQuote } from "./tasks/task-quote-context";
 import { useReplyPairLabels } from "./questions/answer-history-context";
 import { correctionPassage } from "./reply-correction-preview";
+import { CorrectionHistory } from "./correction-history";
 import type { ConversationTurn } from "./thread-session-reducer";
 import { replyChangeSpans } from "./reply-change-spans";
 import styles from "./message-excerpts.module.css";
@@ -100,7 +101,8 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
   </details>;
 }
 
-function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision, pairedPreview, position }: {
+function DraftExcerpt({ item, draftKey, disabled, onReview, onReplaced, pairedRevision, pairedPreview, position }: {
+  onReplaced: (key: string) => void;
   position: number; pairedRevision?: string; pairedPreview?: ReactNode; onReview: () => void;
   item: DraftMessageReference; draftKey: string; disabled: boolean;
 }) {
@@ -112,6 +114,7 @@ function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision, pair
       <DraftExcerptStatus item={item} draftKey={draftKey} disabled={disabled} position={position}/>}
     <button type="button" className={styles.remove} disabled={disabled} aria-label={zh ? `移除片段 ${position}` : `Remove excerpt ${position}`}
       title={zh ? "移除片段" : "Remove excerpt"} onClick={() => composerDrafts.removeMessages(draftKey, [item])}><X size={15} aria-hidden="true"/></button>
+    {!disabled && item.snapshot?.role === "assistant" && <CorrectionHistory draft={{ draftKey, item, onReplaced }} />}
   </div>;
 }
 
@@ -165,7 +168,8 @@ export function DraftExcerpts({ items, draftKey, disabled, pairedRevision }: { p
   }, [draftKey]);
   return <section ref={tray} data-draft-key={draftKey} className={styles.tray} aria-label={locale === "zh" ? "所选消息片段" : "Selected message excerpts"}>
     {items.map((item, index) => <DraftExcerpt position={index + 1} key={item.rowId} item={item} pairedRevision={pairedRevision}
-      pairedPreview={previews?.[index]} draftKey={draftKey} disabled={disabled} onReview={() => setReview({ key: draftKey, item })} />)}
+      pairedPreview={previews?.[index]} draftKey={draftKey} disabled={disabled} onReplaced={closeReader}
+      onReview={() => setReview({ key: draftKey, item })} />)}
     {active && <MessageSourceReader item={review.item} items={items} pairedRevision={pairedRevision} draftKey={draftKey}
       onMove={item => setReview({ key: draftKey, item })} onClose={closeReader}/>}
   </section>;

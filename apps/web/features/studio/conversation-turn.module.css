@@ -154,7 +154,7 @@
   color: var(--muted);
 }
 @media (hover: hover) and (pointer: fine) {
-  .turn:not(:last-of-type):not(:hover):not(:focus-within) :global(.assistant-actions):not(:has([aria-expanded="true"])) {
+  .turn:not(:last-of-type):not(:hover):not(:focus-within) :global(.assistant-actions):not(:has([aria-expanded="true"], [data-correction-history])) {
     opacity: 0;
   }
 }

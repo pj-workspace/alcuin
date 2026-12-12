@@ -62,7 +62,7 @@
 .excerpt[open] .preview { display: none; }
 .excerpt blockquote { margin: 4px 0 4px 21px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; user-select: text; }
 .excerpt a { display: inline-flex; align-items: center; min-height: 36px; padding-inline: 6px; font-size: 13px; color: var(--ultramarine); }
-.draft { display: flex; align-items: start; gap: 2px; padding: 2px 0; }
+.draft { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px; padding: 2px 0; }
 .draft + .draft { border-block-start: 1px solid var(--line-soft); }
 .draft > :first-child { flex: 1; min-width: 0; }
 .draft button { flex: none; padding: 6px; color: var(--muted); background: transparent; border: 0; font: inherit; font-size: 13px; }
