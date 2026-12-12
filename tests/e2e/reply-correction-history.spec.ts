@@ -4,7 +4,7 @@ import type { ReplyCorrectionInput, Run, ThreadMessage } from "../../packages/co
 const api = "http://localhost:8100/v1";
 const headers = { "X-Alcuin-Workspace": "ws_demo" };
 
-async function bookClub(page: Page, request: APIRequestContext, mobile: boolean) {
+async function bookClub(page: Page, request: APIRequestContext, mobile: boolean, previous?: "here" | "elsewhere") {
   test.setTimeout(100_000);
   const label = (en: string, zh: string) => mobile ? zh : en;
   const activate = (control: Locator) => mobile ? control.tap() : control.click();
@@ -40,6 +40,22 @@ async function bookClub(page: Page, request: APIRequestContext, mobile: boolean)
     "请写一句读书会通知，说明周六和周日的开场时间。"));
   const saturday = pointer(source, original, original.indexOf(two), two);
   const sunday = pointer(source, original, sundayOffset, two);
+  // Send the question before the source changes, so history must preserve
+  // both original times even after a follow-up cites the new time.
+  let prior: Run | undefined;
+  if (previous) {
+    const destination = previous === "here" ? id : (await (await request.post(api + "/threads", { headers,
+      data: { agent_id: "agt_operations", title: label("Meeting notes", "活动安排") },
+    })).json()).id;
+    const sent = await request.post(api + "/threads/" + destination + "/runs", { headers, data: {
+      input: label("When do the two sessions start?", "周六和周日的读书会分别几点开始？"),
+      message_references: [saturday, sunday],
+    } });
+    expect(sent.status()).toBe(202);
+    prior = await sent.json() as Run;
+    await expect.poll(async () => (await (await request.get(api + "/runs/" + prior!.id, { headers })).json()).status,
+      { timeout: 25_000 }).toBe("completed");
+  }
   const first = await run(label("Move Sunday to 4 pm and keep Saturday as planned.", "周日改到下午四点，周六不变。"),
     { ...sunday, excerpt: two });
   const second = await run(label("Move Saturday to 3 pm and keep Sunday as planned.", "周六改到下午三点，周日不变。"),
@@ -62,7 +78,7 @@ async function bookClub(page: Page, request: APIRequestContext, mobile: boolean)
   const history = dialog(label("Correction history", "更正记录"));
   const record = (runId: string) => history.locator(`[data-correction-result="${runId}"]`);
   return { label, activate, button, dialog, answer, history, record, source, first, second, original, revised, final,
-    saturday, sunday, replacement, two, four, editor, draft, posts };
+    saturday, sunday, replacement, two, four, editor, draft, posts, prior };
 }
 
 test("follows both corrections from the original reply and compares each with its own source", async ({ page, request }, info) => {
@@ -303,4 +319,164 @@ for (const fresh of [true, false]) test("check corrected saved quotes in " + (fr
   const bookmarks = await (await request.post(api + "/saved-passages/search", { headers, data: { query: title } })).json();
   for (const original of saved) expect(bookmarks.items).toContainEqual(expect.objectContaining(original));
   expect(posts).toHaveLength(1);
+});
+
+for (const where of ["here", "elsewhere"] as const) {
+  test("review a correction in a sent quote and its citation " + where, async ({ page, request, isMobile }, info) => {
+    const { prior, saturday, sunday, two, four, label, activate, button, dialog, editor, answer, history,
+      first, replacement, posts } = await bookClub(page, request, isMobile, where);
+    const destination = prior!.thread_id;
+    const runId = prior!.id;
+    const url = api + "/threads/" + destination;
+    const lookup = api + "/search/messages/corrections";
+    const checks: unknown[] = [];
+    page.on("request", req => {
+      if (req.method() === "POST" && req.url() === lookup) checks.push(req.postDataJSON());
+    });
+    await page.goto("/studio?thread=" + destination);
+    const sent = page.locator(`.conversation-turn[data-run-id="${runId}"] .user-message details`);
+    const markers = answer(runId).locator(".citation-inline");
+    const warning = label("Correction available", "这段有更正");
+    const follow = label("Quote new reply", "引用新回答");
+    const add = label("Add quote", "添加引用");
+    const question = label("Please update Sunday’s invitation.", "请按更正后的时间，重写周日的邀请。");
+    const tray = page.locator("section[data-draft-key]");
+    await expect(sent).toHaveCount(2);
+    await expect(markers).toHaveCount(2);
+    await editor.fill(question);
+    expect(checks).toEqual([]);
+    const saturdayCheck = where === "elsewhere" ? page.waitForResponse(res =>
+      res.url() === lookup && res.request().method() === "POST") : undefined;
+    await activate(sent.first().locator("summary"));
+    if (saturdayCheck) expect((await saturdayCheck).ok()).toBe(true);
+    await expect(button(sent.first(), warning)).toHaveCount(0);
+    await activate(sent.first().locator("summary"));
+    await activate(sent.last().locator("summary"));
+    await expect(button(sent.last(), warning)).toBeVisible();
+    expect(checks).toEqual(where === "here" ? [] : [saturday, sunday]);
+    await expect(sent.last().locator("blockquote")).toHaveText(two);
+    await expect.poll(() => sent.last().evaluate(row => {
+      const box = row.getBoundingClientRect();
+      return [...row.querySelectorAll("a, button")].every(action => {
+        const rect = action.getBoundingClientRect();
+        return rect.bottom <= box.bottom + 1 && rect.right <= box.right + 1;
+      });
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath("sent.png"), scale: "css", animations: "disabled" });
+    await activate(button(sent.last(), warning));
+    await expect(history.locator("ins")).toHaveText(four);
+    await expect(history.locator("[data-correction-result]")).toHaveCount(1);
+    await expect(history.locator("[data-correction-result]")).toHaveAttribute("data-correction-result", first);
+    const choose = button(history, follow);
+    const picker = dialog(follow);
+    await activate(choose);
+    await activate(button(picker, label("Cancel", "取消")));
+    await expect(choose).toBeFocused();
+    await activate(button(history, label("Close", "关闭")));
+    await expect(button(sent.last(), warning)).toBeFocused();
+    await expect(tray).toHaveCount(0);
+    await activate(sent.last().locator("summary"));
+
+    // The number beside the answer leads to the exact same revision.
+    await activate(markers.last());
+    const evidence = page.locator("dialog.citation-preview");
+    await expect(button(evidence, warning)).toBeVisible();
+    await expect(evidence.locator("blockquote")).toHaveText(two);
+    await expect(evidence.locator(".citation-preview-passage")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("cited.png"), scale: "css", animations: "disabled" });
+    await activate(button(evidence, warning));
+    await expect(history.locator("ins")).toHaveText(four);
+    await expect(evidence).toHaveCSS("opacity", "0");
+    await page.screenshot({ path: info.outputPath("history.png"), scale: "css", animations: "disabled" });
+    await activate(button(history, label("Compare replies", "对比回答")));
+    const compare = dialog(label("Compare replies", "对比回答"));
+    await activate(button(compare, label("Back to correction history", "返回更正记录")));
+    await activate(choose);
+    await expect.poll(() => picker.locator("textarea").evaluate((el: HTMLTextAreaElement) =>
+      el.value.slice(el.selectionStart, el.selectionEnd))).toBe(four);
+    await page.screenshot({ path: info.outputPath("choose.png"), scale: "css", animations: "disabled" });
+    if (where === "elsewhere") {
+      await page.route(lookup, async route => {
+        const response = await route.fetch();
+        await route.fulfill({ json: { ...await response.json(), corrections: [] } });
+      }, { times: 1 });
+      await activate(button(picker, add));
+      await expect(picker.getByRole("alert")).toBeVisible();
+      await expect(tray).toHaveCount(0);
+      await expect(editor).toHaveValue(question);
+    }
+    await activate(button(picker, add));
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await expect(tray.locator("blockquote")).toHaveText([four]);
+    await expect(editor).toHaveValue(question);
+    await expect(sent.locator("blockquote")).toHaveText([two, two]);
+    await page.screenshot({ path: info.outputPath("follow.png"), scale: "css", animations: "disabled" });
+    expect(posts).toEqual([]);
+    await page.reload();
+    await expect(tray.locator("blockquote")).toHaveText([four]);
+    await expect(editor).toHaveValue(question);
+    const receipt = page.waitForResponse(res => res.url() === url + "/runs" && res.request().method() === "POST");
+    await activate(button(page.locator(".composer-wrap"), label("Send message", "发送消息")));
+    const accepted = await receipt;
+    expect(accepted.status()).toBe(202);
+    expect(accepted.request().postDataJSON().message_references).toEqual([replacement]);
+    const followup: Run = await accepted.json();
+    await expect(answer(followup.id).locator(".citation-inline")).toHaveCount(1);
+    await activate(answer(followup.id).locator(".citation-inline"));
+    await expect(evidence.locator("blockquote")).toHaveText(four);
+    const saved: ThreadMessage[] = (await (await request.get(url, { headers })).json()).messages;
+    const references = (id: string) => saved.find(m => m.run_id === id && m.role === "user")?.parts.filter(p => p.type === "message_reference");
+    expect(references(runId)).toMatchObject([{ ...saturday, excerpt: two }, { ...sunday, excerpt: two }]);
+    expect(references(followup.id)).toMatchObject([{ ...replacement, excerpt: four }]);
+    expect(posts).toEqual([url + "/runs"]);
+  });
+}
+
+test("cancel a delayed correction check from the source list without changing the draft", async ({ page, request, isMobile }) => {
+  const { prior, answer, editor, label, activate, button, dialog, history, posts } = await bookClub(page, request, isMobile, "elsewhere");
+  const text = label("Check the new invitation first.", "我想先核对新邀请。");
+  await page.goto("/studio?thread=" + prior!.thread_id);
+  await editor.fill(text);
+  const list = answer(prior!.id).locator(".citation-sources");
+  const toggle = list.locator(".citation-sources-toggle");
+  if (await toggle.getAttribute("aria-expanded") !== "true") await activate(toggle);
+  const rows = list.locator(".citation-source-row");
+  await expect(rows.last()).toBeInViewport({ ratio: .98 });
+  await activate(rows.last());
+  await expect(rows.last()).toHaveAttribute("aria-expanded", "true");
+  const opener = button(list, label("Correction available", "这段有更正"));
+  await expect(opener).toBeInViewport({ ratio: .98 });
+  await activate(opener);
+  const name = label("Quote new reply", "引用新回答");
+  const choose = button(history, name);
+  await activate(choose);
+  const picker = dialog(name);
+  const preview = api + "/search/messages/preview";
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let holding = false;
+  let released = false;
+  await page.route(preview, async route => {
+    const response = await route.fetch();
+    holding = true;
+    await pending;
+    try { await route.fulfill({ response }); } finally { released = true; }
+  }, { times: 1 });
+  try {
+    await activate(button(picker, label("Add quote", "添加引用")));
+    await expect.poll(() => holding).toBe(true);
+    await activate(button(picker, label("Cancel", "取消")));
+    await expect(choose).toBeFocused();
+  } finally {
+    release();
+  }
+  await expect.poll(() => released).toBe(true);
+  await activate(button(history, label("Close", "关闭")));
+  await expect(opener).toBeFocused();
+  await activate(rows.first());
+  await expect(opener).toHaveCount(0);
+  await expect(editor).toHaveValue(text);
+  await expect(page.locator("section[data-draft-key]")).toHaveCount(0);
+  expect(posts).toEqual([]);
 });
