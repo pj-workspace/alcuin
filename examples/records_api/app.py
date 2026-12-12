@@ -289,8 +289,36 @@ def visit_plan(language: str, version: str, citation_id: str = "") -> str:
     return "\n\n".join([*paragraphs, closing])
 
 
+def reading_club_reply(prompt: str) -> str | None:
+    """Use only the current step's adjustment in the book club demo."""
+    goal = prompt.partition("Task goal:\n")[2].partition("\n")[0].strip()
+    if goal not in {"准备读书会活动简报", "Prepare the book club recap"}:
+        return None
+    zh = goal == "准备读书会活动简报"
+    step = prompt.partition("Current step:\n")[2].partition("\n")[0].strip()
+    note = prompt.partition("User adjustment for this step:\n")[2].partition("\n\n")[0]
+    if step in {"确认读者", "Confirm the audience"}:
+        return "接下来会分别整理活动记录和对外简报。" if zh else "I’ll prepare separate meeting notes and a public recap."
+    if step not in {"整理活动记录", "Organize meeting notes", "撰写对外简报", "Write the public recap"}:
+        return None
+    if "不要出现参与者姓名" in note or "Omit member names" in note:
+        return (
+            "本期读书会从一张手绘地图出发，大家分享了书中最熟悉的街角，还为下一次共读选出了两篇散文。"
+            if zh else "A hand-drawn map sparked a conversation about familiar street corners. The club chose two essays for its next meeting."
+        )
+    lines = (
+        ["小林展示了手绘地图，分享书中的街角。", "阿禾记录了下次共读的两篇散文。"]
+        if zh else ["Lin shared a hand-drawn map of the neighborhood.", "Robin noted two essays for the next meeting."]
+    )
+    ordered = "按发言顺序" in note or "speaking order" in note
+    return "\n".join(f"{n}. {line}" if ordered else f"- {line}" for n, line in enumerate(lines, 1))
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    reading = reading_club_reply(last_user)
+    if reading:
+        return reading
     if CURRENT_ANSWER in last_user:
         return audience_reply(messages[-1:], CURRENT_ANSWER)
     if any(query in last_user for query in AUDIENCE_QUERIES):
@@ -598,6 +626,9 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
             event = provider_tool_call("human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]})
         elif "先问我报告给谁看" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "这份报告主要写给谁看？", "options": ["技术团队", "管理层"]})
+        elif reading_club_reply(str(last_message.get("content") or "")):
+            # This local example needs no incident lookup or web search.
+            event = None
         elif (
             any(term in prompt for term in ("update", "修改", "更新"))
             and "ops_update_ticket" in tools

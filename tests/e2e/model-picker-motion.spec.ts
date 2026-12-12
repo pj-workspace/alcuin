@@ -14,12 +14,15 @@ test("both model picker views align with the trigger above a multiline draft too
   const transitions: string[] = [];
   await page.exposeFunction("notePickerTransition", (part: string) => transitions.push(part));
   await page.evaluate(id => {
+    const { notePickerTransition } = window as typeof window & {
+      notePickerTransition: (name: string) => Promise<number>;
+    };
     document.addEventListener("transitionrun", event => {
       if (event.propertyName !== "transform" || !(event.target instanceof Element)) return;
       const target = event.target;
       if (target.closest('[role="dialog"]')?.id !== id) return;
       const part = target.id === id ? "panel" : target.querySelector('[role="listbox"]') ? "list" : "controls";
-      void (window as Window & { notePickerTransition: (name: string) => Promise<void> }).notePickerTransition(part);
+      void notePickerTransition(part);
     });
   }, id);
 
