@@ -190,6 +190,7 @@
   outline: 2px solid var(--ultramarine);
   outline-offset: 2px;
 }
+.interaction-card textarea[data-response-field] { scroll-margin-block: 16px; }
 
 @media (max-width: 640px) {
   .interaction-card .agent-question-options label,

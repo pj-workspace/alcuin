@@ -176,7 +176,9 @@ If you’re writing in Studio, open **Waiting for you** in the sidebar. Select t
 
 Choose **Go to question** or **Review action** to open the request in its original conversation. Choose **Back to draft** to keep writing where you left off. Without a draft, choose **Back to chat**. Close the return bar to stay in the current conversation.
 
-Moving between requests never submits a decision. If you start writing a reason, you can return to it while this page stays open. Refreshing clears unsent reasons. After the agent continues, open the work record again to see your saved answer or approval decision in context.
+If you leave a response unfinished, choose **Resume answer**, **Resume reason** or **Resume edit** in **Waiting for you**. When an action has **2 drafts**, select it to choose which one to keep writing. The preview shows the original request and keeps your drafts private. Opening a draft never sends it or approves an action.
+
+Studio can recover eligible answers after a refresh in the same tab. Reasons and change requests stay on the open page and clear on refresh. After the agent continues, open the work record to see your saved answer or approval decision in context.
 
 Choose **Review request** on a confirmation to compare the proposed change with your original message or the task goal and step. Expand a long message to read it in full. If some details are hidden, check the scope before you decide. **Back to confirmation** returns to your unsent reason.
 

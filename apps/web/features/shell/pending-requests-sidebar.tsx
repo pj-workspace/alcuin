@@ -1,12 +1,13 @@
 "use client";
 
 import type { PendingRequestIndex, PendingRequestItem, Thread } from "@alcuin/contracts";
-import { ChevronDown, CircleHelp, Eye, Inbox, ShieldQuestion } from "lucide-react";
+import { ChevronDown, CircleHelp, Eye, Inbox, PencilLine, ShieldQuestion } from "lucide-react";
 import Link from "next/link";
 import { useId, useState } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import { threadTitleText } from "./thread-title-model";
 import { requestHref } from "./request-trip";
+import { resumeLabel, useRequestDraft, visitRequest } from "./request-draft";
 import { RequestPreview } from "./request-preview";
 import styles from "./pending-requests-sidebar.module.css";
 
@@ -51,26 +52,8 @@ function PendingList({ workspaceId, index, threads, onNavigate, refresh }: {
       <div id={id} className={styles.panel} data-open={open} inert={!open}>
         <div className={styles.clip}>
           <ul className={styles.list}>
-            {items.map(item => {
-              const title = titleOf(item);
-              const question = item.kind === "question";
-              const Icon = question ? CircleHelp : ShieldQuestion;
-              const preview = question ? (zh ? "预览问题" : "Preview question") : (zh ? "预览操作" : "Preview action");
-              return <li key={requestHref(item)} className={styles.row}>
-                <Link className={styles.item} href={requestHref(item)} onNavigate={() => onNavigate(item)}>
-                  <Icon size={16} aria-hidden data-kind={item.kind} />
-                  <span className={styles.title} title={title}>{title}</span>
-                  <span className={styles.action}>{question
-                    ? (zh ? "回答问题" : "Answer a question")
-                    : (zh ? "查看待确认操作" : "Review an action")}</span>
-                </Link>
-                <button type="button" className={styles.preview} title={preview} aria-haspopup="dialog"
-                  aria-label={preview + " · " + title} onClick={event => {
-                    event.currentTarget.focus({ preventScroll: true });
-                    setSelected(item);
-                  }}><Eye size={16} aria-hidden /></button>
-              </li>;
-            })}
+            {items.map(item => <PendingRow key={requestHref(item)} item={item} title={titleOf(item)}
+              workspaceId={workspaceId} onNavigate={onNavigate} onPreview={setSelected} />)}
             {index.total > items.length && <li><Link href="/runs?filter=needs_attention" className={styles.all} onNavigate={() => onNavigate()}>
               {zh ? "查看全部" : "View all"}
             </Link></li>}
@@ -81,4 +64,43 @@ function PendingList({ workspaceId, index, threads, onNavigate, refresh }: {
     {selected && <RequestPreview workspaceId={workspaceId} item={selected} title={titleOf(selected)} items={items}
       onSelect={setSelected} onClose={() => setSelected(undefined)} onNavigate={onNavigate} refresh={refresh} />}
   </>;
+}
+
+function PendingRow({ workspaceId, item, title, onNavigate, onPreview }: {
+  workspaceId: string;
+  item: PendingRequestItem;
+  title: string;
+  onNavigate: (item: PendingRequestItem) => void;
+  onPreview: (item: PendingRequestItem) => void;
+}) {
+  const zh = useI18n().locale === "zh";
+  const draft = useRequestDraft(workspaceId, item);
+  const question = item.kind === "question";
+  const Icon = question ? CircleHelp : ShieldQuestion;
+  const preview = question ? (zh ? "预览问题" : "Preview question") : (zh ? "预览操作" : "Preview action");
+  const action = question ? (zh ? "回答问题" : "Answer a question") : (zh ? "查看待确认操作" : "Review an action");
+  return <li className={styles.row}>
+    <Link className={styles.item} href={requestHref(item)} aria-haspopup={draft === "both" ? "dialog" : undefined}
+      onNavigate={event => {
+        if (draft === "both") {
+          event.preventDefault();
+          onPreview(item);
+          return;
+        }
+        visitRequest(event, workspaceId, item, draft ?? undefined);
+        onNavigate(item);
+      }}>
+      <Icon size={16} aria-hidden data-kind={item.kind} />
+      <span className={styles.title} title={title}>{title}</span>
+      <span key={draft ?? "new"} className={styles.action} data-draft={!!draft}>
+        {draft && <PencilLine size={12} aria-hidden />}
+        {draft === "both" ? (zh ? "2 份草稿" : "2 drafts") : draft ? resumeLabel(draft, zh) : action}
+      </span>
+    </Link>
+    <button type="button" className={styles.preview} title={preview} aria-haspopup="dialog"
+      aria-label={preview + " · " + title} onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        onPreview(item);
+      }}><Eye size={16} aria-hidden /></button>
+  </li>;
 }

@@ -37,6 +37,7 @@
 .item [data-kind="approval"] { color: var(--warning); }
 .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .action { grid-column: 2; font-size: 12px; font-weight: 400; color: color-mix(in srgb, var(--muted) 82%, var(--ink)); }
+.action[data-draft="true"] { display: flex; align-items: center; gap: 5px; color: var(--ultramarine); font-weight: 500; }
 .preview { display: grid; place-items: center; flex: none; }
 .all { padding-inline-start: 37px; }
 @media (hover: hover) {
@@ -52,6 +53,6 @@
   .chevron { transition: transform 160ms ease; }
   .panel { transition: grid-template-rows 180ms var(--ease-out); }
   .row, .toggle, .preview { transition: background-color 150ms ease, color 150ms ease; }
-  .count { animation: appear 160ms var(--ease-out); }
+  .count, .action[data-draft="true"] { animation: appear 160ms var(--ease-out); }
 }
 @keyframes appear { from { opacity: 0; transform: translateY(3px); } }

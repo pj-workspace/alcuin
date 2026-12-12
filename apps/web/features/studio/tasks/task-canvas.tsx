@@ -9,6 +9,7 @@ import { approvalDraftKey, approvalDrafts } from "../approvals/approval-draft";
 import { ApprovalCard, approvalStateLabels } from "../approvals/approval-card";
 import { approvalPreviewTitle, taskApprovalRecord, type ApprovalDecision } from "../approvals/approval-model";
 import { QuestionCard } from "../questions/question-card";
+import { resumeResponseFocus } from "../request-draft-focus";
 import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
@@ -210,6 +211,7 @@ export function TaskCanvas({
       body.scrollTo({ top: body.scrollTop + targetTop - body.getBoundingClientRect().top, behavior: "instant" });
     }
     focusedLanding.current = evidenceLanding;
+    if (!guidance) resumeResponseFocus(card);
   }, [evidenceLanding, tab, session.selectedStepId, task?.clarifications, task?.approvals, session.planDraft]);
 
   // A conversational turn must not gain Task UI until the server creates a Task.

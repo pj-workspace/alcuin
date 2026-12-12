@@ -29,7 +29,7 @@ export function CorrectionEditor({ value, disabled, sending, hasNote, error, onC
   }, []);
   return <div className={styles.editor}>
     <label htmlFor={id}>{t("What should change?")}</label>
-    <textarea id={id} ref={editor} value={value} dir="auto" rows={2} maxLength={reasonLimit}
+    <textarea data-response-field="correction" id={id} ref={editor} value={value} dir="auto" rows={2} maxLength={reasonLimit}
       disabled={disabled} onChange={event => onChange(event.currentTarget.value)}
       placeholder={zh ? "指出需要更改的对象、范围或做法" : "Describe the correct target, scope or approach"}
       aria-describedby={id + "-hint"} onKeyDown={event => {

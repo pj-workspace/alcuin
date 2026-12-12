@@ -132,13 +132,20 @@ test("an unsent approval reason follows only its exact workspace, chat, run and 
   const drafts = createApprovalDrafts();
   const key = approvalDraftKey("ws", "thread", "run", "approval");
   drafts.write(key, "  Check the owner\nfirst ");
+  assert.equal(drafts.hasDraft(key), true);
+  assert.equal(drafts.hasDraft(null), false);
   assert.equal(drafts.read(approvalDraftKey("ws", "thread", "run", "approval")), "  Check the owner\nfirst ");
   for (const other of [
     approvalDraftKey("other", "thread", "run", "approval"),
     approvalDraftKey("ws", "other", "run", "approval"),
     approvalDraftKey("ws", "thread", "other", "approval"),
     approvalDraftKey("ws", "thread", "run", "other"),
-  ]) assert.equal(drafts.read(other), "");
+  ]) {
+    assert.equal(drafts.read(other), "");
+    assert.equal(drafts.hasDraft(other), false);
+  }
+  drafts.write(key, " \n");
+  assert.equal(drafts.hasDraft(key), false);
   assert.equal(approvalDraftKey("ws", null, "run", "approval"), null);
   drafts.write(null, "unscoped");
   assert.equal(drafts.read(null), "");

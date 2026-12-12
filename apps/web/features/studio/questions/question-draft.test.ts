@@ -18,6 +18,65 @@ function setup(cipher?: ReturnType<typeof createQuestionDraftCipher>) {
   return { data, reload, store: reload() };
 }
 
+test("draft presence follows scoped subscriptions and prefers live edits to an older session choice", () => {
+  const { store, reload } = setup();
+  const changes: boolean[] = [];
+  const stop = store.subscribe(scope, () => changes.push(store.hasDraft(scope)));
+  assert.equal(store.hasDraft(scope), false);
+  store.write(scope, record, "Engineering", "option");
+  const fresh = reload();
+  assert.equal(fresh.hasDraft(scope), true);
+  for (const field of Object.keys(scope) as (keyof typeof scope)[]) {
+    const other = { ...scope, [field]: "other" };
+    assert.equal(store.hasDraft(other), false);
+    assert.equal(fresh.hasDraft(other), false);
+  }
+  store.write(scope, record, "  \n");
+  assert.equal(fresh.hasDraft(scope), true);
+  store.setPassage(scope, record, step);
+  store.clear(scope);
+  stop();
+  assert.deepEqual(changes, [true, false, true, false]);
+  assert.equal(fresh.hasDraft(scope), false);
+});
+
+test("presence checks only inspect stored envelopes without decrypting, caching or changing them", async () => {
+  const { store, data } = await encryptedSetup();
+  store.write(scope, record, "Project team");
+  await settled(store);
+  const [[key, text]] = data;
+  store.setPassage(scope, record, step);
+  await settled(store);
+  const quoted = data.get(key)!;
+  let decryptions = 0;
+  let mutations = 0;
+  const fresh = createQuestionDraftStore(() => ({
+    getItem: name => data.get(name) ?? null,
+    setItem: () => { mutations++; }, removeItem: () => { mutations++; },
+  }), {
+    encrypt: async () => "",
+    decrypt: async () => { decryptions++; throw new Error("expired"); },
+  });
+  for (const value of [text, quoted, "0", "4"]) {
+    data.set(key, value);
+    assert.equal(fresh.hasDraft(scope), true);
+  }
+  for (const value of ["", "5", "00", "plain text", "e1.invalid", "q2.e1.invalid", text.slice(0, -1),
+    "e1.abcdefghijklmnop.AAAA", text + "A".repeat(22000), quoted + "A".repeat(65536)]) {
+    data.set(key, value);
+    assert.equal(fresh.hasDraft(scope), false);
+  }
+  assert.equal(decryptions, 0);
+  assert.equal(mutations, 0);
+  data.set(key, quoted);
+  assert.equal(fresh.read(scope, record).restoring, true);
+  assert.equal(fresh.hasDraft(scope), true);
+  await settled(fresh);
+  assert.equal(decryptions, 1);
+  assert.equal(fresh.hasDraft(scope), false);
+  assert.equal(mutations, 0);
+});
+
 test("only the selected index survives reload, restricted to the full question identity", () => {
   const { data, reload, store } = setup();
   store.write(scope, record, "Product", "option");
@@ -53,11 +112,14 @@ test("sensitive text, prompts and options stay in memory and invalidate previous
 
 test("unavailable storage preserves edits, revision guards and scoped subscriptions", () => {
   const store = createQuestionDraftStore(() => { throw new Error("blocked"); });
+  assert.equal(store.hasDraft(scope), false);
   let changes = 0;
   const unsubscribe = store.subscribe(scope, () => { changes++; });
   store.write(scope, record, "Product", "option");
   const old = store.read(scope, record);
+  assert.equal(store.hasDraft(scope), true);
   store.clear(scope, old.revision);
+  assert.equal(store.hasDraft(scope), false);
   store.write(scope, record, "Product", "option");
   store.clear(scope, old.revision);
   assert.equal(store.read(scope, record).answer, "Product");

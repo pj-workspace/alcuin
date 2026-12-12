@@ -2,18 +2,19 @@
 
 import type { PendingRequestItem, PendingRequestPreview } from "@alcuin/contracts";
 import { AlcuinApiError, createAlcuinClient } from "@alcuin/sdk";
-import { ArrowRight, ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, RotateCw, ShieldQuestion, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, NotebookPen, PencilLine, RotateCw, ShieldQuestion, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { approvalPreviewTitle } from "@/features/studio/approvals/approval-model";
 import { API_URL } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { requestHref } from "./request-trip";
+import { resumeLabel, useRequestDraft, visitRequest } from "./request-draft";
 import styles from "./request-preview.module.css";
 
 type Result = PendingRequestPreview | "gone" | "unavailable" | "failed";
 
-function PreviewText({ data, title }: { data: PendingRequestPreview; title: string }) {
+function PreviewText({ data, title, hint }: { data: PendingRequestPreview; title: string; hint?: string }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const visible = (value?: string) => value === "[REDACTED]" ? (zh ? "已隐藏敏感内容" : "Sensitive content hidden") : value;
@@ -30,9 +31,7 @@ function PreviewText({ data, title }: { data: PendingRequestPreview; title: stri
         {showThread && <> · <bdi title={title}>{title}</bdi></>}</span>
       {data.origin_excerpt && <blockquote dir="auto">{visible(data.origin_excerpt)}</blockquote>}
     </div>}
-    {data.kind === "approval" && <p className={styles.hint}>{zh
-      ? "请在原对话里核对操作细节，再决定是否允许。"
-      : "Review the details in the original chat before you decide."}</p>}
+    {hint && <p className={styles.hint}>{hint}</p>}
   </div>;
 }
 
@@ -55,6 +54,12 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
   const [attempt, setAttempt] = useState(0);
   const [direction, setDirection] = useState(0);
   const href = requestHref(item);
+  const draft = useRequestDraft(workspaceId, item);
+  const field = draft === "both" ? undefined : draft ?? undefined;
+  const hints = {
+    reason: zh ? "原因只随决定留档，不会发给 AI。" : "Your reason stays in the decision record. The AI won’t receive it.",
+    correction: zh ? "发送后会拒绝原操作，并把修改要求发给 AI。" : "Sending declines the action and tells the AI what to change.",
+  };
   const position = items.findIndex(candidate => requestHref(candidate) === href);
   const missing = position < 0;
   const state = missing ? "gone" : result;
@@ -62,6 +67,9 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
   const Icon = question ? CircleHelp : ShieldQuestion;
   const label = question ? (zh ? "等你回答" : "Question for you") : (zh ? "等你确认" : "Action to review");
   const action = question ? (zh ? "去回答" : "Go to question") : (zh ? "查看操作" : "Review action");
+  const hint = field === "reason" || field === "correction" ? hints[field]
+    : !draft && !question ? (zh ? "请在原对话里核对操作细节，再决定是否允许。"
+      : "Review the details in the original chat before you decide.") : undefined;
   const date = new Date(item.requested_at);
 
   useLayoutEffect(() => { dialog.current?.showModal(); }, []);
@@ -97,6 +105,12 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
     void Promise.allSettled(modal.getAnimations().map(animation => animation.finished)).then(onClose);
   }
 
+  function follow(event: { preventDefault(): void }, target?: typeof field) {
+    close();
+    visitRequest(event, workspaceId, item, target);
+    onNavigate(item);
+  }
+
   function move(delta: number) {
     if (items.length < (missing ? 1 : 2)) return;
     // Keep keyboard navigation inside the sheet when the focused link or retry button disappears.
@@ -129,7 +143,20 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
         <button ref={dismiss} type="button" aria-label={zh ? "关闭预览" : "Close preview"} onClick={close}><X size={18} aria-hidden /></button>
       </header>
       <div role="status" aria-live="polite" aria-atomic="true" className={styles.body} data-direction={direction}>
-        {typeof state === "object" ? <PreviewText data={state} title={title} /> :
+        {typeof state === "object" ? <>
+          <PreviewText data={state} title={title} hint={hint} />
+          {draft === "both" && <div className={styles.choices}>
+            {(["reason", "correction"] as const).map(name => {
+              const DraftIcon = name === "reason" ? NotebookPen : PencilLine;
+              return <Link key={name} href={href} aria-label={resumeLabel(name, zh)}
+                aria-describedby={name + "-draft-hint"} onNavigate={event => follow(event, name)}>
+                <DraftIcon size={16} aria-hidden />
+                <span>{resumeLabel(name, zh)}<small id={name + "-draft-hint"}>{hints[name]}</small></span>
+                <ChevronRight size={16} aria-hidden />
+              </Link>;
+            })}
+          </div>}
+        </> :
           <div className={styles.notice}>
             {state === "gone" ? (zh ? "这条请求已移出待办列表。" : "This request is no longer on the list.")
               : state === "unavailable" ? (zh ? "暂时无法查看这条请求。" : "This request is unavailable.")
@@ -158,8 +185,9 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
             <ChevronRight size={17} aria-hidden />
           </button>
         </div>}
-        {typeof state === "object" && <Link href={href} className={styles.visit}
-          onNavigate={() => { onNavigate(item); close(); }}>{action}<ArrowRight size={15} aria-hidden /></Link>}
+        {typeof state === "object" && <Link href={href} className={styles.visit} onNavigate={event => follow(event, field)}>
+          {field ? resumeLabel(field, zh) : action}<ArrowRight size={15} aria-hidden />
+        </Link>}
       </footer>
     </div>
   </dialog>;

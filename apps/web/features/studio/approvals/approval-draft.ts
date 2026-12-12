@@ -2,10 +2,7 @@
 const capacity = 32;
 export const reasonLimit = 500;
 
-export function approvalDraftKey(workspaceId: string, threadId: string | null, runId: string, approvalId: string) {
-  if (!workspaceId || !threadId || !runId || !approvalId) return null;
-  return JSON.stringify([workspaceId, threadId, runId, approvalId]);
-}
+export { responseDraftKey as approvalDraftKey } from "../shared/response-draft-key.ts";
 
 export function createApprovalDrafts() {
   const notes = new Map<string, string>();
@@ -21,6 +18,7 @@ export function createApprovalDrafts() {
     for (const listener of listeners) listener();
   }
   return {
+    hasDraft: (key: string | null) => Boolean(key && notes.get(key)?.trim()),
     read: (key: string | null) => key ? notes.get(key) ?? "" : "",
     write,
     clear: (key: string | null) => write(key, ""),

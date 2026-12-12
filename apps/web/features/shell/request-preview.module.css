@@ -58,6 +58,22 @@
 }
 .origin blockquote { margin: 4px 0 0; font-size: 14px; line-height: 1.6; white-space: pre-line; }
 .hint { margin-top: 16px; }
+.copy:has(+ .choices) { min-height: 0; }
+.choices { margin: 17px -9px -10px; border-top: 1px solid var(--line-soft); padding-top: 5px; }
+.choices a {
+  display: grid;
+  grid-template-columns: 16px 1fr 16px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 9px;
+  border-radius: 10px;
+  font: 520 14px/1.45 var(--font-ui);
+  color: var(--ink);
+  text-decoration: none;
+}
+.choices small { display: block; color: var(--quiet); font: 400 13px/1.5 var(--font-ui); margin-top: 2px; }
+.choices svg:first-child { color: var(--ultramarine); align-self: start; margin-top: 2px; }
+.choices svg:last-child { color: var(--quiet); }
 .notice { justify-content: center; color: var(--quiet); flex-wrap: wrap; }
 .notice button { padding: 0 10px; color: var(--ultramarine); }
 .footer { border-top: 1px solid var(--line-soft); min-height: 62px; padding: 11px 16px; }
@@ -73,7 +89,8 @@
   background: var(--ink);
 }
 @media (hover: hover) {
-  .dialog button:hover { color: var(--ink); background: var(--panel-hover); }
+  .dialog button:hover, .choices a:hover { color: var(--ink); background: var(--panel-hover); }
+  .choices a:hover svg:last-child { transform: translateX(2px); color: var(--ink); }
   .visit:hover { background: color-mix(in srgb, var(--ink) 86%, var(--surface-strong)); }
   .visit:hover svg { transform: translateX(2px); }
 }
@@ -94,6 +111,9 @@
   .origin blockquote { font-size: 15px; }
   .footer { padding: 10px 16px max(12px, env(safe-area-inset-bottom)) 9px; }
 }
+@media (max-width: 360px) {
+  .visit { padding-inline: 9px; gap: 4px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .dialog, .dialog::backdrop {
     transition: opacity 160ms ease, transform 200ms var(--ease-spring), display 200ms allow-discrete, overlay 200ms allow-discrete;
@@ -106,8 +126,9 @@
   }
   .body[data-direction="1"] .copy { --enter-shift: translateX(8px); }
   .body[data-direction="-1"] .copy { --enter-shift: translateX(-8px); }
-  .copy, .visit { animation: enter 170ms var(--ease-out) both; }
-  .dialog button, .visit, .visit svg { transition: background-color 150ms ease, color 150ms ease, transform 150ms ease; }
+  .copy, .visit, .choices a { animation: enter 170ms var(--ease-out) both; }
+  .choices a + a { animation-delay: 35ms; }
+  .dialog button, .dialog a, .dialog a svg { transition: background-color 150ms ease, color 150ms ease, transform 150ms ease; }
   .spinner { animation: spin 950ms linear infinite; }
   .notice:has(.spinner) { animation: enter 150ms 140ms both; }
 }

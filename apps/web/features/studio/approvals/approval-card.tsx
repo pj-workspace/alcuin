@@ -8,6 +8,7 @@ import { ActionValue, ChangeSummary, CorrectionEditor } from "./approval-changes
 import { ApprovalReview, type ApprovalOrigin } from "./approval-review";
 import { actionFields, approvalParameterHint, approvalPreviewTitle, type ApprovalDecision, type ApprovalRecord } from "./approval-model";
 import { useI18n } from "@/shared/lib/i18n";
+import { useResponseEditor } from "../request-draft-focus";
 
 import "../questions/interaction-card.css";
 
@@ -66,6 +67,19 @@ export function ApprovalCard({ record, draftKey, busy, origin, onDecision }: {
   const headingRef = useRef<HTMLElement | null>(null);
   const focusReceipt = useRef(false);
   const cardRef = useRef<HTMLElement>(null);
+  useResponseEditor(cardRef, pending ? draftKey : null, field => {
+    if (!pending || busy || submitting) return "skip";
+    if (field === "correction" && record.canCorrect && correction.trim()) {
+      if (!correcting) setCorrecting(true);
+      return "open";
+    }
+    if (field === "reason" && note.trim()) {
+      if (correcting) setCorrecting(false);
+      if (!reasonOpen) setReasonOpen(true);
+      return "open";
+    }
+    return "skip";
+  });
   const [disclosure, setDisclosure] = useState<{ pending: boolean; open: boolean }>();
   const detailsOpen = disclosure?.pending === pending ? disclosure.open : pending;
   useEffect(() => {
@@ -170,7 +184,7 @@ export function ApprovalCard({ record, draftKey, busy, origin, onDecision }: {
           </button>
           <div id={`${id}-reason`} className="action-reason-editor" hidden={!reasonOpen}>
             <label htmlFor={`${id}-note`}>{t("Reason (optional)")}</label>
-            <textarea ref={noteRef} id={`${id}-note`} value={note} onChange={(event) => {
+            <textarea data-response-field="reason" ref={noteRef} id={`${id}-note`} value={note} onChange={(event) => {
               // Keep the restored editor open when the user erases its last character.
               setReasonOpen(true);
               if (draftKey) approvalDrafts.write(draftKey, event.currentTarget.value);

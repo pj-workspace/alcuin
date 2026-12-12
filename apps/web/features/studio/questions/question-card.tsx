@@ -14,6 +14,8 @@ import type { CitationSource } from "../citations/citation-model";
 import { AnswerActions } from "./answer-update";
 import { answerTitle } from "./answer-history";
 import { AnswerHistoryContext } from "./answer-history-context";
+import { useResponseEditor } from "../request-draft-focus";
+import { responseDraftKey } from "../shared/response-draft-key";
 
 import "./interaction-card.css";
 
@@ -86,6 +88,13 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source, stepRefe
     }
   }, [scope, record.state, runStatus]);
   const [busy, setBusy] = useState(false);
+  useResponseEditor(root, pending && scope ? responseDraftKey(scope.workspaceId, scope.threadId, scope.runId, scope.inputId) : null, field => {
+    if (field !== "answer" || busy || !pending) return "skip";
+    if (draft.restoring) return "wait";
+    if (!draft.answer.trim() && !draft.passage) return "skip";
+    if (!showEditor) setEditorRequested(true);
+    return "open";
+  });
   const disabled = busy || Boolean(draft.restoring);
   const part = pending ? draft.passage : stepReference;
   const [failure, setFailure] = useState<{ message: string; quote?: MessageReferencePart } | null>(null);
@@ -158,7 +167,7 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source, stepRefe
         </div>
         {showEditor && <>
           <label className="agent-question-answer-label" htmlFor={`${id}-answer`}>{t("Your answer or additional details")}</label>
-          <textarea ref={answerField} id={`${id}-answer`} rows={2} maxLength={4000} value={answer} aria-keyshortcuts="Control+Enter Meta+Enter" onKeyDown={(event) => {
+          <textarea data-response-field="answer" ref={answerField} id={`${id}-answer`} rows={2} maxLength={4000} value={answer} aria-keyshortcuts="Control+Enter Meta+Enter" onKeyDown={(event) => {
             if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey ||
               event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();

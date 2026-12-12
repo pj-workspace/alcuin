@@ -54,6 +54,20 @@ function sensitiveContent({ answer, passage: part }: Content) {
 
 // Keep arbitrary legacy answer strings (including JSON) distinct from quoted drafts.
 const quotedPrefix = "q2.";
+const maxAnswerCiphertext = 22000;
+const optionIndex = /^[0-4]$/;
+
+// Presence only. The prompt and authenticated contents are checked later by read().
+function storedDraftPresent(value: string) {
+  if (optionIndex.test(value)) return true;
+  const quoted = value.startsWith(quotedPrefix);
+  const encrypted = quoted ? value.slice(quotedPrefix.length) : value;
+  if (encrypted.length > (quoted ? maxQuestionCiphertext : maxAnswerCiphertext)) return false;
+  const payload = /^e1\.[A-Za-z0-9+/]{16}\.([A-Za-z0-9+/]+={0,2})$/.exec(encrypted)?.[1];
+  // Base64 of at least one byte of content and a 16-byte AES-GCM tag.
+  return !!payload && payload.length % 4 === 0 && payload.replace(/=+$/, "").length >= 23;
+}
+
 function promptIdentity(record: Prompt) {
   return JSON.stringify([record.taskId, record.question, record.options]);
 }
@@ -72,6 +86,16 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
     entries.set(key, draft);
     listeners.get(key)?.forEach(notify => notify());
   }
+  function hasDraft(scope: QuestionDraftScope): boolean {
+    const key = storageKey(scope);
+    if (!key) return false;
+    const cached = entries.get(key);
+    if (cached) return !!(cached.restoring || cached.passage || cached.answer.trim());
+    try {
+      const value = getStorage()?.getItem(key);
+      return value != null && storedDraftPresent(value);
+    } catch { return false; }
+  }
   function read(scope: QuestionDraftScope, record: Prompt): Draft {
     const key = storageKey(scope);
     if (!key || scope.inputId !== record.id) return EMPTY_QUESTION_DRAFT;
@@ -86,14 +110,14 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
       const index = getStorage()?.getItem(key);
       if (index == null) return EMPTY_QUESTION_DRAFT;
       prompts.set(key, identity);
-      if (/^[0-4]$/.test(index) && recoverableOption(record, Number(index))) {
+      if (optionIndex.test(index) && recoverableOption(record, Number(index))) {
         const draft: Draft = { answer: record.options[Number(index)], fromOption: true, revision: ++revision, persistence: "session" };
         entries.set(key, draft);
         return draft;
       }
       const quoted = index.startsWith(quotedPrefix);
       const ciphertext = quoted ? index.slice(quotedPrefix.length) : index;
-      if (ciphertext.length <= (quoted ? maxQuestionCiphertext : 22000)
+      if (ciphertext.length <= (quoted ? maxQuestionCiphertext : maxAnswerCiphertext)
         && ciphertext.startsWith("e1.") && !sensitivePrompt(record.question)) {
         const pending: Draft = { answer: "", revision: ++revision, persistence: "pending", restoring: true };
         if (quoted) restoringQuotes.add(pending);
@@ -209,7 +233,7 @@ export function createQuestionDraftStore(getStorage: () => StorageAccess | null 
       if (!group.size) listeners.delete(key);
     };
   }
-  return { read, write, setPassage, clear, retry, subscribe };
+  return { hasDraft, read, write, setPassage, clear, retry, subscribe };
 }
 
 export const questionDraftStore = createQuestionDraftStore();
