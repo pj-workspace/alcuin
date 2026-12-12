@@ -2142,6 +2142,8 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "Invalid public search request"})
         if request.method == "PATCH" and re.fullmatch(r"/v1/threads/[^/]+/title", request.url.path):
             return JSONResponse(status_code=422, content={"detail": "Provide a single-line title of up to 120 characters and the expected title."})
+        if re.fullmatch(r"/v1/threads/[^/]+/tasks", request.url.path):
+            return JSONResponse(status_code=422, content={"detail": "Invalid Task submission"})
         if re.fullmatch(r"/v1/tasks/[^/]+/commands", request.url.path):
             # Pydantic model errors can include the entire submitted guidance.
             return JSONResponse(status_code=422, content={"detail": "Invalid Task command"})

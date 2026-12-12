@@ -184,7 +184,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   if (!workspaceId) throw new Error("Alcuin workspaceId is required");
   const headers = { "Content-Type": "application/json", "X-Alcuin-Workspace": workspaceId };
 
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  async function send(path: string, init?: RequestInit) {
     const response = await fetchImpl(`${baseUrl}${path}`, {
       ...init,
       headers: { ...headers, ...init?.headers },
@@ -192,7 +192,18 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     if (!response.ok) {
       throw await responseError(response);
     }
-    return response.json();
+    return response;
+  }
+
+  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+    return (await send(path, init)).json();
+  }
+
+  async function submitTask(threadId: string, payload: TaskCreate) {
+    const response = await send(`/v1/threads/${resourceId(threadId)}/tasks`, {
+      method: "POST", body: JSON.stringify(payload),
+    });
+    return { task: await response.json() as Task, created: response.status === 201 };
   }
 
   return {
@@ -272,10 +283,11 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     const query = search.toString();
     return request<Task[]>(`/v1/tasks${query ? `?${query}` : ""}`);
   },
-  createTask: (threadId: string, payload: TaskCreate) =>
-    request<Task>(`/v1/threads/${resourceId(threadId)}/tasks`, {
-      method: "POST",
-      body: JSON.stringify(payload),
+  createTask: async (threadId: string, payload: TaskCreate) => (await submitTask(threadId, payload)).task,
+  submitTask,
+  checkTaskSubmission: (threadId: string, submissionId: string, signal?: AbortSignal) =>
+    request<{ task_id: string | null }>(`/v1/threads/${resourceId(threadId)}/task-submissions/${resourceId(submissionId)}`, {
+      cache: "no-store", signal,
     }),
   proposeTaskPlan: (threadId: string, payload: TaskPlanProposalRequest, signal?: AbortSignal) =>
     request<TaskPlanProposal>(`/v1/threads/${resourceId(threadId)}/task-plan-proposals`, {

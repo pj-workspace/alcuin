@@ -124,6 +124,8 @@ export interface TaskStepDraft {
 }
 
 export interface TaskCreate {
+  /** UUID v4 scoped to this workspace and thread. Reuse only for identical retries. */
+  submission_id?: string | null;
   goal: string;
   steps?: TaskStepDraft[];
   provider_override?: string | null;

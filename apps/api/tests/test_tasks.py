@@ -505,3 +505,84 @@ def test_approved_linked_run_resumes_and_reconciles_the_waiting_task() -> None:
             # Closing is idempotent; this also protects failures before TestClient enters.
             asyncio.run(coordinator.close())
         store.close()
+
+
+def test_submission_replays_current_task_and_rejects_changed_request() -> None:
+    store = create_test_store()
+    try:
+        app = _task_app(store)
+        names = []
+        app.state.task_service._name_thread = lambda ws, tid: names.append((ws, tid))
+        with TestClient(app) as client:
+            thread = _create_thread(client)
+            url = f"/v1/threads/{thread['id']}/tasks"
+            payload = {
+                "goal": "Review",
+                "steps": [{"title": "Read"}],
+                "submission_id": "acf3c793-803e-4024-b7e3-f9c7570d0684",
+            }
+            check = f"/v1/threads/{thread['id']}/task-submissions/{payload['submission_id']}"
+            assert client.get(check, headers=HEADERS).json() == {"task_id": None}
+            first = client.post(url, headers=HEADERS, json=payload)
+            assert first.status_code == 201
+            task = first.json()
+            assert task["status"] == "ready"
+            assert payload["submission_id"] not in first.text
+            receipt = client.get(check, headers=HEADERS)
+            assert receipt.json() == {"task_id": task["id"]}
+            assert receipt.headers["cache-control"] == "no-store"
+            other = _create_thread(client)
+            assert client.get(check.replace(thread["id"], other["id"]), headers=HEADERS).json() == {"task_id": None}
+            assert client.get(check, headers=OTHER_HEADERS).status_code == 404
+            edited = client.patch(
+                f"/v1/tasks/{task['id']}/plan",
+                headers=HEADERS,
+                json={"expected_revision": task["revision"], "steps": [{"title": "Edited"}]},
+            )
+            assert edited.status_code == 200
+            events = store.list_task_events("ws_demo", task["id"])
+            replay = client.post(url, headers=HEADERS, json=payload)
+            assert replay.status_code == 200
+            assert replay.json() == edited.json()
+            for change in (
+                {"goal": "Another"},
+                {"steps": [{"title": "Edited"}]},
+                {"model_override": "another-model"},
+                {"provider_override": "deepseek"},
+                {"reasoning_effort": "high"},
+            ):
+                conflict = client.post(url, headers=HEADERS, json={**payload, **change})
+                assert conflict.status_code == 409
+                assert conflict.json()["detail"]["code"] == "task_state_conflict"
+            assert names == [("ws_demo", thread["id"])]
+            assert store.list_task_events("ws_demo", task["id"]) == events
+            assert client.post(url, headers=OTHER_HEADERS, json=payload).status_code == 404
+
+            independent = client.post(f"/v1/threads/{other['id']}/tasks", headers=HEADERS, json=payload)
+            assert independent.status_code == 201
+            assert independent.json()["id"] != task["id"]
+            for legacy in ({"goal": "Review"}, {"goal": "Review", "submission_id": None}):
+                assert client.post(url, headers=HEADERS, json=legacy).status_code == 201
+            assert len(store.list_tasks("ws_demo", thread_id=thread["id"])) == 3
+    finally:
+        store.close()
+
+
+def test_submission_rejected_plan_rolls_back_and_never_echoes_credentials() -> None:
+    store = create_test_store()
+    try:
+        with TestClient(_task_app(store)) as client:
+            thread = _create_thread(client)
+            url = f"/v1/threads/{thread['id']}/tasks"
+            secret = "sk-" + "x" * 24
+            payload = {"goal": "Review", "submission_id": "acf3c793-803e-4024-b7e3-f9c7570d0684"}
+            for invalid in ({"submission_id": secret}, {"steps": [{"title": secret}]}):
+                rejected = client.post(url, headers=HEADERS, json={**payload, **invalid})
+                assert rejected.status_code == 422
+                assert secret not in rejected.text
+                assert store.list_tasks("ws_demo", thread_id=thread["id"]) == []
+            fixed = client.post(url, headers=HEADERS, json=payload)
+            assert fixed.status_code == 201
+            assert fixed.json()["status"] == "draft"
+    finally:
+        store.close()

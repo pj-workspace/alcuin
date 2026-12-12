@@ -130,6 +130,10 @@ class TaskStepDraft(StrictModel):
 
 
 class TaskCreate(StrictModel):
+    submission_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+    )
     goal: str = Field(min_length=1, max_length=4_000)
     steps: list[TaskStepDraft] = Field(default_factory=list, max_length=64)
     provider_override: Literal["deepseek", "openai-compatible"] | None = None

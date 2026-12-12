@@ -9,6 +9,28 @@ import {
   taskEventFromCanonicalFrame,
 } from "./index.ts";
 
+test("checking a lost task receipt is read-only and replay is distinct from creation", async () => {
+  const submission_id = "acf3c793-803e-4024-b7e3-f9c7570d0684";
+  const payload = { goal: "Plan", submission_id };
+  let writes = 0;
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      if (init?.method === "POST") {
+        assert.deepEqual(JSON.parse(String(init.body)), payload);
+        return Response.json({ id: "task" }, { status: ++writes === 1 ? 201 : 200 });
+      }
+      assert.equal(String(url), `https://agents.example.test/v1/threads/thr%2Ftest/task-submissions/${submission_id}`);
+      assert.equal(init?.cache, "no-store");
+      return Response.json({ task_id: "task" });
+    },
+  });
+  assert.equal((await client.submitTask("thr/test", payload)).created, true);
+  assert.equal((await client.checkTaskSubmission("thr/test", submission_id)).task_id, "task");
+  assert.equal(writes, 1);
+  assert.deepEqual(await client.submitTask("thr/test", payload), { created: false, task: { id: "task" } });
+});
+
 test("ordinary chat sends a predecessor only for an explicit follow-up", async () => {
   const bodies: Record<string, unknown>[] = [];
   const client = createAlcuinClient({

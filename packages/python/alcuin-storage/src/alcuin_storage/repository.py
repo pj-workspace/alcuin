@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from alcuin_core.tasks import TERMINAL_TASK_STATUSES, approval_display_labels, approval_preview_fields
+from alcuin_core.tasks import TERMINAL_TASK_STATUSES, TaskCreate, approval_display_labels, approval_preview_fields
 from alcuin_core.contracts import (
     PUBLIC_RUN_FAILURE_CODES,
     AgentCreate,
@@ -5787,6 +5787,80 @@ class SqlRepository(HumanInputStorage):
         )
         return result
 
+    def _lock_task_thread(self, workspace_id: str, thread_id: str) -> None:
+        thread = self._one(
+            "SELECT id FROM threads WHERE workspace_id = ? AND id = ? FOR UPDATE",
+            (workspace_id, thread_id),
+        )
+        if thread is None:
+            raise RepositoryConflict("Thread does not exist in this Workspace")
+
+    def _find_submission(
+        self, workspace_id: str, thread_id: str, key: str
+    ) -> Mapping[str, Any] | None:
+        return self._one(
+            """SELECT id, metadata_json::jsonb->'_task_submission'->>'sha256' AS digest
+            FROM tasks WHERE workspace_id = ? AND thread_id = ?
+            AND metadata_json::jsonb->'_task_submission'->>'id' = ?""",
+            (workspace_id, thread_id, key.lower()),
+        )
+
+    def task_submission_id(
+        self, workspace_id: str, thread_id: str, submission_id: str
+    ) -> str | None:
+        with self.lock, self.connection:
+            # Wait for a concurrent confirmation to commit before reporting a miss.
+            self._lock_task_thread(workspace_id, thread_id)
+            row = self._find_submission(workspace_id, thread_id, submission_id)
+            return str(row["id"]) if row else None
+
+    def submit_task(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        payload: TaskCreate,
+        *,
+        validate_model: Callable[[], None],
+    ) -> tuple[dict[str, Any], bool]:
+        """Return the current Task and whether this transaction created it."""
+        with self.lock, self.connection:
+            # Serialize submissions across processes, including when no Task exists yet.
+            self._lock_task_thread(workspace_id, thread_id)
+            metadata = {}
+            if payload.submission_id is not None:
+                key = payload.submission_id.lower()
+                request = json.dumps(
+                    payload.model_dump(mode="json", exclude={"submission_id"}),
+                    sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                )
+                digest = hashlib.sha256(request.encode()).hexdigest()
+                existing = self._find_submission(workspace_id, thread_id, key)
+                if existing:
+                    if existing["digest"] != digest:
+                        raise RepositoryConflict("Task submission already used with different content")
+                    return self.get_task(workspace_id, existing["id"]) or {}, False
+                metadata = {"_task_submission": {"id": key, "sha256": digest}}
+
+            # A replay must still work if the model catalog has since changed.
+            validate_model()
+            task_id, revision = self._create_task_locked(
+                workspace_id,
+                thread_id,
+                payload.goal,
+                metadata=metadata,
+                provider_override=payload.provider_override,
+                model_override=payload.model_override,
+                reasoning_effort=payload.reasoning_effort,
+            )
+            if payload.steps:
+                self._replace_task_plan_locked(
+                    workspace_id,
+                    task_id,
+                    expected_revision=revision,
+                    steps=[step.model_dump(mode="json") for step in payload.steps],
+                )
+            return self.get_task(workspace_id, task_id) or {}, True
+
     def create_task(
         self,
         workspace_id: str,
@@ -5799,6 +5873,29 @@ class SqlRepository(HumanInputStorage):
         model_override: str | None = None,
         reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
+        if metadata and "_task_submission" in metadata:
+            raise ValueError("Reserved Task submission metadata")
+        with self.lock, self.connection:
+            self._lock_task_thread(workspace_id, thread_id)
+            task_id, _ = self._create_task_locked(
+                workspace_id, thread_id, goal, title=title, metadata=metadata,
+                provider_override=provider_override, model_override=model_override,
+                reasoning_effort=reasoning_effort,
+            )
+        return self.get_task(workspace_id, task_id) or {}
+
+    def _create_task_locked(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        goal: str,
+        *,
+        title: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        provider_override: str | None = None,
+        model_override: str | None = None,
+        reasoning_effort: str | None = None,
+    ) -> tuple[str, int]:
         normalized_goal = goal.strip()
         normalized_title = (title or normalized_goal[:120]).strip()
         if not normalized_goal or len(normalized_goal) > 4_000:
@@ -5815,74 +5912,67 @@ class SqlRepository(HumanInputStorage):
         }:
             raise ValueError("Task reasoning_effort is invalid")
         safe_metadata = metadata or {}
-        self._validate_no_raw_secrets(safe_metadata)
+        self._validate_no_raw_secrets([safe_metadata, normalized_goal, normalized_title, model_override])
         task_id, created_at = new_id("task"), utc_now()
-        with self.lock, self.connection:
-            thread = self._one(
-                "SELECT id FROM threads WHERE workspace_id = ? AND id = ? FOR UPDATE",
-                (workspace_id, thread_id),
-            )
-            if thread is None:
-                raise RepositoryConflict("Thread does not exist in this Workspace")
-            self.connection.execute(
-                """INSERT INTO tasks
-                (id, workspace_id, thread_id, title, goal, status, revision,
-                 next_event_sequence, next_checkpoint_sequence, metadata_json,
-                 created_at, updated_at, model_override, reasoning_effort, provider_override)
-                VALUES (?, ?, ?, ?, ?, 'draft', 0, 0, 0, ?, ?, ?, ?, ?, ?)""",
-                (
-                    task_id,
-                    workspace_id,
-                    thread_id,
-                    normalized_title,
-                    normalized_goal,
-                    self._json(safe_metadata),
-                    created_at,
-                    created_at,
-                    model_override,
-                    reasoning_effort,
-                    provider_override,
-                ),
-            )
-            plan_id = new_id("plan")
-            self.connection.execute(
-                """INSERT INTO task_plans
-                (id, workspace_id, task_id, generation, status, goal_snapshot,
-                 created_at, updated_at)
-                VALUES (?, ?, ?, 1, 'active', ?, ?, ?)""",
-                (
-                    plan_id,
-                    workspace_id,
-                    task_id,
-                    normalized_goal,
-                    created_at,
-                    created_at,
-                ),
-            )
-            self.connection.execute(
-                """UPDATE tasks SET current_plan_id = ?
-                WHERE workspace_id = ? AND id = ?""",
-                (plan_id, workspace_id, task_id),
-            )
-            self._set_task_dispatch_locked(workspace_id, task_id, "blocked")
-            task = self._get_task_locked(workspace_id, task_id, for_update=True)
-            self._record_task_transition_locked(
+        self.connection.execute(
+            """INSERT INTO tasks
+            (id, workspace_id, thread_id, title, goal, status, revision,
+             next_event_sequence, next_checkpoint_sequence, metadata_json,
+             created_at, updated_at, model_override, reasoning_effort, provider_override)
+            VALUES (?, ?, ?, ?, ?, 'draft', 0, 0, 0, ?, ?, ?, ?, ?, ?)""",
+            (
+                task_id,
                 workspace_id,
-                task,
-                expected_revision=0,
-                event_type="task.created",
-                payload={
-                    "title": normalized_title,
-                    "goal": normalized_goal,
-                    "plan_id": plan_id,
-                    "generation": 1,
-                    "steps": [],
-                    "provider_override": provider_override,
-                    "model_override": model_override,
-                    "reasoning_effort": reasoning_effort,
-                },
-            )
-        return self.get_task(workspace_id, task_id) or {}
+                thread_id,
+                normalized_title,
+                normalized_goal,
+                self._json(safe_metadata),
+                created_at,
+                created_at,
+                model_override,
+                reasoning_effort,
+                provider_override,
+            ),
+        )
+        plan_id = new_id("plan")
+        self.connection.execute(
+            """INSERT INTO task_plans
+            (id, workspace_id, task_id, generation, status, goal_snapshot,
+             created_at, updated_at)
+            VALUES (?, ?, ?, 1, 'active', ?, ?, ?)""",
+            (
+                plan_id,
+                workspace_id,
+                task_id,
+                normalized_goal,
+                created_at,
+                created_at,
+            ),
+        )
+        self.connection.execute(
+            """UPDATE tasks SET current_plan_id = ?
+            WHERE workspace_id = ? AND id = ?""",
+            (plan_id, workspace_id, task_id),
+        )
+        self._set_task_dispatch_locked(workspace_id, task_id, "blocked")
+        task = self._get_task_locked(workspace_id, task_id, for_update=True)
+        updated, _, _ = self._record_task_transition_locked(
+            workspace_id,
+            task,
+            expected_revision=0,
+            event_type="task.created",
+            payload={
+                "title": normalized_title,
+                "goal": normalized_goal,
+                "plan_id": plan_id,
+                "generation": 1,
+                "steps": [],
+                "provider_override": provider_override,
+                "model_override": model_override,
+                "reasoning_effort": reasoning_effort,
+            },
+        )
+        return task_id, int(updated["revision"])
 
     def _task_approvals(self, workspace_id: str, task_id: str) -> list[dict[str, Any]]:
         # Read only public labels and receipt status. Tool parameters, checkpoint
@@ -6380,128 +6470,141 @@ class SqlRepository(HumanInputStorage):
         steps: list[dict[str, Any]],
         goal: str | None = None,
     ) -> dict[str, Any]:
+        with self.lock, self.connection:
+            self._replace_task_plan_locked(
+                workspace_id, task_id, expected_revision=expected_revision, steps=steps, goal=goal,
+            )
+        return self.get_task(workspace_id, task_id) or {}
+
+    def _replace_task_plan_locked(
+        self,
+        workspace_id: str,
+        task_id: str,
+        *,
+        expected_revision: int,
+        steps: list[dict[str, Any]],
+        goal: str | None = None,
+    ) -> None:
         normalized_steps = self._validated_task_steps(steps)
         self._validate_no_raw_secrets(normalized_steps)
         normalized_goal = str(goal).strip() if goal is not None else None
         if normalized_goal is not None and not 1 <= len(normalized_goal) <= 4_000:
             raise ValueError("Task goal must contain between 1 and 4000 characters")
         now = utc_now()
-        with self.lock, self.connection:
-            task = self._get_task_locked(workspace_id, task_id, for_update=True)
-            self._assert_task_revision(task, expected_revision)
-            self._require_task_status(
-                task,
-                "replace plan for",
-                {"draft", "planning", "ready", "paused"},
+        task = self._get_task_locked(workspace_id, task_id, for_update=True)
+        self._assert_task_revision(task, expected_revision)
+        self._require_task_status(
+            task,
+            "replace plan for",
+            {"draft", "planning", "ready", "paused"},
+        )
+        # A pending continuation already contains the message. If its plan
+        # is replaced, settle that reservation without rerouting it to an
+        # unrelated step. Unassigned messages remain in their original order.
+        retired = []
+        if task["current_plan_id"] is not None:
+            reserved = self._all(
+                self._INTERVENTION_QUERY
+                + " AND i.status = 'pending' AND s.plan_id = ? FOR UPDATE OF i",
+                (workspace_id, task_id, task["current_plan_id"]),
             )
-            # A pending continuation already contains the message. If its plan
-            # is replaced, settle that reservation without rerouting it to an
-            # unrelated step. Unassigned messages remain in their original order.
-            retired = []
-            if task["current_plan_id"] is not None:
-                reserved = self._all(
-                    self._INTERVENTION_QUERY
-                    + " AND i.status = 'pending' AND s.plan_id = ? FOR UPDATE OF i",
-                    (workspace_id, task_id, task["current_plan_id"]),
-                )
-                retired = [
-                    ("task.intervention.rejected", self._reject_intervention_locked(row, "plan_replaced"))
-                    for row in reserved
-                ]
-                self.connection.execute(
-                    """UPDATE task_plans SET status = 'superseded', superseded_at = ?,
-                        updated_at = ?
-                    WHERE workspace_id = ? AND task_id = ? AND id = ? AND status = 'active'""",
-                    (now, now, workspace_id, task_id, task["current_plan_id"]),
-                )
-            generation_row = self._one(
-                """SELECT COALESCE(MAX(generation), 0) + 1 AS value
-                FROM task_plans WHERE workspace_id = ? AND task_id = ?""",
-                (workspace_id, task_id),
-            )
-            generation = int(generation_row["value"]) if generation_row else 1
-            plan_id = new_id("plan")
+            retired = [
+                ("task.intervention.rejected", self._reject_intervention_locked(row, "plan_replaced"))
+                for row in reserved
+            ]
             self.connection.execute(
-                """INSERT INTO task_plans
-                (id, workspace_id, task_id, generation, status, goal_snapshot,
-                 created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'active', ?, ?, ?)""",
-                (
-                    plan_id,
-                    workspace_id,
-                    task_id,
-                    generation,
-                    normalized_goal or task["goal"],
-                    now,
-                    now,
-                ),
+                """UPDATE task_plans SET status = 'superseded', superseded_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND task_id = ? AND id = ? AND status = 'active'""",
+                (now, now, workspace_id, task_id, task["current_plan_id"]),
             )
-            for step in normalized_steps:
-                self.connection.execute(
-                    """INSERT INTO task_steps
-                    (id, workspace_id, task_id, plan_id, step_key, position, title,
-                     description, kind, status, attempt_count, input_json,
-                     evidence_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, '[]', ?)""",
-                    (
-                        step["id"],
-                        workspace_id,
-                        task_id,
-                        plan_id,
-                        step["step_key"],
-                        step["position"],
-                        step["title"],
-                        step["description"],
-                        step["kind"],
-                        self._json(step["input"]),
-                        now,
-                    ),
-                )
-            next_status = (
-                "paused"
-                if task["status"] == "paused"
-                else ("ready" if normalized_steps else "planning")
-            )
-            self._set_task_dispatch_locked(
+        generation_row = self._one(
+            """SELECT COALESCE(MAX(generation), 0) + 1 AS value
+            FROM task_plans WHERE workspace_id = ? AND task_id = ?""",
+            (workspace_id, task_id),
+        )
+        generation = int(generation_row["value"]) if generation_row else 1
+        plan_id = new_id("plan")
+        self.connection.execute(
+            """INSERT INTO task_plans
+            (id, workspace_id, task_id, generation, status, goal_snapshot,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'active', ?, ?, ?)""",
+            (
+                plan_id,
                 workspace_id,
                 task_id,
-                "ready" if next_status == "ready" else "blocked",
-            )
-            self._record_task_transition_locked(
-                workspace_id,
-                task,
-                expected_revision=expected_revision,
-                event_type="task.plan.updated",
-                events_before=retired,
-                payload={
-                    "plan_id": plan_id,
-                    "generation": generation,
-                    "goal": normalized_goal if normalized_goal is not None else task["goal"],
-                    "steps": [
-                        {
-                            "id": step["id"],
-                            "key": step["step_key"],
-                            "position": step["position"],
-                            "title": step["title"],
-                            "description": step["description"],
-                        }
-                        for step in normalized_steps
-                    ],
-                },
-                changes={
-                    "status": next_status,
-                    **({"goal": normalized_goal} if normalized_goal is not None else {}),
-                    "current_plan_id": plan_id,
-                    "current_step_id": (
-                        normalized_steps[0]["id"] if normalized_steps else None
-                    ),
-                    "control_reason": None,
-                },
-                checkpoint_step_id=(
-                    normalized_steps[0]["id"] if normalized_steps else None
+                generation,
+                normalized_goal or task["goal"],
+                now,
+                now,
+            ),
+        )
+        for step in normalized_steps:
+            self.connection.execute(
+                """INSERT INTO task_steps
+                (id, workspace_id, task_id, plan_id, step_key, position, title,
+                 description, kind, status, attempt_count, input_json,
+                 evidence_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, '[]', ?)""",
+                (
+                    step["id"],
+                    workspace_id,
+                    task_id,
+                    plan_id,
+                    step["step_key"],
+                    step["position"],
+                    step["title"],
+                    step["description"],
+                    step["kind"],
+                    self._json(step["input"]),
+                    now,
                 ),
             )
-        return self.get_task(workspace_id, task_id) or {}
+        next_status = (
+            "paused"
+            if task["status"] == "paused"
+            else ("ready" if normalized_steps else "planning")
+        )
+        self._set_task_dispatch_locked(
+            workspace_id,
+            task_id,
+            "ready" if next_status == "ready" else "blocked",
+        )
+        self._record_task_transition_locked(
+            workspace_id,
+            task,
+            expected_revision=expected_revision,
+            event_type="task.plan.updated",
+            events_before=retired,
+            payload={
+                "plan_id": plan_id,
+                "generation": generation,
+                "goal": normalized_goal if normalized_goal is not None else task["goal"],
+                "steps": [
+                    {
+                        "id": step["id"],
+                        "key": step["step_key"],
+                        "position": step["position"],
+                        "title": step["title"],
+                        "description": step["description"],
+                    }
+                    for step in normalized_steps
+                ],
+            },
+            changes={
+                "status": next_status,
+                **({"goal": normalized_goal} if normalized_goal is not None else {}),
+                "current_plan_id": plan_id,
+                "current_step_id": (
+                    normalized_steps[0]["id"] if normalized_steps else None
+                ),
+                "control_reason": None,
+            },
+            checkpoint_step_id=(
+                normalized_steps[0]["id"] if normalized_steps else None
+            ),
+        )
 
     def start_task(
         self,

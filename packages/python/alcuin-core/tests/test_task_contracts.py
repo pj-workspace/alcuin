@@ -43,6 +43,16 @@ def test_task_create_and_plan_update_are_strict_api_contracts() -> None:
         TaskCreate(goal="   ")
 
 
+def test_submission_id_is_optional_and_requires_a_uuid4() -> None:
+    assert TaskCreate(goal="Plan").submission_id is None
+    assert TaskCreate(goal="Plan", submission_id=None).submission_id is None
+    key = "acf3c793-803e-4024-b7e3-f9c7570d0684"
+    assert TaskCreate(goal="Plan", submission_id=key).submission_id == key
+    for invalid in ("", "draft", key.replace("-4024-", "-1024-"), key.replace("-b7e3-", "-17e3-")):
+        with pytest.raises(ValidationError):
+            TaskCreate(goal="Plan", submission_id=invalid)
+
+
 def test_refinement_is_optional_and_normalizes_only_the_instruction() -> None:
     assert TaskPlanProposalRequest(goal="Plan").refinement is None
     assert TaskPlanProposalRequest(goal="Plan", refinement=None).refinement is None

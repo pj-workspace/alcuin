@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+from threading import Barrier
 from urllib.parse import urlsplit
 
 import psycopg
 import pytest
 
-from alcuin_core.tasks import Task, TaskEvent
+from alcuin_core.tasks import Task, TaskCreate, TaskEvent, TaskStepDraft
 from alcuin_storage import (
     PostgresStore,
     RepositoryConflict,
@@ -84,6 +85,50 @@ def add_plan(store: PostgresStore, task: dict, count: int = 2) -> dict:
             )
         ],
     )
+
+
+def test_submission_serializes_concurrent_connections_and_preserves_running_task(
+    store: PostgresStore,
+) -> None:
+    assert DATABASE_URL is not None
+    thread = store.create_thread("ws_demo", store.list_agents("ws_demo")[0]["id"], "Plan", {})
+    payload = TaskCreate(
+        goal="Collect evidence",
+        steps=[TaskStepDraft(title="Read")],
+        submission_id="acf3c793-803e-4024-b7e3-f9c7570d0684",
+    )
+    barrier = Barrier(2)
+    validations = []
+
+    def submit(repository: PostgresStore) -> tuple[dict, bool]:
+        barrier.wait(timeout=5)
+        return repository.submit_task(
+            "ws_demo", thread["id"], payload, validate_model=lambda: validations.append(True),
+        )
+
+    # Independent stores also have independent process-local locks.
+    peer = PostgresStore(DATABASE_URL, pool_max_size=4)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(submit, [store, peer]))
+    finally:
+        peer.close()
+    assert sorted(created for _, created in results) == [False, True]
+    assert validations == [True]
+    task = results[0][0]
+    assert results[1][0] == task
+    assert len(store.list_tasks("ws_demo", thread_id=thread["id"])) == 1
+    edited = add_plan(store, task)
+    running = store.start_task("ws_demo", task["id"], expected_revision=edited["revision"])
+    events = store.list_task_events("ws_demo", task["id"])
+    replay, created = store.submit_task(
+        "ws_demo", thread["id"], payload, validate_model=lambda: pytest.fail("revalidated"),
+    )
+    assert not created
+    assert replay == running
+    assert store.list_task_events("ws_demo", task["id"]) == events
+    with pytest.raises(RepositoryConflict):
+        store.submit_task("ws_other", thread["id"], payload, validate_model=lambda: None)
 
 
 def test_postgres_adapter_satisfies_task_port_and_scopes_projection(

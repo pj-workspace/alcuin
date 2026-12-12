@@ -8,8 +8,9 @@ from typing import Annotated
 
 from alcuin_core.tasks import Task, TaskCommand, TaskCreate, TaskPlanUpdate, TaskStatus
 from alcuin_core.tasks import TaskPlanProposal, TaskPlanProposalRequest
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import UUID4
 
 from ..security import RequestScope, resolve_scope
 from .service import TaskNotFound, TaskService, TaskStateConflict
@@ -73,18 +74,40 @@ def create_task_router(service: TaskService) -> APIRouter:
     @router.post(
         "/v1/threads/{thread_id}/tasks",
         status_code=201,
+        responses={
+            200: {"model": Task, "description": "Replayed Task submission"},
+            409: {"description": "Submission ID already used with different Task content"},
+        },
         response_model=Task,
     )
     async def create_task(
         thread_id: str,
         payload: TaskCreate,
+        response: Response,
         scope: ScopeDependency,
     ) -> dict:
         _ensure_operator(scope)
         scope.require("run:create")
         try:
-            return service.create(scope.workspace_id, thread_id, payload)
+            task, created = service.submit(scope.workspace_id, thread_id, payload)
+            if not created:
+                response.status_code = status.HTTP_200_OK
+            return task
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid Task submission") from exc
         except (TaskNotFound, TaskStateConflict) as exc:
+            raise _task_error(exc) from exc
+
+    @router.get("/v1/threads/{thread_id}/task-submissions/{submission_id}")
+    async def check_submission(
+        thread_id: str, submission_id: UUID4, response: Response, scope: ScopeDependency,
+    ) -> dict[str, str | None]:
+        _ensure_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return {"task_id": service.submitted_task(scope.workspace_id, thread_id, str(submission_id))}
+        except TaskNotFound as exc:
             raise _task_error(exc) from exc
 
     @router.get("/v1/tasks", response_model=list[Task], response_model_exclude={"__all__": {"approvals"}})

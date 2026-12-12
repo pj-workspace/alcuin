@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
+from alcuin_core.tasks import TaskCreate
 from alcuin_core.contracts import (
     AgentCreate,
     AgentDefinition,
@@ -654,6 +655,15 @@ class TaskRepository(Protocol):
     recovery checkpoint.
     """
 
+    def submit_task(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        payload: TaskCreate,
+        *,
+        validate_model: Callable[[], None],
+    ) -> tuple[Record, bool]: ...
+
     def create_task(
         self,
         workspace_id: str,
@@ -668,6 +678,10 @@ class TaskRepository(Protocol):
     ) -> Record: ...
 
     def get_task(self, workspace_id: str, task_id: str) -> Record | None: ...
+
+    def task_submission_id(
+        self, workspace_id: str, thread_id: str, submission_id: str
+    ) -> str | None: ...
 
     def get_task_status(self, workspace_id: str, task_id: str) -> str | None: ...
 
