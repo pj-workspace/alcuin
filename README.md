@@ -180,6 +180,14 @@ The preview shows the 1024 × 1024 JPEG, its original description and model. Cho
 
 To change a picture you already sent, open it in its conversation and choose **Edit this image**. Enter a change such as “make the cup white” and choose **Generate edit**. Switch between **Original** and **Edited** to compare. You can download the edit or attach it to your draft. When you reopen a sent edit, **View original** takes you back to the exact picture it used.
 
+### Review how an answer came together
+
+Choose **More → View activity** under a reply. The canvas opens that turn. Check what the assistant asked, what you answered, which changes you requested and which actions actually ran. Choose **Action history** to compare proposals. Expand a source to inspect the saved passage and, where available, open its retrieval record or add it to your next question.
+
+In a longer conversation, open the question at the top of **Activity**. Search by your original prompt, a clarification or a change you requested. **Questions and confirmations** narrows the list to turns that involved you. Use **Enter** for the first match or select one with the arrow keys. Use **All steps** to see the full sequence, including preparation and tool calls.
+
+Choose **Show in chat** to go to the reply and **Back to activity** to return. If the assistant is waiting for your input, the button takes you to the pending question or confirmation. Your draft stays in place. If part of an older record cannot be loaded, use **Retry** to read it again without repeating the action.
+
 ### Find an earlier message
 
 To rename a conversation on desktop, select its pencil in the sidebar or focus its row and press **F2**. On mobile, choose **Rename** above the list, then tap a conversation. Save with the check button or **Enter**, or cancel with **Escape**. You can rename another conversation while keeping your current draft open. Search will find it by the new name.

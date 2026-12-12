@@ -332,7 +332,7 @@ const CitationSourceList = memo(function CitationSourceList({ replies, citedEven
   </section>;
 });
 
-function SourceActions({ source, anchor, onLeave }: { source: CitationSource; anchor?: HTMLElement; onLeave?(): void }) {
+export function SourceActions({ source, anchor, onLeave }: { source: CitationSource; anchor?: HTMLElement; onLeave?(): void }) {
   if (source.messageReference || source.kind === "human_answer") return null;
   const canTrace = source.kind !== "other" && Boolean(source.snippet && source.runId && source.eventId);
   return <div className="citation-evidence-actions">

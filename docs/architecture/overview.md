@@ -523,6 +523,26 @@ uses a list/detail layout; mobile keeps one panel visible and restores list focu
 and position on return. Scoped 180ms entry motion cleans up on navigation and is
 disabled for reduced-motion preferences.
 
+## Activity for individual replies
+
+Studio selects a conversation turn by run ID inside the active workspace and
+thread. The canvas follows the latest turn until the reader selects a specific
+one. The picker searches loaded prompts, clarification exchanges and change
+requests locally. It never indexes unsent drafts, decision notes or tool arguments.
+
+The thread response carries only selected events for older turns. Opening a
+terminal turn with an incomplete history triggers a bounded read of that run.
+The panel checks ownership, status, ordered event IDs and agreement with the
+events already displayed before using the snapshot. A failed read leaves the
+partial record visible with a retry action. Switching turns cancels the pending
+read. Live turns use the existing event stream.
+
+Highlights combine a decision and its matching result. The full timeline keeps
+individual events and groups consecutive deltas without displaying their payloads.
+Review uses the same public approval fields and source records as the reply.
+Visiting the reply or its original retrieval point preserves a return anchor
+in Activity and never submits an answer or an approval.
+
 ## Explicit saved-document context
 
 Studio can attach one saved Canvas document to an ordinary conversation message

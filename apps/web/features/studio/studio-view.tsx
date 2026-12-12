@@ -38,6 +38,7 @@ import { questionRecords } from "./questions/question-model";
 import "./questions/question-entry.css";
 import "./studio-composer.css";
 import { SentImageEditContext } from "./attachments/sent-image-edit-context";
+import { ReplyActivityContext } from "./activity/reply-activity-context";
 import { ConversationActivity } from "./conversation-activity";
 import { ConversationTimeline } from "@/features/studio/conversation-timeline";
 import { ConnectionNotice } from "./connection-notice";
@@ -198,6 +199,7 @@ export function StudioView({
   const [canvasResources, setCanvasResources] = useState<ArtifactResource[]>([]);
   const [canvasTab, setCanvasTab] = useState<CanvasTab>("artifact");
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const [activityRun, setActivityRun] = useState<string | null>(null);
   const [mobileSurface, setMobileSurface] = useState<MobileSurface>("conversation");
   const showConversation = useCallback(() => setMobileSurface("conversation"), []);
   const imageAvailable = providers.some(provider => provider.image_generation === true);
@@ -606,6 +608,7 @@ export function StudioView({
     if (canvasScope.current.workspaceId === workspace.id && canvasScope.current.threadId === activeThreadId) return;
     canvasScope.current = { workspaceId: workspace.id, threadId: activeThreadId };
     userSelectedCanvasRef.current = false;
+    setActivityRun(null);
     liveArtifactRun.current = null;
     setCanvasOpen(false);
     setCanvasTab("artifact");
@@ -805,10 +808,27 @@ export function StudioView({
     artifactPanelRef.current?.focus({ preventScroll: true });
     return true;
   };
+  const showActivity = useCallback((runId: string) => {
+    closeQuotedStep(false);
+    userSelectedCanvasRef.current = true;
+    setActivityRun(runId);
+    setCanvasTab("trace");
+    setCanvasOpen(true);
+    setMobileSurface("canvas");
+  }, [closeQuotedStep, setActivityRun, setCanvasTab, setCanvasOpen, setMobileSurface]);
   const origin = useCitationNavigation(JSON.stringify([draftKey, turnKey]), passageThreadId, timelineRef, readingOriginRef, setMobileSurface, returnToCanvas, () => {
     selectCanvasTab("task");
     openCanvas();
-  });
+  }, showActivity);
+  const { clearActivityVisit } = origin;
+  const replyActivity = useMemo(() => passageThreadId ? {
+    threadId: passageThreadId,
+    open(runId: string) {
+      clearActivityVisit();
+      showActivity(runId);
+      requestAnimationFrame(() => document.getElementById("canvas-tab-trace")?.focus({ preventScroll: true }));
+    },
+  } : null, [passageThreadId, clearActivityVisit, showActivity]);
   const copyResponse = useCallback((text: string) => navigator.clipboard.writeText(text), []);
 
   async function submit(input = prompt, asNewMessage = false) {
@@ -1234,7 +1254,7 @@ export function StudioView({
           onKeyDown={event => {
             const target = event.target;
             if (event.key !== "Escape" || event.defaultPrevented || !origin.targetRun || !(target instanceof HTMLElement)) return;
-            if (!target.closest('.conversation-turn[data-source-current="true"]') || target.isContentEditable ||
+            if (!target.closest('.conversation-turn[data-source-current="true"], .conversation-turn[data-activity-target]') || target.isContentEditable ||
                 target.closest('input, textarea, select, [role="combobox"]') || document.querySelector('dialog:modal, .citation-preview')) return;
             event.preventDefault();
             origin.goBack();
@@ -1252,6 +1272,7 @@ export function StudioView({
             },
           } : null}>
           <PositionedMessageContext.Provider value={destination?.kind === "message" && destination.speaker === "assistant" && destination.quote ? destination.runId : null}>
+          <ReplyActivityContext.Provider value={replyActivity}>
           <BranchNavigationContext.Provider value={passageThreadId ? onBranchCreated : null}>
           <ReplyModelsContext.Provider value={replyModels}>
           <ReplyQuoteContext.Provider value={replyQuoteActions}>
@@ -1259,7 +1280,7 @@ export function StudioView({
             documentsByRun={artifactEnabled ? conversationDocuments : undefined}
             onRewriteApplied={refreshCanvas}
             onOpenDocument={openRewriteDocument}
-            originRun={origin.targetRun}
+            originRun={origin.focusReply ? undefined : origin.targetRun}
             speechAvailable={mediaAvailable && state.thread?.id === activeThreadId}
             turns={waitingForHistory ? [] : state.stop?.pending ? state.turns.map((turn) => turn.runId === state.stop?.runId ? { ...turn, status: "cancel_requested" as const } : turn) : state.turns}
             workspaceId={workspace.id}
@@ -1288,6 +1309,7 @@ export function StudioView({
           </ReplyQuoteContext.Provider>
           </ReplyModelsContext.Provider>
           </BranchNavigationContext.Provider>
+          </ReplyActivityContext.Provider>
           </PositionedMessageContext.Provider>
           </SentImageEditContext.Provider>
         </div>
@@ -1309,7 +1331,9 @@ export function StudioView({
             destination={destination} rawText={quoteText} ready={passageThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
             history={timelineRef} holdPosition={holdPosition} showConversation={showConversation} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
-          {destination && "returnTo" in destination && destination.returnTo ? <Link className="jump-to-latest visible citation-return"
+          {origin.fromActivity ? <button type="button" className="jump-to-latest visible citation-return" aria-keyshortcuts="Escape" onClick={origin.goBack}>
+            <Undo2 size={14} aria-hidden />{locale === "zh" ? "返回执行过程" : "Back to activity"}
+          </button> : destination && "returnTo" in destination && destination.returnTo ? <Link className="jump-to-latest visible citation-return"
             href={messageReturnHref(destination.returnTo)} scroll={false}><Undo2 size={14} aria-hidden/>{destination.returnTo.speaker === "user"
               ? (locale === "zh" ? "返回提问" : "Back to question")
               : (locale === "zh" ? "返回引用处" : "Back to citation")}</Link> : branchVisit ? <Link className="jump-to-latest visible branch-return" scroll={false}
@@ -1558,7 +1582,14 @@ export function StudioView({
             </ReplyQuoteContext.Provider>
           </div>}
           {hasActivity && <div id="canvas-panel-trace" role="tabpanel" aria-labelledby="canvas-tab-trace" aria-hidden={canvasTab !== "trace"} className={clsx("canvas-panel", canvasTab === "trace" && "active")}>
-            {canvasOpen && canvasTab === "trace" && <ConversationActivity events={activeEvents} />}
+            {canvasOpen && canvasTab === "trace" && passageThreadId && <ConversationActivity
+              key={draftKey} workspaceId={workspace.id} threadId={passageThreadId} turns={state.turns}
+              selectedRunId={activityRun} onSelect={runId => { origin.clearActivityVisit(); setActivityRun(runId); }}
+              waiting={waitingTurn?.runId && pendingRequest ? { runId: waitingTurn.runId, label: requestAction } : undefined}
+              onShowInChat={(runId, anchor) => {
+                origin.showReply(runId, anchor);
+                if (runId === waitingTurn?.runId && pendingRequest) requestAnimationFrame(goToPendingRequest);
+              }} />}
           </div>}
           {extensionBlocks.length > 0 && <div id="canvas-panel-extensions" role="tabpanel" aria-labelledby="canvas-tab-extensions" aria-hidden={canvasTab !== "extensions"} className={clsx("canvas-panel", canvasTab === "extensions" && "active")}>
             <ExtensionUIBlocks blocks={extensionBlocks} events={activeEvents} context={hostContext} busy={blocked} onSubmit={submitExtensionAction} />

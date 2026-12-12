@@ -1,7 +1,7 @@
 "use client";
 
 import type { ExecutionEvent } from "@alcuin/contracts";
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, History } from "lucide-react";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import { ReadAloud } from "./media/read-aloud";
@@ -10,6 +10,7 @@ import { ReplyQuoteContext } from "./reply-quote-context";
 import { BranchNavigationContext, ReplyBranchAction } from "./reply-branch-action";
 import { ReplyRetryModel } from "./reply-retry-model";
 import { ReplyModelDetails } from "./reply-model-details";
+import { ReplyActivityContext } from "./activity/reply-activity-context";
 import { ReplySaveAction } from "./reply-save-action";
 import styles from "./reply-more-actions.module.css";
 
@@ -20,6 +21,7 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
   const { locale } = useI18n();
   const zh = locale === "zh";
   const quote = useContext(ReplyQuoteContext);
+  const activity = useContext(ReplyActivityContext);
   const canBranch = !!useContext(BranchNavigationContext) && !!threadId && branchable;
   const canQuote = !!threadId && quote?.threadId === threadId;
   const [open, setOpen] = useState(false);
@@ -118,6 +120,10 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
         {open && saveThreadId && <ReplySaveAction key={JSON.stringify([saveThreadId, runId, locale])}
           threadId={saveThreadId} runId={runId} locale={locale} incomplete={incomplete} />}
         {speechButton}
+        {activity && receiptThreadId === activity.threadId && <button type="button" aria-controls="canvas-panel-trace"
+          onClick={() => { closeAndFocus(); activity.open(runId); }}>
+          <History size={16} aria-hidden />{zh ? "查看执行过程" : "View activity"}
+        </button>}
         {open && receiptThreadId && <ReplyModelDetails key={JSON.stringify([receiptThreadId, runId])} threadId={receiptThreadId} runId={runId} events={events} />}
       </div>
     </div>;
