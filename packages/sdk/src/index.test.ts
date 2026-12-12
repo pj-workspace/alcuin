@@ -121,6 +121,47 @@ test("listPendingRequests reads the current workspace index without caching", as
   assert.deepEqual(await client.listPendingRequests(signal), index);
 });
 
+test("listTaskActivity keeps the workspace, filter and opaque position on a fresh, cancellable read", async () => {
+  const { signal } = new AbortController();
+  const page = { open_count: 2, items: [], next_cursor: null };
+  const urls: string[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test/", workspaceId: "ws_plans",
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.method ?? "GET", "GET");
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_plans");
+      return Response.json(page);
+    },
+  });
+  assert.deepEqual(await client.listTaskActivity({ signal }), page);
+  await client.listTaskActivity({ scope: "finished", limit: 10, cursor: "a+b/==", signal });
+  assert.deepEqual(urls, [
+    "https://agents.example.test/v1/task-activity?scope=all&limit=20",
+    "https://agents.example.test/v1/task-activity?scope=finished&limit=10&cursor=a%2Bb%2F%3D%3D",
+  ]);
+});
+
+test("listTasks can request the current plan without fetching the thread's full history", async () => {
+  const { signal } = new AbortController();
+  const urls: string[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_plans",
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      return Response.json([]);
+    },
+  });
+  await client.listTasks({ threadId: "thr_1", currentFirst: true, limit: 1, signal });
+  await client.listTasks({ threadId: "thr_1", signal });
+  assert.deepEqual(urls, [
+    "https://agents.example.test/v1/tasks?thread_id=thr_1&current_first=true&limit=1",
+    "https://agents.example.test/v1/tasks?thread_id=thr_1",
+  ]);
+});
+
 test("listRuns reads workspace records and forwards cancellation", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const runs = [{ id: "run_1", thread_id: "thread_1", status: "completed" }];

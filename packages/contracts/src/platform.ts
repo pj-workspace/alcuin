@@ -43,6 +43,27 @@ export const TASK_STATUSES = [
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export type TaskActivityScope = "all" | "open" | "finished";
+
+export interface TaskActivityItem {
+  task_id: string;
+  thread_id: string;
+  title: string;
+  status: TaskStatus;
+  /** Resolved steps in the current plan, including skipped steps. */
+  completed_steps: number;
+  total_steps: number;
+  current_step_title: string | null;
+  updated_at: string;
+}
+
+export interface TaskActivityPage {
+  /** Workspace total, independent of filter and page position. */
+  open_count: number;
+  items: TaskActivityItem[];
+  next_cursor: string | null;
+}
+
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const TASK_STEP_STATUSES = [

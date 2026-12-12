@@ -34,6 +34,8 @@ import type {
   SavedPassagePage,
   Skill,
   Task,
+  TaskActivityPage,
+  TaskActivityScope,
   TaskCommand,
   TaskCreate,
   TaskEvent,
@@ -66,6 +68,7 @@ export class AlcuinApiError extends Error {
 }
 
 export type { MessageSearchHit } from "@alcuin/contracts";
+export { SseHttpError } from "@alcuin/sse-client";
 
 export interface AlcuinClientOptions {
   baseUrl: string;
@@ -236,6 +239,12 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   },
   listPendingRequests: (signal?: AbortSignal) =>
     request<PendingRequestIndex>("/v1/pending-requests", { signal, cache: "no-store" }),
+  listTaskActivity: (options: { scope?: TaskActivityScope; limit?: number; cursor?: string; signal?: AbortSignal } = {}) => {
+    const { scope = "all", limit = 20, cursor, signal } = options;
+    const query = new URLSearchParams({ scope, limit: String(limit) });
+    if (cursor !== undefined) query.set("cursor", cursor);
+    return request<TaskActivityPage>(`/v1/task-activity?${query}`, { signal, cache: "no-store" });
+  },
   listRuns: (signal?: AbortSignal, options?: { needsAttention?: boolean; before?: string }) => {
     const params = new URLSearchParams();
     if (options?.needsAttention) params.set("needs_attention", "true");
@@ -304,13 +313,16 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     return { blob, filename: documentName(response.headers.get("Content-Disposition"), format,
       locale === "zh" ? "任务结果" : "Task results") };
   },
-  listTasks: (options: { threadId?: string; statuses?: Task["status"][]; limit?: number } = {}) => {
+  listTasks: (options: {
+    threadId?: string; statuses?: Task["status"][]; limit?: number; currentFirst?: boolean; signal?: AbortSignal;
+  } = {}) => {
     const search = new URLSearchParams();
     if (options.threadId) search.set("thread_id", options.threadId);
     for (const status of options.statuses ?? []) search.append("status", status);
+    if (options.currentFirst) search.set("current_first", "true");
     if (options.limit !== undefined) search.set("limit", String(options.limit));
     const query = search.toString();
-    return request<Task[]>(`/v1/tasks${query ? `?${query}` : ""}`);
+    return request<Task[]>(`/v1/tasks${query ? `?${query}` : ""}`, { signal: options.signal, cache: "no-store" });
   },
   createTask: async (threadId: string, payload: TaskCreate) => (await submitTask(threadId, payload)).task,
   submitTask,

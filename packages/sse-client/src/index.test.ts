@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseSseBuffer, streamJsonSse } from "./index.ts";
+import { parseSseBuffer, SseHttpError, streamJsonSse } from "./index.ts";
+
+test("lost read access exposes only the HTTP status and is not retried", async () => {
+  let requests = 0;
+  await assert.rejects(streamJsonSse({
+    url: "https://example.test/events", onEvent() { assert.fail(); },
+    fetcher: async () => {
+      requests++;
+      return new Response("private detail", { status: 403 });
+    },
+  }), (err: unknown) => err instanceof SseHttpError && err.status === 403 && !err.message.includes("private"));
+  assert.equal(requests, 1);
+});
 
 function response(...chunks: string[]) {
   const encoder = new TextEncoder();

@@ -21,6 +21,16 @@ export interface StreamJsonSseResult {
   reconnects: number;
 }
 
+export class SseHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`SSE request failed with status ${status}`);
+    this.name = "SseHttpError";
+    this.status = status;
+  }
+}
+
 export class SseProtocolError extends Error {
   constructor(message: string) {
     super(message);
@@ -129,7 +139,7 @@ export async function streamJsonSse(options: StreamJsonSseOptions): Promise<Stre
     if (!response.ok || !response.body) {
       void response.body?.cancel().catch(() => {});
       if (!retryableStatus(response.status) || reconnects >= maxReconnects) {
-        throw new Error(`SSE request failed with status ${response.status}`);
+        throw new SseHttpError(response.status);
       }
       await reconnectDelay(reconnectDelayMs, reconnects++, options.signal);
       continue;
