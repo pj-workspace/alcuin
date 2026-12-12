@@ -593,6 +593,8 @@ export interface MessageReferenceContext {
   after: string;
   has_earlier: boolean;
   has_later: boolean;
+  /** Half-open Unicode code point offsets within reference.excerpt, scoped to its source run. */
+  citation_markers?: { start: number; end: number; citation_id: string }[];
 }
 
 export interface MessageSearchHit extends MessageReferencePointer {

@@ -27,6 +27,7 @@ DOCX_MEDIA_TYPE = (
 )
 MAX_EXPORT_CHARS = 1_000_000
 _CITATION = re.compile(r"\[\[cite:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\]\]")
+_STUDIO_MARKER = re.compile(r"\[\[cite:([A-Za-z0-9_-]{1,128})\]\]")
 _CITATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 _PRIVATE_LOCATORS = ("answer://", "attachment://", "conversation://", "knowledge://")
 _CITATION_LINKS = ("alcuin-citation:", "#alcuin-citation-")
@@ -36,6 +37,54 @@ _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff
 
 class DocumentExportError(ValueError):
     """The Artifact cannot be exported through the supported text document path."""
+
+
+def citation_markers_in_range(content: str, start: int, end: int) -> list[dict]:
+    """Locate complete Studio prose markers in a selection, relative to its code points."""
+    if not 0 <= start < end <= len(content) or content.find("[[cite:", start, end) < 0:
+        return []
+
+    def capture(state: StateInline, silent: bool) -> bool:
+        if silent or state.linkLevel:
+            return False
+        match = _STUDIO_MARKER.match(state.src, state.pos, state.posMax)
+        if not match:
+            return False
+        # The inner [cite:id] can itself be a shortcut reference.
+        if f"CITE:{match[1].upper()}" in state.env.get("references", {}):
+            return False
+        token = state.push("alcuin_citation", "", 0)
+        token.meta["offset"] = state.pos
+        state.pos = match.end()
+        return True
+
+    parser = MarkdownIt("commonmark")
+    # Give real links (including [[cite:id]](url)) priority. Image alt text is
+    # parsed separately into nested children, which we intentionally never visit.
+    parser.inline.ruler.after("link", "alcuin_citation", capture)
+    lines = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", content)), len(content)]
+    result = []
+    for block in parser.parse(content):
+        if block.type != "inline" or not block.map:
+            continue
+        left, right = block.map
+        if lines[left] >= end or lines[right] <= start:
+            continue
+        offsets = {t.meta["offset"] for t in block.children or [] if t.type == "alcuin_citation"}
+        if not offsets:
+            continue
+        # CommonMark strips block prefixes and normalizes newlines, but preserves
+        # every marker spelling in inline source. Pair even the literal occurrences
+        # so identical IDs inside and outside code map to the correct original span.
+        original = _STUDIO_MARKER.finditer(content, lines[left], lines[right])
+        for local, raw in zip(_STUDIO_MARKER.finditer(block.content), original):
+            if local.start() in offsets and start <= raw.start() and raw.end() <= end:
+                result.append({
+                    "start": raw.start() - start,
+                    "end": raw.end() - start,
+                    "citation_id": raw[1],
+                })
+    return result
 
 
 def without_citation_markers(content: str) -> str:

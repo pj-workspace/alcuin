@@ -179,12 +179,21 @@ class QuestionRevision(StrictModel):
         return cls(run_id=run_id, excerpt=excerpt)
 
 
+class MessageCitationMarker(StrictModel):
+    """Half-open Unicode code point offsets relative to the selected excerpt."""
+
+    start: int = Field(ge=0, strict=True)
+    end: int = Field(gt=0, strict=True)
+    citation_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$", strict=True)
+
+
 class MessageReferenceContext(StrictModel):
     reference: MessageReference
     before: str = Field(max_length=800)
     after: str = Field(max_length=800)
     has_earlier: bool
     has_later: bool
+    citation_markers: list[MessageCitationMarker] = Field(default_factory=list)
 
 
 class MessageSearchResult(StrictModel):

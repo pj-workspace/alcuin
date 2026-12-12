@@ -17,7 +17,7 @@ import httpx
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
-from alcuin_documents import DocumentExportError
+from alcuin_documents import DocumentExportError, citation_markers_in_range
 from alcuin_knowledge import (
     DocumentParseError,
     DocumentParser,
@@ -1284,6 +1284,7 @@ def create_app(
         return MessageReferenceContext(
             reference=reference, before=text[left:start], after=text[end:right],
             has_earlier=left > 0, has_later=right < len(text),
+            citation_markers=citation_markers_in_range(text, start, end) if reference.role == "assistant" else [],
         )
 
     @app.post("/v1/search/messages/preview", response_model=MessageReference)

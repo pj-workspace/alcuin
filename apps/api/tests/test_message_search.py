@@ -260,7 +260,38 @@ def test_context_bounds_unicode_and_stops_at_nearest_credential(monkeypatch):
             preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
             assert result.status_code == preview.status_code == 200
             assert "no-store" in result.headers["cache-control"]
-            assert result.json() == dict(reference=preview.json(), before=before, after=after,
+            assert result.json() == dict(reference=preview.json(), before=before, after=after, citation_markers=[],
                                          has_earlier=len(left) > len(before), has_later=len(right) > len(after))
             assert preview.json()["excerpt"] == selected
             assert "ababa" not in result.text
+
+
+def test_context_returns_only_complete_assistant_citations_relative_to_the_selection():
+    with make_client() as client:
+        store = client.app.state.store
+        thread = store.create_thread("ws_demo", "agt_starter", "Sources", {})
+        before = "[[cite:before]] `"
+        prefix = "[[cite:code]]` 🚀见"
+        marker = "[[cite:s1]]"
+        selected = prefix + marker
+        text = before + selected + " [[cite:after]]"
+        run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], text)
+        store.finalize_assistant_message("ws_demo", run["id"], "completed", text, 1)
+        pointer = dict(thread_id=thread["id"], run_id=run["id"], role="assistant",
+                       start=len(before), end=len(before) + len(selected))
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        context = "/v1/search/messages/context"
+        assert client.post(context, json=pointer, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+        result = client.post(context, json=pointer, headers=headers)
+        assert result.status_code == 200
+        assert result.json()["reference"]["excerpt"] == selected
+        assert result.json()["citation_markers"] == [
+            {"start": len(prefix), "end": len(selected), "citation_id": "s1"},
+        ]
+        preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
+        assert preview.json() == result.json()["reference"]
+        assert "citation_markers" not in preview.json()
+        for change in [{"role": "user"}, {"end": pointer["end"] - 1}]:
+            response = client.post(context, json={**pointer, **change}, headers=headers)
+            assert response.status_code == 200
+            assert response.json()["citation_markers"] == []

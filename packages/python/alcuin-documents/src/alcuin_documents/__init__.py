@@ -12,6 +12,7 @@ from .parser import (
 from .export import (
     DOCX_MEDIA_TYPE,
     DocumentExportError,
+    citation_markers_in_range,
     export_artifact_docx,
     export_artifact_markdown,
     without_citation_markers,
@@ -20,6 +21,7 @@ from .export import (
 __all__ = [
     "DOCX_MEDIA_TYPE",
     "DocumentExportError",
+    "citation_markers_in_range",
     "export_artifact_docx",
     "export_artifact_markdown",
     "without_citation_markers",
