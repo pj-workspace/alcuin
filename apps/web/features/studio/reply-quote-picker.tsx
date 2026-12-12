@@ -7,10 +7,11 @@ import { sentenceSelection } from "./message-source-selection";
 import type { CitationSource } from "./citations/citation-model";
 import { replyPickerSource } from "./citations/portable-citations";
 import { answerQuoteLabel, type AnswerQuoteTarget } from "./reply-quote-context";
+import { passageLimit as replyQuoteLimit } from "./save-passage";
 import styles from "./reply-quote-picker.module.css";
 
 type Range = { start: number; end: number };
-export const replyQuoteLimit = 1200;
+export { replyQuoteLimit };
 
 function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?: Range): Range {
   const { text, offsets } = source;
@@ -34,10 +35,11 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep, fromAnswers, answer }: {
+export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep, fromAnswers, answer, save }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
   step?: "original" | "revised";
+  save?: boolean;
   fromAnswers?: boolean;
   answer?: AnswerQuoteTarget["mode"];
   taskStep?: string;
@@ -51,12 +53,13 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const source = useMemo(() => replyPickerSource(text, sources ?? [], zh), [text, sources, zh]);
   const rangeStart = initialRange?.start;
   const rangeEnd = initialRange?.end;
+  const requireSelection = !!(step || taskStep || save);
   const initial = useMemo(() => {
-    // Pair selection never pre-accepts a clipped prefix of a long reply.
-    if ((step || taskStep) && rangeStart === undefined && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
+    // Avoid preselecting a clipped prefix for a pair, task or saved passage.
+    if (requireSelection && rangeStart === undefined && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
     return initialSelection(source, rangeStart !== undefined && rangeEnd !== undefined
       ? { start: rangeStart, end: rangeEnd } : undefined);
-  }, [source, rangeStart, rangeEnd, step, taskStep]);
+  }, [source, rangeStart, rangeEnd, requireSelection]);
   const [selection, setSelection] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -140,19 +143,22 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
       await onConfirm({ start, end });
       close(true);
     } catch (reason) {
-      if (!closing.current && dialog.current) setError(reason instanceof Error && reason.message ? reason.message : zh ? "添加引用失败，请重试。" : "Could not add the quote. Try again.");
+      if (!closing.current && dialog.current) setError(reason instanceof Error && reason.message ? reason.message
+        : save ? (zh ? "收藏失败，请重试。" : "Couldn’t save the passage. Try again.")
+        : zh ? "添加引用失败，请重试。" : "Could not add the quote. Try again.");
     } finally {
       submitting.current = false;
       if (!closing.current && dialog.current) setBusy(false);
     }
   }
-  const title = fromAnswers && step === "original" ? (zh ? "选取较早的回复 · 1/2" : "Select from the earlier reply · 1/2")
+  const title = save ? (zh ? "收藏片段" : "Save passage")
+    : fromAnswers && step === "original" ? (zh ? "选取较早的回复 · 1/2" : "Select from the earlier reply · 1/2")
     : fromAnswers && step === "revised" ? (zh ? "选取较新的回复 · 2/2" : "Select from the later reply · 2/2")
     : step === "original" ? (zh ? "选取原回答片段 · 1/2" : "Select from the original reply · 1/2")
     : step === "revised" ? (zh ? "选取新回答片段 · 2/2" : "Select from the new reply · 2/2")
     : answer ? (zh ? "选择回答的依据" : "Choose a passage for your answer")
     : zh ? "引用回复片段" : "Quote a reply";
-  const action = step === "original" ? (zh ? "下一步" : "Next")
+  const action = save ? title : step === "original" ? (zh ? "下一步" : "Next")
     : step === "revised" ? (zh ? "引用这两段" : "Quote both")
     : answer ? answerQuoteLabel(answer, zh) : zh ? "添加引用" : "Add quote";
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
@@ -160,24 +166,28 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     onCancel={event => { event.preventDefault(); close(false); }}>
     <h2 id={id}>{title}</h2>
     {taskStep && <p className={styles.step}>{taskStep}</p>}
-    <p id={id + "-help"}>{zh ? "拖选或长按选取文字，也可用 Shift + 方向键调整。"
+    <p id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
+      {zh ? "拖选或长按选取文字，也可用 Shift + 方向键调整。"
       : "Drag or touch and hold to select. Adjust with Shift + arrow keys."}</p>
     <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
       aria-describedby={id + "-help"} />
     <div className={styles.selectionTools}>
     <button type="button" disabled={busy} onClick={selectSentence}>{zh ? "选中当前句" : "Select sentence"}</button>
-    <p role="status" data-invalid={!valid && !((step || taskStep) && !length)}>{(step || taskStep) && !length
+    <p role="status" data-invalid={!valid && !(requireSelection && !length)}>{requireSelection && !length
       ? (zh ? "请选择一段，最多 1,200 字" : "Select up to 1,200 characters")
       : rangeStart === 0 && rangeEnd === 0 && length === 0
       ? (zh ? "请在原文中重新选择要引用的文字。" : "Select the text to quote again in the reply source.")
       : start < 0 || end < 0 ? (zh ? "请完整选取字符或引用编号。" : "Select whole characters or citation numbers.")
-      : length > replyQuoteLimit ? (zh ? `已选 ${length} 字，请缩短至 1200 字以内。` : `${length} characters selected. Shorten the quote to 1,200.`)
+      : length > replyQuoteLimit ? (zh ? `已选 ${length} 字，请缩短至 1200 字以内。` : `${length} characters selected. Shorten the selection to 1,200.`)
       : zh ? `已选 ${length} / 1200 字` : `${length} / 1,200 characters selected`}</p>
     </div>
     {error && <p role="alert">{error}</p>}
     <footer>
       <button type="button" onClick={() => close(false)}>{zh ? "取消" : "Cancel"}</button>
-      <button type="button" disabled={!valid || busy} onClick={confirm}>{busy && step !== "original" ? (zh ? "正在添加…" : "Adding…") : action}</button>
+      <button type="button" disabled={!valid || busy} onClick={confirm}>
+        {busy && save ? (zh ? "正在收藏…" : "Saving…")
+          : busy && step !== "original" ? (zh ? "正在添加…" : "Adding…") : action}
+      </button>
     </footer>
   </dialog>;
 }

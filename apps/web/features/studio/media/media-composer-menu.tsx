@@ -1,6 +1,6 @@
 "use client";
 
-import { Blocks, BookOpen, Check, Globe, ImagePlus, ListChecks, Mic, Paperclip, Plus, type LucideIcon } from "lucide-react";
+import { Blocks, Bookmark, BookOpen, Check, Globe, ImagePlus, ListChecks, Mic, Paperclip, Plus, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import styles from "./composer-menu.module.css";
@@ -10,6 +10,7 @@ type ExtensionAction = { key: string; label: string; description: string };
 type Props = {
   contentAvailable: boolean;
   onWebSearch?: () => void;
+  onSavedPassages?: () => void;
   onAttach: () => void;
   onVoice: () => void;
   onCreateImage: () => void;
@@ -41,7 +42,7 @@ function Action({ icon: Icon, label, description, disabled, pressed, title, onCl
   </button>;
 }
 
-export function MediaComposerMenu({ contentAvailable, onWebSearch, onAttach, onVoice, onCreateImage,
+export function MediaComposerMenu({ contentAvailable, onWebSearch, onSavedPassages, onAttach, onVoice, onCreateImage,
   onPlan, plan, planBlocked, trigger, voiceAvailable, imageAvailable, imageTitle, imagePhase,
   contextDescription, onContext, extensions, onExtension }: Props) {
   const { locale, t } = useI18n();
@@ -126,6 +127,8 @@ export function MediaComposerMenu({ contentAvailable, onWebSearch, onAttach, onV
       {(contentAvailable || onWebSearch) && <div role="group" aria-label={zh ? "添加" : "Add"}>
         <div className={styles.groupLabel} aria-hidden>{zh ? "添加" : "Add"}</div>
         {contentAvailable && <Action icon={Paperclip} label={t("Attach files")} description={zh ? "从设备选择图片或文档" : "Choose images or documents"} onClick={() => choose(onAttach)} />}
+        {contentAvailable && onSavedPassages && <Action icon={Bookmark} label={zh ? "引用收藏" : "Quote saved passages"}
+          description={zh ? "把之前收藏的原话加入草稿" : "Add excerpts to this draft"} onClick={() => choose(onSavedPassages)} />}
         {onWebSearch && <Action icon={Globe} label={zh ? "查网页" : "Search the web"} description={zh ? "为这条消息查找公开来源" : "Find public sources for this message"} onClick={() => choose(onWebSearch)} />}
         {contentAvailable && voiceAvailable && <Action icon={Mic} label={zh ? "录音或转写音频" : "Record or transcribe audio"} description={zh ? "将音频转为草稿" : "Turn audio into a draft"} onClick={() => choose(onVoice)} />}
         {contentAvailable && imageAvailable && <Action icon={ImagePlus} label={zh ? "生成图片" : "Generate an image"} description={zh ? "根据描述绘图" : "Create an image from a description"} title={imageTitle} onClick={() => choose(onCreateImage)} />}

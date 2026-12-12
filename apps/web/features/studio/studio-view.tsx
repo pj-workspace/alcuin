@@ -169,7 +169,7 @@ export function StudioView({
   activeThreadTitle?: string;
   resumeChat?: { id: string; title: string };
   onPendingRequestsChange?: () => void;
-  onFindInChat: (scope: "thread") => void;
+  onFindInChat: (scope: "thread" | "saved", pickSaved?: boolean) => void;
   onBackToResults?: () => void;
   searchPosition?: ReadingPosition;
   onSearchPositionRestored: () => void;
@@ -1655,6 +1655,7 @@ export function StudioView({
               <div className="composer-tools">
                 <MediaComposerMenu
                   contentAvailable={!activeTask && !composerBlocked && !interrupting}
+                  onSavedPassages={messageStageEnabled ? () => onFindInChat("saved", true) : undefined}
                   plan={composerMode === "plan"} planBlocked={Boolean(draft.questionRevision || draft.webSource || attachmentController.items.length || selectedReference || hasUnresolvedRewrite || draft.passagePointer || hasCitations)}
                   onWebSearch={!activeTask && !interrupting && (!composerBlocked || writingDuringReply) ? editWebQuery : undefined}
                   contextDescription={locale === "zh" ? `${contextSkillCount} 个技能 · ${contextRuleCount} 条规则` : `${contextSkillCount} skills · ${contextRuleCount} rules`}

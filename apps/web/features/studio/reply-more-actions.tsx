@@ -116,7 +116,9 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
         {open && receiptThreadId && <ReplyRetryModel threadId={receiptThreadId} runId={runId} events={events} />}
         {canBranch && threadId && <ReplyBranchAction threadId={threadId} runId={runId} />}
         {canQuote && <ReplyQuoteAction threadId={threadId} runId={runId} text={text}
-          savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onCancel={closeAndFocus} />}
+          savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onReturnFocus={closeAndFocus} />}
+        {canQuote && !incomplete && <ReplyQuoteAction save threadId={threadId} runId={runId} text={text}
+          savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onReturnFocus={closeAndFocus} />}
         {open && saveThreadId && <ReplySaveAction key={JSON.stringify([saveThreadId, runId, locale])}
           threadId={saveThreadId} runId={runId} locale={locale} incomplete={incomplete} />}
         {speechButton}

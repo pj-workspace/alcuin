@@ -1,6 +1,6 @@
 "use client";
 
-import { Quote } from "lucide-react";
+import { Bookmark, Quote } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 
@@ -8,6 +8,7 @@ import { useI18n } from "@/shared/lib/i18n";
 import { markdownSourceRange } from "@/shared/lib/markdown-dom-range";
 import { answerQuoteLabel, ReplyQuoteSources, useQuoteDestination } from "./reply-quote-context";
 import { ReplyQuotePicker, replyQuoteLimit } from "./reply-quote-picker";
+import { savePassage, SavedPassageNotice } from "./save-passage-action";
 import styles from "./reply-quote-action.module.css";
 
 type QuoteRange = { start: number; end: number };
@@ -37,24 +38,29 @@ export function replySelectionRange(root: Element, text: string, chosen: Range):
 
 type ActionProps = {
   threadId: string; runId: string; text: string; taskStep?: string;
+  save?: boolean;
   defaultRange?: QuoteRange;
   savedRangeRef?: RefObject<QuoteRange | undefined>;
-  onOpen?(): void; onCancel?(): void;
+  onOpen?(): void; onReturnFocus?(): void;
 };
 
 export function ReplyQuoteAction(props: ActionProps) {
   const context = useQuoteDestination();
-  if (!context || context.threadId !== props.threadId) return null;
+  if (!context || context.threadId !== props.threadId || (props.save && "mode" in context)) return null;
   return <AvailableQuoteAction key={"mode" in context ? "answer" : "composer"} {...props} context={context} />;
 }
 
-function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaultRange, savedRangeRef, onOpen, onCancel }: ActionProps & {
+function AvailableQuoteAction({ text, runId, threadId, context, save, taskStep, defaultRange, savedRangeRef, onOpen, onReturnFocus }: ActionProps & {
   context: NonNullable<ReturnType<typeof useQuoteDestination>>;
 }) {
   const { locale } = useI18n();
   const answer = "mode" in context ? context.mode : undefined;
-  const label = answer ? answerQuoteLabel(answer, locale === "zh") : taskStep ? (locale === "zh" ? "引用追问" : "Quote and ask")
+  const label = save ? (locale === "zh" ? "收藏片段" : "Save passage")
+    : answer ? answerQuoteLabel(answer, locale === "zh")
+    : taskStep ? (locale === "zh" ? "引用追问" : "Quote and ask")
     : (locale === "zh" ? "引用回复" : "Quote reply");
+  const Icon = save ? Bookmark : Quote;
+  const [saved, setSaved] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const pointerRange = useRef<QuoteRange | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
@@ -65,12 +71,17 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaul
 
   function finish(added: boolean) {
     flushSync(() => setPicker(null));
+    if (save) {
+      setSaved(added);
+      onReturnFocus?.();
+      return;
+    }
     if (added) {
       if ("mode" in context) context.returnToAnswer();
       else context.focusComposer();
     }
     else if (taskStep) trigger.current?.focus({ preventScroll: true });
-    else onCancel?.();
+    else onReturnFocus?.();
   }
 
   async function confirm({ start, end }: QuoteRange) {
@@ -78,18 +89,20 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaul
     const expected = points.slice(start, end).join("");
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > points.length
       || end <= start || end - start > replyQuoteLimit || !expected.trim()) {
-      throw new Error(locale === "zh" ? "请重新选择要引用的原文。" : "Select the original text to quote again.");
+      throw new Error(locale === "zh" ? "请重新选择原文。" : "Select the original text again.");
     }
 
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    await context.add({ thread_id: threadId, run_id: runId, role: "assistant", start, end }, expected, controller.signal);
+    const pointer = { thread_id: threadId, run_id: runId, role: "assistant" as const, start, end };
+    if (save) await savePassage(pointer, expected, controller.signal, locale === "zh");
+    else await context.add(pointer, expected, controller.signal);
     controller.signal.throwIfAborted();
   }
 
   return <>
-    <button ref={trigger} data-reply-quote-trigger className={styles.quote} type="button" aria-label={label} title={label} aria-haspopup="dialog"
+    <button ref={trigger} data-reply-quote-trigger={save ? undefined : true} className={styles.quote} type="button" aria-label={label} title={label} aria-haspopup="dialog"
       onPointerDown={event => { pointerRange.current = selectedSourceRange(event.currentTarget, text); }}
       onClick={event => {
         const initialRange = event.detail ? pointerRange.current : selectedSourceRange(event.currentTarget, text);
@@ -99,9 +112,10 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaul
           sources: sources.filter(source => source.runId === runId) });
         onOpen?.();
       }}>
-      <Quote size={16} aria-hidden /><span>{label}</span>
+      <Icon size={16} aria-hidden /><span>{label}</span>
     </button>
-    {picker && createPortal(<ReplyQuotePicker text={text} taskStep={taskStep} answer={answer} {...picker}
+    {saved && <SavedPassageNotice setSaved={setSaved} />}
+    {picker && createPortal(<ReplyQuotePicker save={save} text={text} taskStep={taskStep} answer={answer} {...picker}
       onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
   </>;
 }

@@ -1,12 +1,13 @@
 "use client";
 
-import { Quote } from "lucide-react";
+import { Bookmark, LoaderCircle, Quote } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { answerQuoteLabel, useQuoteDestination } from "./reply-quote-context";
 import { replySelectionRange } from "./reply-quote-action";
 import type { ConversationTurn } from "./thread-session-reducer";
+import { savePassage, SavedPassageNotice } from "./save-passage-action";
 import styles from "./reply-selection-shortcut.module.css";
 
 type Sources = { turns: readonly ConversationTurn[] } | { stepReplies: ReadonlyMap<string, string> };
@@ -45,7 +46,7 @@ function readTarget(timeline: HTMLElement, sources: Sources): Target | null {
     r.width && r.height && r.bottom > topEdge && r.top < bottom && r.right > leftEdge && r.left < right);
   if (!rects.length) return null;
   const first = rects[0], last = rects[rects.length - 1];
-  const gap = 18, height = 44, width = 150;
+  const gap = 18, height = 44, width = inTask ? 150 : 196;
   const below = last.bottom + gap;
   const above = first.top - gap - height;
   if (below + height > bottom && above < topEdge) return null;
@@ -70,14 +71,17 @@ export function ReplySelectionShortcut({ timelineRef, ...sources }: Props) {
   const pending = useRef<AbortController | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"quote" | "save" | null>(null);
+  const [saveError, setSaveError] = useState("");
+  const [saved, setSaved] = useState(false);
 
   function clear() {
     pending.current?.abort();
     pending.current = null;
     current.current = null;
     setTarget(null);
-    setBusy(false);
+    setBusy(null);
+    setSaveError("");
     setError("");
   }
 
@@ -179,40 +183,60 @@ export function ReplySelectionShortcut({ timelineRef, ...sources }: Props) {
     };
   }, [context, timelineRef]);
 
-  async function quote() {
+  async function submit(action: "quote" | "save") {
     const active = current.current;
     if (!context || !active || pending.current || !timelineRef.current) return;
     if (!sameTarget(active, readTarget(timelineRef.current, latestSources.current))) { clear(); return; }
-    if (error) {
+    if (action === "quote" && error) {
       active.trigger.click();
       clear();
       return;
     }
     const controller = new AbortController();
     pending.current = controller;
-    setBusy(true);
+    setBusy(action);
+    setSaveError("");
     try {
-      await context.add({ thread_id: context.threadId, run_id: active.runId, role: "assistant", start: active.start, end: active.end },
-        active.expected, controller.signal);
+      const pointer = { thread_id: context.threadId, run_id: active.runId, role: "assistant" as const,
+        start: active.start, end: active.end };
+      if (action === "save") await savePassage(pointer, active.expected, controller.signal, zh);
+      else await context.add(pointer, active.expected, controller.signal);
       if (controller.signal.aborted) return;
       window.getSelection()?.removeAllRanges();
       clear();
-      if ("mode" in context) context.returnToAnswer();
+      if (action === "save") {
+        setSaved(true);
+        if (panel.current?.contains(document.activeElement)) {
+          active.source.closest<HTMLElement>(".agent-turn")?.focus({ preventScroll: true });
+        }
+      } else if ("mode" in context) context.returnToAnswer();
       else context.focusComposer();
     } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : (zh ? "未能核对原文。" : "Could not verify the quote."));
+      if (controller.signal.aborted) return;
+      if (action === "save") setSaveError(reason instanceof Error ? reason.message : zh ? "收藏失败，请重试。" : "Couldn’t save the passage. Try again.");
+      else setError(reason instanceof Error ? reason.message : (zh ? "未能核对原文。" : "Could not verify the quote."));
     } finally {
-      if (pending.current === controller) { pending.current = null; setBusy(false); }
+      if (pending.current === controller) { pending.current = null; setBusy(null); }
     }
   }
 
-  if (!context || !target) return null;
-  return createPortal(<div ref={panel} className={styles.shortcut} style={{ top: target.top, left: target.left }}>
-    <button type="button" ref={button} aria-disabled={busy} onPointerDown={event => event.preventDefault()} onClick={quote}>
-      <Quote size={15} aria-hidden />{busy ? (zh ? "正在核对…" : "Verifying…") :
-        error ? (zh ? "重新选择原文" : "Review quote") : "mode" in context ? answerQuoteLabel(context.mode, zh)
-          : (zh ? "引用选段" : "Quote selection")}
-    </button>
-    {error && <span role="alert">{error}</span>}
-  </div>, document.body);
+  if (!context) return null;
+  const canSave = "turns" in sources && !("mode" in context);
+  const label = busy === "save" ? (zh ? "正在收藏…" : "Saving…") : (zh ? "收藏片段" : "Save passage");
+  const Icon = busy === "save" ? LoaderCircle : Bookmark;
+  return <>
+    {saved && <SavedPassageNotice setSaved={setSaved} />}
+    {target && createPortal(<div ref={panel} className={styles.shortcut} style={{ top: target.top, left: target.left }}>
+      <button type="button" ref={button} aria-disabled={!!busy} onPointerDown={event => event.preventDefault()} onClick={() => submit("quote")}>
+        <Quote size={15} aria-hidden />{busy === "quote" ? (zh ? "正在核对…" : "Verifying…") :
+          error ? (zh ? "重新选择原文" : "Review quote") : "mode" in context ? answerQuoteLabel(context.mode, zh)
+            : (zh ? "引用选段" : "Quote selection")}
+      </button>
+      {canSave && <button type="button" className={styles.bookmark} title={label} aria-label={label}
+        aria-disabled={!!busy} aria-busy={busy === "save"} onPointerDown={event => event.preventDefault()} onClick={() => submit("save")}>
+        <Icon size={16} aria-hidden />
+      </button>}
+      {(saveError || error) && <span role="alert">{saveError || error}</span>}
+    </div>, document.body)}
+  </>;
 }

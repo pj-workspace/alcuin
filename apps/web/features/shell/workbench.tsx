@@ -619,11 +619,12 @@ export function Workbench({ surface }: { surface: Surface }) {
             searchPanel.fromFind ? document.querySelector<HTMLElement>("[data-find-in-chat]") : null;
           launcher?.focus({ preventScroll: true });
         } : undefined}
-        activeThreadId={searchPanel.threadId} initialScope={searchPanel.scope} initialQuery={searchPanel.query} initialSelectedKey={searchPanel.selectedKey}
+        activeThreadId={searchPanel.threadId} initialScope={searchPanel.scope} initialQuery={searchPanel.query}
+        initialSelectedKey={searchPanel.selectedKey} initialSavedDepth={searchPanel.savedDepth} initialPicking={searchPanel.pickSaved}
         pages={nav} threads={data?.threads ?? []} onClose={closeSearch} onPage={navigate} onThread={selectThread}
-        onMessage={(hit, query, scope, selectedKey) => {
+        onMessage={(hit, query, scope, selectedKey, savedDepth) => {
           if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
-          followSearch(hit, query, scope, selectedKey);
+          followSearch(hit, query, scope, selectedKey, savedDepth);
         }}
       />}
 
