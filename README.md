@@ -232,6 +232,10 @@ Choose **More → Save reply** under a saved answer to download it as Word or Ma
 
 To follow up on a specific passage, select text in a completed reply and choose **Quote selection**. You can also open **More → Quote reply** beneath the answer to select a sentence with the keyboard or adjust a longer passage. The quote stays in your draft until you send your question. Its source link takes you back to the original words.
 
+If a reply gets a detail wrong, select the words and choose **Correct passage**. You can also select them under **More → Quote reply**. If Saturday and Sunday both say “2 pm”, select the second “2 pm” and check the highlight next to Sunday. Describe the change, then choose **Correct and reply**. This sends a separate request and leaves your message draft in place. Select up to 1,200 characters and describe the change in up to 2,000 characters.
+
+The original reply stays in the conversation. Expand the quoted passage above your correction to return to the exact words. When the new reply is ready, choose **Compare replies** to review what actually changed and inspect each reply’s sources. On a phone, switch between **Original reply** and **New reply**.
+
 To keep an exact passage for later, select text in a completed reply and choose the bookmark icon, or choose **More → Save passage**. Bookmarks are shared with operators in this workspace. **Search → Saved** finds passages by the original words or conversation title. Open one to see the exact selection in context, then choose **Back to search results** to return. Removing a bookmark leaves the conversation and existing drafts intact.
 
 To reuse saved words in another chat, choose **+ → Quote saved passages**. Choose up to four excerpts and select **Add to draft**. You can review the original sources before sending. Saving or selecting a passage never sends a message.

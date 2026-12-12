@@ -670,6 +670,26 @@ When the assistant has changed, Studio resolves the conversation's original
 model binding before offering alternatives. An unavailable binding can be
 retried without resending the question.
 
+**Correct passage** creates a new Run in the same Thread. The operator sends
+`input` (1–2,000 characters) and `corrects_reply` (SDK `correctsReply`) with
+`thread_id`, `run_id`, `role: "assistant"`, `start`, `end` and `excerpt`.
+The half-open range counts Unicode code points in the saved reply, up to
+1,200 characters. The server resolves the selected text and checks the
+completed source again under the Thread lock. Task steps, embedded turns,
+explicit tool requests and combinations with other actions or materials
+are ineligible. An unavailable passage returns HTTP 422 with code
+`reply_correction_unavailable` before a new message is stored.
+
+The new user Message contains the instruction, a `reply_correction` part
+pointing to the original Run and a server-resolved `message_reference`.
+Threads with corrections require a workspace operator. The model receives
+the selected words and as much surrounding text as the context budget allows,
+even after history compaction. This reference carries no action authority.
+Its conversation citation identifies what the assistant previously said.
+Claims in the revised reply still require their own evidence. Studio uses
+the saved range to reopen the exact occurrence and the Run ID to compare
+the two replies. Both Messages remain intact.
+
 **Compare replies** pairs completed replies by the persisted original Run ID
 within the current Thread. Each pane reads the model and effort from its own
 execution record and resolves citations against its own Run. Matching citation

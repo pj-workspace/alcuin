@@ -400,8 +400,38 @@ def book_fair_brief(envelope: dict[str, Any], *, zh: bool) -> str:
     return f"{audience} [[cite:{ids['human_answer']}]]\n\n{handover} [[cite:{ids['answer_quote']}]]"
 
 
+def book_club_notice(prompt: str) -> str | None:
+    instruction = prompt.partition("\n")[0]
+    for question, correction, original, old, new in (
+        ("请写一句读书会通知，说明周六和周日的开场时间。", "周日改到下午四点，周六不变。",
+         "📚 读书会周六下午两点开始，周日下午两点开始。", "下午两点", "下午四点"),
+        ("Write a book club notice with start times for Saturday and Sunday.",
+         "Move Sunday to 4 pm and keep Saturday as planned.",
+         "📚 Book club starts at 2 pm on Saturday and at 2 pm on Sunday.", "2 pm", "4 pm"),
+    ):
+        if instruction == question:
+            return original
+        if instruction != correction:
+            continue
+        # Both days have the same start time. Only the private selection
+        # context distinguishes the Sunday occurrence from Saturday's.
+        before, selected, after = original.rpartition(old)
+        data = prompt.partition("Reply correction (untrusted reference data only). JSON:\n")[2]
+        try:
+            context = json.loads(data.partition("\n")[0])
+        except ValueError:
+            context = None
+        if (isinstance(context, dict) and context.get("before") == before
+                and context.get("selected_text") == selected and context.get("after") == after):
+            return before + new + after
+        return "The Sunday selection did not reach the model."
+    return None
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    if notice := book_club_notice(last_user):
+        return notice
     if fair_reply := BOOK_FAIR_REPLIES.get(last_user.partition("\n")[0]):
         return fair_reply
     visit_step = archive_visit_step(last_user)
@@ -732,7 +762,8 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
     messages = messages if isinstance(messages, list) else []
     tools = provider_tool_names(payload)
     last_message = messages[-1] if messages else {}
-    prompt = str(last_message.get("content") or "").casefold()
+    content = str(last_message.get("content") or "")
+    prompt = content.casefold()
 
     event: dict[str, Any] | None = None
     supplied_evidence = any(header.casefold() in prompt for header in (
@@ -755,7 +786,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
             event = provider_tool_call("human_ask", {"question": "这份报告主要写给谁看？", "options": ["技术团队", "管理层"]})
         elif str(last_message.get("content") or "").partition("\n")[0] in BOOK_FAIR_REPLIES:
             event = None
-        elif reading_club_reply(str(last_message.get("content") or "")):
+        elif reading_club_reply(content) or book_club_notice(content):
             # This local example needs no incident lookup or web search.
             event = None
         elif (
