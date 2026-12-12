@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowRightLeft } from "lucide-react";
+import type { MessageCorrectionHit } from "@alcuin/contracts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { alcuinApi } from "@/shared/lib/api";
@@ -17,9 +18,9 @@ export type CorrectionDraft = {
   onReplaced: (focusKey: string) => void;
 };
 
-type Props = { draft: CorrectionDraft; record: ReplyCorrectionRecord; onReplaced: (focusKey: string) => void };
+type Props = { draft: CorrectionDraft; record: ReplyCorrectionRecord; external?: MessageCorrectionHit; onReplaced: (focusKey: string) => void };
 
-export function ReplaceCorrectedQuote({ draft, record, onReplaced }: Props) {
+export function ReplaceCorrectedQuote({ draft, record, external, onReplaced }: Props) {
   const zh = useI18n().locale === "zh";
   const { draftKey, item } = draft;
   const { revised } = record;
@@ -33,7 +34,8 @@ export function ReplaceCorrectedQuote({ draft, record, onReplaced }: Props) {
   const request = useRef<AbortController | null>(null);
   const sources = useMemo(() => trigger
     ? collectCitationSources(events.filter(event => event.run_id === runId)) : [], [trigger, events, runId]);
-  const available = !!item.snapshot && role === "assistant" && draftThreadId(draftKey) === thread_id &&
+  const available = !!item.snapshot && role === "assistant" && record.reference.thread_id === thread_id &&
+    (external ? external.run_id === runId : draftThreadId(draftKey) === thread_id) &&
     canCorrectReply(revised) && revised.replyCorrectionRunId === run_id && !!runId && runId !== run_id;
   useLayoutEffect(() => () => request.current?.abort(), [available, draftKey, item, runId, assistantText]);
   if (!available) return null;
@@ -58,13 +60,17 @@ export function ReplaceCorrectedQuote({ draft, record, onReplaced }: Props) {
     const controller = new AbortController();
     request.current = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
-    const part = await alcuinApi.previewMessageReference(pointer, signal).catch(() => null);
-    if (!part || signal.aborted) throw new Error(zh ? "原文核对未完成，可以重试。" : "Couldn’t verify the passage. Try again.");
+    // The source conversation can change in a different tab while the picker is open.
+    const [part, lookup] = await Promise.all([
+      alcuinApi.previewMessageReference(pointer, signal).catch(() => null),
+      external ? alcuinApi.listMessageCorrections(item.pointer, signal).catch(() => null) : null,
+    ]);
+    if (!part || signal.aborted || (external && !lookup)) throw new Error(zh ? "原文核对未完成，可以重试。" : "Couldn’t verify the passage. Try again.");
     if (messagePointerKey(part) !== key || part.excerpt !== expected || part.type !== "message_reference" ||
         typeof part.thread_title !== "string" || !Number.isFinite(Date.parse(part.created_at))) throw new Error(invalid);
     checkDraft();
-    if (!composerDrafts.replaceMessage(draftKey, item, part, "correction")) {
-      throw new Error(zh ? "无法保存草稿，原引用已保留。" : "Couldn’t save the draft. The original quote was kept.");
+    if (!composerDrafts.replaceMessage(draftKey, item, part, external && lookup ? { lookup, hit: external } : "correction")) {
+      throw new Error(zh ? "无法更新草稿，原引用已保留。" : "Couldn’t update the draft. The original quote was kept.");
     }
     // Publishing the new row may immediately unmount the picker and its close timer.
     onReplaced(key);

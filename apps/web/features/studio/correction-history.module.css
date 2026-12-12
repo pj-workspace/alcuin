@@ -67,6 +67,23 @@ button.entry[data-draft] {
 .sheet h2 { margin: 0; font: 590 17px/1.5 var(--font-ui); }
 .sheet header button { width: 40px; height: 40px; margin: 0 -10px 0 auto; color: var(--muted); }
 .hint { margin: 12px var(--gutter) 0; font-size: 14px; color: var(--muted); }
+.source, .pager, .pending { display: flex; align-items: center; gap: 7px; }
+.source { margin: 14px var(--gutter) 0; font-size: 14px; color: var(--muted); }
+.source strong { font-weight: 550; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.source + .hint { margin-top: 5px; }
+.pager { flex: none; gap: 1px; margin-inline: auto -9px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pager button { min-width: 36px; }
+.pager button:disabled { opacity: .35; cursor: default; }
+.pending {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 0 var(--gutter);
+  padding-block: 16px;
+  min-height: min(14dvh, 120px);
+  color: var(--muted);
+  font-size: 14px;
+}
+.dialog .pending button { color: var(--ultramarine); }
 .sheet ol {
   list-style: none;
   padding: 18px var(--gutter) 15px;
@@ -123,7 +140,7 @@ button.entry[data-draft] {
 .sheet ins { background: color-mix(in srgb, var(--success) 18%, transparent); text-decoration: none; font-weight: 550; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; margin: 2px -9px 0; }
 .actions a { color: var(--muted); }
-.actions a + button { margin-inline-start: auto; color: var(--ultramarine); background: var(--ultramarine-soft); }
+.actions :is(a, button) + button { margin-inline-start: auto; color: var(--ultramarine); background: var(--ultramarine-soft); }
 @media (hover: hover) {
   button.entry:hover, .dialog :is(button, a):hover { color: var(--ultramarine); background: var(--panel-hover); }
 }
@@ -137,10 +154,16 @@ button.entry[data-draft] {
   .sheet ol { padding-block: 15px max(12px, env(safe-area-inset-bottom)); }
   .sheet li { padding-inline-start: 19px; }
   .actions a + button { width: 100%; margin-inline: 8px; }
+  .actions:has(button + button) { gap: 8px; margin: 12px 0 4px; }
+  .actions:has(button + button) button { flex: 1 1 110px; padding-inline: 5px; }
+  .actions:has(button + button) button:first-child { background: var(--panel); }
+  .pager button { min-width: 44px; }
 }
 @media (max-height: 450px) {
   .sheet { max-height: 96dvh; }
   .sheet header { padding-block: 2px; }
+  .source { margin-top: 4px; }
+  .source + .hint { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .entry, .dialog :is(a, button) { transition: color 150ms ease, background-color 150ms ease, transform 150ms var(--ease-out); }
@@ -148,6 +171,10 @@ button.entry[data-draft] {
   .entry:hover svg:last-child { transform: translateX(2px); }
   .entry:active, .dialog :is(button, a):active { transform: scale(.97); }
   .entry, .sheet li { animation: reveal 180ms var(--ease-out) backwards; }
+  .pending span:only-child { animation: waiting 1.2s ease-in-out infinite alternate; }
+  .change ins { animation: highlight 210ms 85ms var(--ease-out) backwards; }
+  @keyframes highlight { from { background-color: transparent; } }
+  @keyframes waiting { to { opacity: .6; } }
   .sheet li:nth-child(2) { animation-delay: 35ms; }
   .sheet li:nth-child(n+3) { animation-delay: 60ms; }
   @keyframes reveal { from { opacity: 0; transform: translateY(4px); } }

@@ -9,6 +9,7 @@ import { useAttachmentDialog } from "./attachments/use-attachment-dialog";
 import motion from "./attachments/attachment-dialog-motion.module.css";
 import { CitationResponse } from "./citations";
 import { CitationFollowupContext } from "./citations/citation-followup";
+import { CitationThreadContext } from "./citations/citation-document";
 import { CitationNavigationContext } from "./citations/citation-navigation";
 import { ReplyQuoteAction } from "./reply-quote-action";
 import { ReplyQuoteContext } from "./reply-quote-context";
@@ -41,8 +42,9 @@ export function CompareReplies(props: Comparison) {
   </>;
 }
 
-export function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy, clarification, onBackToCorrections }: Comparison & {
+export function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy, clarification, onBackToCorrections, external = false }: Comparison & {
   trigger: HTMLButtonElement; title: string; onClose(): void;
+  external?: boolean;
   onBackToCorrections?: () => void;
   clarification?: { question: string; answers: [string, string]; onBack(): void };
 }) {
@@ -64,8 +66,13 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
     if (!change.after.text) setSelected(0);
     differences.setIndex(position);
   }
-  const quote = useContext(ReplyQuoteContext);
-  const citation = useContext(CitationFollowupContext);
+  const activeQuote = useContext(ReplyQuoteContext);
+  const activeCitation = useContext(CitationFollowupContext);
+  const citationThread = useContext(CitationThreadContext);
+  // Outside the source chat the only edit is replacing the draft row
+  // under review. Do not attach private answers to a different chat.
+  const quote = external ? null : activeQuote;
+  const citation = external ? null : activeCitation;
   const labels = replyPairLabels(!!clarification, zh);
   const goBack = onBackToCorrections ?? clarification?.onBack;
   const back = onBackToCorrections ? (zh ? "返回更正记录" : "Back to correction history")
@@ -151,14 +158,16 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
       </div>
       <div className={styles.pair} ref={pair}>
         <CitationNavigationContext.Provider value={null}>
-          <CitationFollowupContext.Provider value={citation && { ...citation, focusComposer: () => returnToDraft(citation.focusComposer) }}>
-            <ReplyQuoteContext.Provider value={quote && { ...quote, focusComposer: () => returnToDraft(quote.focusComposer) }}>
-              {[original, revised].map((turn, index) => turn.runId && <ReplyPane key={turn.runId}
-                turn={turn} runId={turn.runId} threadId={threadId} label={labels[index]} selected={selected === index}
-                showPromptLabel={Boolean(original.replyCorrectionRunId || revised.replyCorrectionRunId)}
-                clarification={clarification?.answers[index]} id={id + "-pane-" + index} onCopy={onCopy} />)}
-            </ReplyQuoteContext.Provider>
-          </CitationFollowupContext.Provider>
+          <CitationThreadContext.Provider value={external ? null : citationThread}>
+            <CitationFollowupContext.Provider value={citation ? { ...citation, focusComposer: () => returnToDraft(citation.focusComposer) } : null}>
+              <ReplyQuoteContext.Provider value={quote ? { ...quote, focusComposer: () => returnToDraft(quote.focusComposer) } : null}>
+                {[original, revised].map((turn, index) => turn.runId && <ReplyPane key={turn.runId}
+                  turn={turn} external={external} runId={turn.runId} threadId={threadId} label={labels[index]} selected={selected === index}
+                  showPromptLabel={!!turn.input && Boolean(original.replyCorrectionRunId || revised.replyCorrectionRunId)}
+                  clarification={clarification?.answers[index]} id={id + "-pane-" + index} onCopy={onCopy} />)}
+              </ReplyQuoteContext.Provider>
+            </CitationFollowupContext.Provider>
+          </CitationThreadContext.Provider>
         </CitationNavigationContext.Provider>
       </div>
       {quote?.threadId === threadId && original.runId && revised.runId &&
@@ -172,14 +181,15 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
   </dialog>;
 }
 
-function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarification, showPromptLabel }: {
+function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarification, showPromptLabel, external }: {
   turn: ConversationTurn; threadId: string; runId: string; label: string;
+  external: boolean;
   showPromptLabel: boolean;
   clarification?: string;
   selected: boolean; id: string; onCopy: Comparison["onCopy"];
 }) {
   const zh = useI18n().locale === "zh";
-  const { catalog, receipt, failed, retry } = useReplyModelReceipt(threadId, runId, turn.events, true);
+  const { catalog, receipt, failed, retry } = useReplyModelReceipt(threadId, runId, turn.events, !external);
   const model = receipt?.kind === "provider" && catalog?.models.find(item =>
     item.model === receipt.model && item.provider === receipt.provider);
   let modelLabel = zh ? "模型未记录" : "Model not recorded";
@@ -198,15 +208,15 @@ function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarifi
       {receipt && <span title={modelLabel}>{modelLabel}</span>}
       {effort && <span className={styles.effort}>{zh ? "推理" : "Reasoning"} · {effort}</span>}
       {failed && <button type="button" onClick={retry}>{zh ? "重试读取模型" : "Retry loading model"}</button>}
-      <Link href={{ pathname: "/studio", query: { thread: threadId, run: runId, speaker: "assistant" } }}
-        scroll={false} aria-label={jump} title={jump}><ArrowUpRight size={16} aria-hidden /></Link>
+      {!external && <Link href={{ pathname: "/studio", query: { thread: threadId, run: runId, speaker: "assistant" } }}
+        scroll={false} aria-label={jump} title={jump}><ArrowUpRight size={16} aria-hidden /></Link>}
     </header>
     <div className={styles.reading} data-comparison-reading="" tabIndex={0} aria-label={label}>
       {clarification && <span className={styles.speaker}>{zh ? "你的回答" : "Your answer"}</span>}
       {!clarification && showPromptLabel && <span className={styles.speaker}>
         {turn.replyCorrectionRunId ? (zh ? "你的更正" : "Your correction") : (zh ? "你的提问" : "Your question")}
       </span>}
-      <p className={styles.question} dir="auto">{clarification ?? turn.input}</p>
+      {(clarification || turn.input) && <p className={styles.question} dir="auto">{clarification ?? turn.input}</p>}
       {clarification && <span className={styles.speaker}>{zh ? "AI 回复" : "AI reply"}</span>}
       <CitationResponse content={turn.assistantText} events={turn.events} runId={runId} withSourcePositions
         onCopy={onCopy} extraAction={<ReplyQuoteAction threadId={threadId} runId={runId} text={turn.assistantText} />} />
