@@ -121,6 +121,8 @@ export interface CitationPassage {
 export interface FollowupMessagePart {
   type: "followup";
   run_id: string;
+  /** Omitted for the original stop-and-send action. */
+  delivery?: "after_reply";
 }
 
 /** Search terms chosen by the user for this turn. */

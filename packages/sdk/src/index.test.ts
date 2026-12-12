@@ -43,10 +43,18 @@ test("ordinary chat sends a predecessor only for an explicit follow-up", async (
   await client.createRun("thread", "First question");
   await client.createRun("thread", "New direction", [], { followupToRunId: "previous" });
   await client.createRun("thread", "Revised question", [], { revisesRunId: "origin" });
+  await client.createRun("thread", "Compare those two", [], {
+    followupToRunId: "completed", followupDelivery: "after_reply",
+  });
   assert.equal("revises_run_id" in bodies[0]!, false);
   assert.deepEqual(bodies[2], { input: "Revised question", attachment_ids: [], revises_run_id: "origin" });
   assert.equal("followup_to_run_id" in bodies[0]!, false);
   assert.equal(bodies[1]!.followup_to_run_id, "previous");
+  assert.equal("followup_delivery" in bodies[0]!, false);
+  assert.equal("followup_delivery" in bodies[1]!, false);
+  assert.deepEqual(bodies[3], {
+    input: "Compare those two", attachment_ids: [], followup_to_run_id: "completed", followup_delivery: "after_reply",
+  });
 });
 
 test("answer updates send just the original receipt pointer and the new answer", async () => {

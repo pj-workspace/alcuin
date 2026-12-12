@@ -112,6 +112,8 @@ export interface CreateRunOptions {
   webQuery?: string;
   /** Send only if this is still the thread's most recent, settled reply. */
   followupToRunId?: string;
+  /** Require a successful predecessor. Submit only after the reply has finished. */
+  followupDelivery?: "after_reply";
   revisesRunId?: string;
   /** Replace the answer to a recorded clarification for future context in this thread. */
   updatesAnswer?: CitationReferencePointer;
@@ -412,6 +414,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         ...(runOptions.revisesRunId === undefined ? {} : { revises_run_id: runOptions.revisesRunId }),
         ...(runOptions.updatesAnswer === undefined ? {} : { updates_answer: citationPointer(runOptions.updatesAnswer) }),
         ...(runOptions.followupToRunId === undefined ? {} : { followup_to_run_id: runOptions.followupToRunId }),
+        ...(runOptions.followupDelivery === undefined ? {} : { followup_delivery: runOptions.followupDelivery }),
         ...(runOptions.artifactReferences === undefined ? {} : {
           artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version, selection }) => ({
             artifact_id, expected_version,
