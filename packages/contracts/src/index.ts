@@ -606,6 +606,8 @@ export interface MessageReferenceContext {
   has_later: boolean;
   /** Half-open Unicode code point offsets within reference.excerpt, scoped to its source run. */
   citation_markers?: { start: number; end: number; citation_id: string }[];
+  /** Complete assistant prose markers, with half-open code point offsets in before + reference.excerpt + after. */
+  context_markers?: MessageReferencePart["citation_markers"];
 }
 
 export interface MessageSearchHit extends MessageReferencePointer {

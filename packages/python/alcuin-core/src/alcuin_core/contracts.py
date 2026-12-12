@@ -180,7 +180,7 @@ class QuestionRevision(StrictModel):
 
 
 class MessageCitationMarker(StrictModel):
-    """Half-open Unicode code point offsets relative to the selected excerpt."""
+    """Half-open Unicode code point offsets relative to the containing excerpt or reading window."""
 
     start: int = Field(ge=0, strict=True)
     end: int = Field(gt=0, strict=True)
@@ -214,6 +214,9 @@ class MessageReferenceContext(StrictModel):
     has_earlier: bool
     has_later: bool
     citation_markers: list[MessageCitationMarker] = Field(default_factory=list)
+    context_markers: list[MessageCitationMarker] = Field(
+        default_factory=list, description="Unicode code point spans within before + reference.excerpt + after.",
+    )
 
 
 class MessageSearchResult(StrictModel):

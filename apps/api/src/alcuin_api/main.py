@@ -137,6 +137,7 @@ from .knowledge_wiring import (
     knowledge_tool_definition,
 )
 from .mcp_gateway import MCPGateway
+from .message_context import build_message_context
 from .openapi_gateway import OpenAPIGateway
 from .plugin_install import (
     PLUGIN_INSPECTION_POLICY_REVISION,
@@ -1273,23 +1274,7 @@ def create_app(
         scope.require("run:read")
         response.headers["Cache-Control"] = "private, no-store"
         reference, text, secrets = resolve_message_source(scope, payload)
-        start, end = reference.start, reference.end
-        left, right = max(0, start - 800), min(len(text), end + 800)
-        for secret in secrets:
-            if not secret:
-                continue
-            # Include occurrences straddling the outer edge of the display window.
-            last = text.rfind(secret, max(0, left - len(secret) + 1), start)
-            if last >= 0:
-                left = max(left, last + len(secret))
-            first = text.find(secret, end, right + len(secret) - 1)
-            if first >= 0:
-                right = min(right, first)
-        return MessageReferenceContext(
-            reference=reference, before=text[left:start], after=text[end:right],
-            has_earlier=left > 0, has_later=right < len(text),
-            citation_markers=citation_markers_in_range(text, start, end) if reference.role == "assistant" else [],
-        )
+        return build_message_context(reference, text, secrets)
 
     @app.post("/v1/search/messages/preview", response_model=MessageReference)
     def preview_message_reference(
