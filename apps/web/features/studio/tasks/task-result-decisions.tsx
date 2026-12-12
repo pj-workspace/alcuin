@@ -69,8 +69,8 @@ function Decision({ entry }: { entry: ResultDecision }) {
 
 export function ResultDecisions({ groups, onView, onClose }: {
   groups: ReturnType<typeof resultDecisionGroups>;
-  onView: (step: StepResult, trigger: HTMLButtonElement) => void;
-  onClose: () => void;
+  onView?: (step: StepResult, trigger: HTMLButtonElement) => void;
+  onClose?: () => void;
 }) {
   const zh = useI18n().locale === "zh";
   const [state, setState] = useState<"unread" | "open" | "closed">("unread");
@@ -85,7 +85,7 @@ export function ResultDecisions({ groups, onView, onClose }: {
   const open = state === "open";
   function close() {
     setState("closed");
-    onClose();
+    onClose?.();
     toggle.current?.focus({ preventScroll: true });
     toggle.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
@@ -105,12 +105,12 @@ export function ResultDecisions({ groups, onView, onClose }: {
         {state !== "unread" && groups.map(({ step, entries }) => {
           const ordinal = zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`;
           return <section key={step.id} className={styles.step} data-decision-step={step.id}>
-            <button type="button" className={styles.jump} data-view-step-reply=""
+            {onView && <button type="button" className={styles.jump} data-view-step-reply=""
               aria-label={`${ordinal} · ${step.title} · ${zh ? "查看回复" : "View reply"}`}
               onClick={event => onView(step, event.currentTarget)}>
               <span>{ordinal}</span><strong>{step.title}</strong>
               <span className={styles.view}>{zh ? "查看回复" : "View reply"}<ArrowDownRight size={14} aria-hidden /></span>
-            </button>
+            </button>}
             {entries.map(entry => <Decision key={entry.kind + entry.id} entry={entry} />)}
           </section>;
         })}

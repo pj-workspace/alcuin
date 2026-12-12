@@ -15,7 +15,7 @@ import { ReplySelectionShortcut } from "../reply-selection-shortcut";
 import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-list";
 import { guidanceForTask } from "./task-guidance";
 import { taskCopy } from "./task-copy";
-import { guidanceMatchesReply, matchesStepReply, resultDecisionGroups, taskResultModel, type StepResult } from "./task-result-model";
+import { availableStepReplies, guidanceMatchesReply, matchesStepReply, resultDecisionGroups, taskResultModel, type StepResult } from "./task-result-model";
 import { ResultDecisions } from "./task-result-decisions";
 import decisionStyles from "./task-result-decisions.module.css";
 import { quotedResultStep, resultQuoteSelection, type ResultQuoteLanding } from "./task-result-quote";
@@ -28,7 +28,7 @@ const copyReply = (text: string) => navigator.clipboard.writeText(text);
 function StepMarkdown({ content, runId, hasSources = false }: { content: string; runId?: string | null; hasSources?: boolean }) {
   if (!hasSources && !hasCitationReferences(content)) return <MarkdownContent content={content} variant="artifact" />;
   return <CitationResponse key={runId ?? "unattributed"} content={content} events={noEvents} runId={runId}
-    preloadSources={Boolean(runId)} variant="artifact" />;
+    preloadSources={Boolean(runId)} variant="step" />;
 }
 
 type ReadingProps = {
@@ -102,20 +102,21 @@ function StepReply({ task, step, text, onLoaded, quoteLanding, onBack, primary, 
     {fromGuidance && <h3 dir="auto">{step.title}</h3>}
     <StepInstructions task={task} step={step} fromGuidance={fromGuidance} />
     {selection && text && <ResultQuoteLocation selection={selection} text={text} />}
-    {text ? <CitationResponse content={text} events={noEvents} runId={runId} variant="artifact" withSourcePositions
+    {text ? <CitationResponse content={text} events={noEvents} runId={runId} variant="step" withSourcePositions
       preloadSources={step.hasSources || hasCitationReferences(text)} onCopy={copyReply}
       extraAction={<ReplyQuoteAction threadId={task.thread_id} runId={runId} text={text} taskStep={stepName}
         defaultRange={selection?.range} />} />
       : <>
         <div role="status" className="task-reply-loading">
           {failed ? <>
-            {zh ? "暂时只能显示摘要" : "Only the preview is available"}
+            {content ? (zh ? "暂时只能显示摘要" : "Only the preview is available")
+              : (zh ? "暂时无法核对这一步的回复。" : "Couldn’t verify this reply.")}
             <button type="button" onClick={() => setFailed(false)}>
               <RotateCw size={14} aria-hidden />{zh ? "重试加载全文" : "Retry full reply"}
             </button>
           </> : <><LoaderCircle size={15} aria-hidden />{zh ? "正在读取完整回复…" : "Loading full reply…"}</>}
         </div>
-        <StepMarkdown content={step.content} runId={runId} hasSources={step.hasSources} />
+        {content && <StepMarkdown content={content} runId={runId} hasSources={step.hasSources} />}
       </>}
   </div>;
 }
@@ -137,8 +138,9 @@ function StepReading({ expanded, onToggle, ...props }: ReadingProps & { expanded
 }
 
 type TaskResultProps = { task: Task } & (
-  | (TaskDocumentListProps & { quoteLanding?: never; fromGuidance?: { id: string; onBack: () => void } })
-  | { quoteLanding: ResultQuoteLanding; fromGuidance?: never }
+  | (TaskDocumentListProps & { quoteLanding?: never; reviewing?: never; fromGuidance?: { id: string; onBack: () => void } })
+  | { quoteLanding: ResultQuoteLanding; fromGuidance?: never; reviewing?: never }
+  | { reviewing: StepResult; quoteLanding?: never; fromGuidance?: never }
 );
 
 function scrollToRecord(target: Element, inset: number) {
@@ -151,22 +153,22 @@ function scrollToRecord(target: Element, inset: number) {
 }
 
 export function TaskResult(props: TaskResultProps) {
-  const { task, quoteLanding } = props;
+  const { task, quoteLanding, reviewing } = props;
   const { locale } = useI18n();
   const copy = taskCopy(locale);
   const surface = useRef<HTMLElement>(null);
   const guidanceId = props.fromGuidance?.id;
   const display = useMemo(() => {
-    const model = taskResultModel(task);
-    if (model && guidanceId) {
+    if (reviewing || guidanceId) {
       const item = guidanceForTask(task).find(note => note.id === guidanceId);
-      const source = item && [model.source, ...model.steps].find(reply => reply && guidanceMatchesReply(task.id, item, reply));
-      return source ? { ...model, source, title: source.title, steps: [] } : null;
+      const source = reviewing ?? (item && availableStepReplies(task).find(reply => guidanceMatchesReply(task.id, item, reply)));
+      return source ? { source, title: source.title, steps: [], content: source.content, contentType: "text/markdown" } : null;
     }
+    const model = taskResultModel(task);
     if (!model || !quoteLanding) return model;
     const source = quotedResultStep(task.thread_id, [model.source, ...model.steps], quoteLanding);
     return source ? { ...model, source, title: source.title, steps: [] } : null;
-  }, [task, quoteLanding, guidanceId]);
+  }, [task, quoteLanding, guidanceId, reviewing]);
   const groups = useMemo(() => display ? resultDecisionGroups(task, [display.source, ...display.steps], locale) : [], [display, task, locale]);
   const [expanded, setExpanded] = useState(() => new Map<string, boolean>());
   const [visit, setVisit] = useState<{ step: StepResult; trigger: HTMLButtonElement; inset: number } | null>(null);
@@ -226,15 +228,15 @@ export function TaskResult(props: TaskResultProps) {
     <StepReply key={source.id} {...reading(source)} primary fromGuidance onBack={props.fromGuidance.onBack} />
     <ReplySelectionShortcut timelineRef={surface} stepReplies={replies} />
   </article>;
-  return <article ref={surface} className="task-result" data-completed={task.status === "completed" || undefined}>
+  return <article ref={surface} className="task-result" data-completed={!reviewing && task.status === "completed" || undefined}>
     <header>
-      <span>{task.status === "completed" ? <CheckCircle2 size={15}/> : <FileOutput size={15}/>}</span>
-      <div>{(quoteLanding || title !== copy.result) && <small>{copy.result}
+      <span>{reviewing || task.status === "completed" ? <CheckCircle2 size={15}/> : <FileOutput size={15}/>}</span>
+      <div>{(reviewing || quoteLanding || title !== copy.result) && <small>{reviewing ? copy.completed : copy.result}
         {source?.completedReply && (locale === "zh" ? ` · 第 ${source.ordinal + 1} 步` : ` · Step ${source.ordinal + 1}`)}
       </small>}<h3 tabIndex={-1}>{title}</h3></div>
     </header>
-    <ResultDecisions groups={groups} onView={viewReply} onClose={() => setVisit(null)} />
-    {!props.quoteLanding && <TaskDocumentList {...props} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />}
+    <ResultDecisions groups={groups} onView={reviewing ? undefined : viewReply} onClose={() => setVisit(null)} />
+    {!props.quoteLanding && !props.reviewing && <TaskDocumentList {...props} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />}
     {source ? <StepReply key={source.id} {...reading(source)} primary quoteLanding={quoteLanding} />
       : display.contentType === "application/json" ? <pre>{display.content}</pre>
         : display.contentType === "text/plain" ? <p className="task-result-plain">{display.content}</p>

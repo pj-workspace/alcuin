@@ -8,6 +8,7 @@ import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
 import { useI18n } from "@/shared/lib/i18n";
 import { GuidanceSummary } from "./task-guidance";
 import { taskCopy } from "./task-copy";
+import { availableStepReplies } from "./task-result-model";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
 import type { PendingTaskCommand, TaskSessionPhase } from "./task-session-reducer";
 import {
@@ -28,7 +29,7 @@ export function TaskInlineStatus({
   phase?: TaskSessionPhase;
   pendingCommands?: PendingTaskCommand[];
   onCommand?: TaskControlHandlers["onCommand"];
-  onOpen?: () => void;
+  onOpen?: (showResult: boolean) => void;
   onGuidance: () => void;
 }) {
   const task = projection.task;
@@ -45,8 +46,11 @@ export function TaskInlineStatus({
   const waiting = isTaskWaiting(task.status);
   const working = isTaskWorking(task.status) && !waiting;
 
-  const opensResult = task.status === "completed" && Boolean(task.result);
-  const action = opensResult ? (locale === "zh" ? "查看任务结果" : "View task result") : promptLabel;
+  const stopped = task.status === "cancelled" || task.status === "failed";
+  const partial = stopped && availableStepReplies(task).length > 0;
+  const opensResult = partial || (task.status === "completed" && Boolean(task.result));
+  const action = partial ? (locale === "zh" ? "查看已完成的步骤" : "View completed steps")
+    : opensResult ? (locale === "zh" ? "查看任务结果" : "View task result") : promptLabel;
   return (
     <section
       className="task-inline-status"
@@ -58,7 +62,7 @@ export function TaskInlineStatus({
       <button
         type="button"
         className="task-inline-summary"
-        onClick={onOpen}
+        onClick={() => onOpen?.(opensResult)}
         disabled={!onOpen}
         aria-label={opensResult ? action : `${copy.taskActivity}: ${action}`}
       >
@@ -67,7 +71,7 @@ export function TaskInlineStatus({
           <span className="task-inline-kicker" aria-live="polite">
             {promptLabel}<i aria-hidden>·</i>{projection.progress.completed}/{projection.progress.total}
           </span>
-          <strong>{opensResult ? action : currentStep?.title ?? (task.status === "completed" ? copy.result : copy.noCurrentStep)}</strong>
+          <strong>{opensResult ? action : currentStep?.title ?? (stopped ? task.goal : task.status === "completed" ? copy.result : copy.noCurrentStep)}</strong>
         </span>
         <span className="task-inline-progress" aria-label={`${copy.progress}: ${projection.progress.percent}%`}>
           <span style={{ "--task-progress": `${projection.progress.percent}%` } as React.CSSProperties} />

@@ -1322,9 +1322,9 @@ export function StudioView({
       setCanvasOpen(true);
       setMobileSurface("canvas");
     }}
-    onOpen={() => {
+    onOpen={showResult => {
       openTaskCanvas();
-      if (taskSession.task?.status === "completed" && taskSession.task.result) setTaskLanding({ resultTaskId: taskSession.task.id });
+      if (showResult && taskId) setTaskLanding({ resultTaskId: taskId });
     }}
   />;
   const backToTask = canvasTab === "artifact" && taskReader.hasOrigin && !canReturnToComparison;

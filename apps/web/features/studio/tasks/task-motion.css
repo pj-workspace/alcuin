@@ -134,7 +134,7 @@
 
 .task-step-detail { min-width: 0; padding: 18px 18px 26px; animation: task-detail-enter var(--task-motion-base) var(--task-ease-out) both; }
 .task-step-detail > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.task-step-detail h3 { margin: 0; font-family: var(--font-serif); font-size: 19px; font-weight: 430; line-height: 1.2; }
+.task-step-detail > header h3 { margin: 0; font-family: var(--font-serif); font-size: 19px; font-weight: 430; line-height: 1.2; }
 .task-attempt-count { display: inline-flex; align-items: center; gap: 4px; color: var(--faint); font-size: 8px; white-space: nowrap; }
 .task-step-description { margin: 10px 0 14px; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
 .task-attempt-list { display: grid; gap: 5px; margin: 0 0 16px; padding: 0; list-style: none; }
@@ -296,6 +296,10 @@
 @container task-canvas (max-width: 490px) {
   .task-plan-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .task-step-list { max-block-size: 11rem; overflow-y: auto; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  /* The pending step already appears above the tabs and in the selected row. */
+  .task-step-detail:has(> [data-review-previous]) { padding-block-start: 6px; }
+  .task-step-detail:has(> [data-review-previous]) > header:not(:has(.task-attempt-count)) { display: none; }
+  .task-step-detail > [data-review-previous] + [data-task-input-id] .agent-question { margin-block-start: 6px; }
   .task-step-row button { min-height: 44px; }
   .task-step-copy strong { font-size: 13px; }
   .task-step-copy > span, .task-step-description { font-size: 12px; }

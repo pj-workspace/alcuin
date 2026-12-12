@@ -4,7 +4,7 @@ import { ArrowLeft, ChevronRight, Clock3, CornerDownRight, MessageSquarePlus, Pe
 import type { Task, TaskIntervention } from "@alcuin/contracts";
 import { useI18n } from "@/shared/lib/i18n";
 import { canWithdrawGuidance, isTaskTerminal } from "./task-projection";
-import { guidanceMatchesReply, taskResultModel } from "./task-result-model";
+import { availableStepReplies, guidanceMatchesReply } from "./task-result-model";
 import styles from "./task-guidance.module.css";
 
 export function guidanceForTask(task: Task) {
@@ -79,8 +79,7 @@ export function GuidanceHistory({ task, items, onWithdraw, onRestore, onStep, on
   const terminal = isTaskTerminal(task.status);
   const canUndo = !terminal && items.some(canWithdrawGuidance);
   const scheduled = items.some(item => item.requested_step_id && canWithdrawGuidance(item));
-  const result = taskResultModel(task);
-  const replies = result ? [result.source, ...result.steps] : [];
+  const replies = availableStepReplies(task);
   return (
     <section className={styles.history} data-guidance-history="">
       <h3 tabIndex={-1}><MessageSquarePlus size={16} aria-hidden />{zh ? "我的补充" : "Your guidance"}</h3>
@@ -124,7 +123,7 @@ export function GuidanceHistory({ task, items, onWithdraw, onRestore, onStep, on
                 <button type="button" className={styles.destination} data-guidance-destination={item.id} onClick={() => onStep(item.id, step.id)}>
                   <CornerDownRight size={14} aria-hidden /><span>{step.title}</span><ChevronRight size={14} aria-hidden />
                 </button>
-                {replies.some(reply => reply && guidanceMatchesReply(task.id, item, reply)) &&
+                {replies.some(reply => guidanceMatchesReply(task.id, item, reply)) &&
                   <button type="button" className={styles.reply} data-guidance-reply={item.id} onClick={() => onReply(item.id)}>
                     {zh ? "查看回复" : "View reply"}
                   </button>}

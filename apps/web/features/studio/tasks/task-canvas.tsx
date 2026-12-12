@@ -22,6 +22,7 @@ import { TaskResult } from "./task-result";
 import type { TaskPlanDraft, TaskSessionState } from "./task-session-reducer";
 import { TaskStepDetail } from "./task-step-detail";
 import { TaskStepList } from "./task-step-list";
+import { ReviewLink, StepResults, useStepReview } from "./task-step-review";
 
 type QuestionLanding = { inputId: string; stepId: string };
 type StepLanding = QuestionLanding | { guidanceId: string; stepId: string } | { approvalId: string; stepId: string };
@@ -74,6 +75,7 @@ export function TaskCanvas({
 
   const [evidenceLanding, setEvidenceLanding] = useState<StepLanding | null>(null);
   const surface = useRef<HTMLElement>(null);
+  const review = useStepReview(task, landing, surface);
   // A decision can arrive while its step is not selected.
   useEffect(() => {
     if (!task) return;
@@ -133,7 +135,7 @@ export function TaskCanvas({
   }, [landing, resultLanding]);
   useLayoutEffect(() => {
     if (!resultLanding || tab !== "result" || resultLanding === focusedResult.current) return;
-    const heading = surface.current?.querySelector<HTMLElement>(".task-result > header h3");
+    const heading = surface.current?.querySelector<HTMLElement>(".task-result > header h3, [data-step-results] > h3");
     if (heading) {
       heading.focus({ preventScroll: true });
       focusedResult.current = resultLanding;
@@ -159,15 +161,20 @@ export function TaskCanvas({
     const body = card.closest<HTMLElement>(".task-canvas-body");
     if (body) {
       const cardBounds = card.getBoundingClientRect();
-      const stepHeading = guidance || (isApproval && card.dataset.state === "pending")
-        ? card.closest(".task-step-detail")?.querySelector(":scope > header h3")
-        : null;
-      const headingTop = stepHeading?.getBoundingClientRect().top;
+      const detail = card.closest(".task-step-detail");
+      const reviewLink = card.dataset.state === "pending" && detail?.querySelector("[data-review-previous]");
+      const context = reviewLink || (guidance || (isApproval && card.dataset.state === "pending")
+        ? detail?.querySelector(":scope > header h3") : null);
+      const headingTop = context?.getBoundingClientRect().top;
       const inset = 12;
-      const includeHeading = headingTop !== undefined && cardBounds.bottom - headingTop <= body.clientHeight;
-      const targetTop = includeHeading
-        ? headingTop - Math.min(inset, body.clientHeight - (cardBounds.bottom - headingTop))
-        : cardBounds.top - inset;
+      let targetTop = cardBounds.top - inset;
+      if (headingTop !== undefined) {
+        const space = body.clientHeight - (cardBounds.bottom - headingTop);
+        if (space >= 0) targetTop = headingTop - Math.min(inset, space);
+        else if (reviewLink && focus.getBoundingClientRect().bottom - headingTop + inset < body.clientHeight) {
+          targetTop = headingTop - inset;
+        }
+      }
       body.scrollTo({ top: body.scrollTop + targetTop - body.getBoundingClientRect().top, behavior: "instant" });
     }
     focusedLanding.current = evidenceLanding;
@@ -180,6 +187,11 @@ export function TaskCanvas({
   const guidanceReply = typeof pane !== "string" && pane.taskId === task.id ? pane : null;
   const documents = taskDocuments(task);
   const selectedStep = task.plan.steps.find((step) => step.id === session.selectedStepId) ?? null;
+  const selectedReply = review.replies.find(step => step.id === selectedStep?.id);
+  const previousReply = selectedStep && selectedStep.id === pendingStepId
+    ? review.replies.findLast(step => step.ordinal < selectedStep.ordinal) : null;
+  const showSteps = task.status !== "completed" && (review.replies.length > 0
+    || task.status === "cancelled" || task.status === "failed");
   const guidanceDestination = onGuideStep && selectedStep && guidanceDestinations(task)
     .find(item => !item.reserved && item.step.id === selectedStep.id);
   const selectedQuestions = task.clarifications?.filter(item => item.step_id === session.selectedStepId) ?? [];
@@ -209,6 +221,7 @@ export function TaskCanvas({
 
   return (
     <section ref={surface} className="task-canvas" data-task-canvas data-task-id={task.id} data-task-status={task.status}>
+      {review.reader}
       <header className="task-canvas-header">
         <div className="task-canvas-heading">
           <span className="task-canvas-mark"><ListChecks size={15} /></span>
@@ -255,6 +268,8 @@ export function TaskCanvas({
               <div className="task-plan-layout">
                 <TaskStepList steps={task.plan.steps} selectedStepId={session.selectedStepId} currentStepId={task.current_step_id} onSelect={onSelectStep} />
                 <TaskStepDetail documents={documents.filter(doc => doc.stepId === selectedStep?.id)} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} task={task} step={selectedStep} historical={historical} clarifications={task.clarifications}>
+                  {previousReply && <ReviewLink step={previousReply} origin={isApprovalPrompt ? "approval" : "question"} onOpen={review.open} />}
+                  {selectedReply && <ReviewLink step={selectedReply} origin="plan" onOpen={review.open} />}
                   {selectedApprovals.map(item => {
                     const draftKey = approvalDraftKey(task.workspace_id, task.thread_id, item.run_id, item.id);
                     return <ApprovalCard key={draftKey ?? item.id} draftKey={draftKey} busy={approvalBusy} record={taskApprovalRecord(item)}
@@ -338,7 +353,8 @@ export function TaskCanvas({
             )}
           </div>
         )}
-        {(tab === "result" || guidanceReply) && <TaskResult documents={documents} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} key={task.id} task={task}
+        {tab === "result" && showSteps && <StepResults task={task} replies={review.replies} onOpen={review.open} />}
+        {((tab === "result" && !showSteps) || guidanceReply) && <TaskResult documents={documents} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} key={task.id} task={task}
           fromGuidance={guidanceReply ? {
             id: guidanceReply.guidanceId,
             onBack() {

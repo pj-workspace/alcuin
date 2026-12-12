@@ -31,6 +31,7 @@ import { isInternalCitationUrl, scopeAnswerEvidence, citationPageLabel, citation
 import "./citation-evidence.css";
 
 type Copy = ReturnType<typeof citationCopy>;
+type CitationVariant = "answer" | "thinking" | "artifact" | "step";
 type Preview = { source: CitationSource | null; href: string; anchor: HTMLElement; openedAt: HTMLElement; pinned: boolean; returningToStep?: boolean };
 type HistoryStatus = "idle" | "loading" | "ready" | "error";
 const sheetQuery = "(max-width: 820px)";
@@ -38,15 +39,15 @@ const citationPlugins = [remarkCitationMarkers];
 const noEvents: ExecutionEvent[] = [];
 const citationUrlTransform = (url: string) => citationIdFromHref(url) || isInternalCitationUrl(url) ? url : defaultUrlTransform(url);
 
-function renderedMarkers(response: HTMLElement | null, variant: string) {
-  const markdown = response?.querySelector(`:scope > .markdown-${variant}`);
+function renderedMarkers(response: HTMLElement | null, variant: CitationVariant) {
+  const markdown = response?.querySelector(`:scope > .markdown-${variant === "step" ? "artifact" : variant}`);
   return Array.from(markdown?.querySelectorAll<HTMLButtonElement>("button.citation-inline") ?? []).filter(marker =>
     marker.closest(".markdown-content") === markdown && marker.closest(".citation-response") === response &&
     !marker.closest("code, pre, .citation-sources")
   );
 }
 
-export const CitationResponse = memo(function CitationResponse({ content, afterContent, events, runId, running = false, preloadSources = false, variant = "answer", allowReplySources = false, pairedRevision, withSourcePositions = false, onCopy, extraAction }: { content: string; afterContent?: ReactNode; events: ExecutionEvent[]; runId?: string | null; running?: boolean; preloadSources?: boolean; variant?: "answer" | "thinking" | "artifact"; allowReplySources?: boolean; pairedRevision?: string; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void>; extraAction?: ReactNode }) {
+export const CitationResponse = memo(function CitationResponse({ content, afterContent, events, runId, running = false, preloadSources = false, variant = "answer", allowReplySources = false, pairedRevision, withSourcePositions = false, onCopy, extraAction }: { content: string; afterContent?: ReactNode; events: ExecutionEvent[]; runId?: string | null; running?: boolean; preloadSources?: boolean; variant?: CitationVariant; allowReplySources?: boolean; pairedRevision?: string; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void>; extraAction?: ReactNode }) {
   const { locale, t } = useI18n();
   const copy = useMemo(() => citationCopy(locale), [locale]);
   const answers = useContext(AnswerHistoryContext);
@@ -193,7 +194,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
   return <div ref={responseRef} className="citation-response" data-history-status={historyStatus}>
     {content && <MarkdownContent
       content={content}
-      variant={variant}
+      variant={variant === "step" ? "artifact" : variant}
       withSourcePositions={withSourcePositions || Boolean(variant === "answer" && runId && runId === positionedRun)}
       remarkPlugins={citationPlugins}
       urlTransform={citationUrlTransform}
@@ -249,7 +250,7 @@ function StepHeading({ step }: { step: CitedTaskStep }) {
 
 const CitationSourceList = memo(function CitationSourceList({ replies, citedEvents, sources, copy, locale, responseRef, variant, defaultExpanded = false }: {
   replies: ReadonlyMap<string, CitedReply>; citedEvents: Set<string> | null; sources: CitationSource[]; copy: Copy; locale: "en" | "zh"; responseRef: RefObject<HTMLDivElement | null>;
-  variant: "answer" | "thinking" | "artifact"; defaultExpanded?: boolean;
+  variant: CitationVariant; defaultExpanded?: boolean;
 }) {
   const answers = useContext(AnswerHistoryContext);
   const returning = useContext(CanvasCitationReturnContext);
@@ -354,7 +355,7 @@ function CitationPreview({ id, reply, onReopen, stepIndex, stepCount, onStep, pr
   stepCount: number;
   onStep(index: number): void;
   preview: Preview;
-  variant: "answer" | "artifact" | "thinking";
+  variant: CitationVariant;
   copy: Copy;
   locale: "en" | "zh";
   onClose: () => void;
@@ -380,7 +381,8 @@ function CitationPreview({ id, reply, onReopen, stepIndex, stepCount, onStep, pr
   [reply, passage]);
   const repeatsAnswer = preview.source?.kind === "human_answer" &&
     passage === preview.source.snippet?.trim().replace(/\s+/gu, " ");
-  const passageLabel = variant === "artifact"
+  const passageLabel = variant === "step" ? (locale === "zh" ? "这一步的引用位置" : "Cited in this step")
+    : variant === "artifact"
     ? (locale === "zh" ? "文稿中的引用位置" : "Cited in this document")
     : (locale === "zh" ? "回复中的引用位置" : "Cited in this answer");
 

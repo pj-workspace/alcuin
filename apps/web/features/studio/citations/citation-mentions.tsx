@@ -26,11 +26,12 @@ function focusAtCenter(element: HTMLElement) {
 }
 
 export function CitationMentions({ source, responseRef, locale, variant = "answer" }: {
-  source: CitationSource; responseRef: RefObject<HTMLDivElement | null>; locale: "en" | "zh"; variant?: "answer" | "artifact";
+  source: CitationSource; responseRef: RefObject<HTMLDivElement | null>; locale: "en" | "zh"; variant?: "answer" | "artifact" | "step";
 }) {
   const zh = locale === "zh";
   const documentView = variant === "artifact";
-  const title = documentView ? (zh ? "文稿引用位置" : "Mentions in this document") : zh ? "正文引用位置" : "Mentions in this answer";
+  const title = variant === "step" ? (zh ? "步骤引用位置" : "Mentions in this step")
+    : documentView ? (zh ? "文稿引用位置" : "Mentions in this document") : zh ? "正文引用位置" : "Mentions in this answer";
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [jump, setJump] = useState<Jump | null>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
@@ -49,7 +50,7 @@ export function CitationMentions({ source, responseRef, locale, variant = "answe
     }
     const changes = new MutationObserver(() => { timer ??= window.setTimeout(refresh, 120); });
     function bind() {
-      const current = response!.querySelector<HTMLElement>(`:scope > .markdown-${variant}`);
+      const current = response!.querySelector<HTMLElement>(`:scope > .markdown-${variant === "step" ? "artifact" : variant}`);
       if (current === markdown) return;
       changes.disconnect();
       markdown = current;
@@ -117,7 +118,8 @@ export function CitationMentions({ source, responseRef, locale, variant = "answe
 
   return <section className={styles.mentions} aria-label={title}>
     <div className={styles.heading}>{title}<span>{mentions.length}</span></div>
-    {mentions.length === 0 ? <p>{documentView ? (zh ? "文稿中未引用此来源。" : "This source is not cited in the document.") : zh ? "正文中未引用此来源。" : "This source is not cited in the answer."}</p> :
+    {mentions.length === 0 ? <p>{variant === "step" ? (zh ? "这一步未引用此来源。" : "This step does not cite this source.")
+      : documentView ? (zh ? "文稿中未引用此来源。" : "This source is not cited in the document.") : zh ? "正文中未引用此来源。" : "This source is not cited in the answer."}</p> :
       <ol>{mentions.map(({ marker, excerpt }, index) => <li key={index}>
         <button type="button" onClick={event => {
           if (!marker.isConnected || marker.dataset.citationEvent !== source.eventId) return;
