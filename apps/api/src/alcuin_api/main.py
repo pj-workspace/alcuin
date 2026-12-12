@@ -1468,11 +1468,19 @@ def create_app(
             if not public_query_contains_credentials(question, settings)
         }
 
-    def mark_revisable_questions(scope: RequestScope, thread_id: str, messages: list[dict]) -> None:
+    def prepare_thread_messages(scope: RequestScope, thread_id: str, messages: list[dict]) -> None:
         candidates = [m for m in messages if m.get("run_id") and m["role"] == "user"]
         eligible = revisable_questions(scope, thread_id, [m["run_id"] for m in candidates])
+        secrets = thread_title_secrets(settings)
         for message in candidates:
             message["can_revise_question"] = message["run_id"] in eligible
+            # Legacy Task instructions are immutable. Only project their safe text.
+            message["parts"] = [
+                {**part, "text": redact_text(part["text"], secrets)}
+                if part.get("type") == "task_instruction" and isinstance(part.get("text"), str)
+                else part
+                for part in message["parts"]
+            ]
 
     @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail)
     async def get_thread(thread_id: str, scope: ScopeDependency) -> dict:
@@ -1482,7 +1490,7 @@ def create_app(
             raise missing("Thread")
         require_thread_agent(scope, thread)
         messages = load_thread_messages(repository, scope.workspace_id, thread_id)
-        mark_revisable_questions(scope, thread_id, messages)
+        prepare_thread_messages(scope, thread_id, messages)
         run_ids = list(
             dict.fromkeys(
                 str(message["run_id"])
@@ -1542,7 +1550,7 @@ def create_app(
             raise missing("Thread")
         require_thread_agent(scope, thread)
         messages = repository.list_messages(scope.workspace_id, thread_id, after=after, limit=limit)
-        mark_revisable_questions(scope, thread_id, messages)
+        prepare_thread_messages(scope, thread_id, messages)
         return messages
 
     @app.get(
@@ -2072,6 +2080,9 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "Invalid public search request"})
         if request.method == "PATCH" and re.fullmatch(r"/v1/threads/[^/]+/title", request.url.path):
             return JSONResponse(status_code=422, content={"detail": "Provide a single-line title of up to 120 characters and the expected title."})
+        if re.fullmatch(r"/v1/tasks/[^/]+/commands", request.url.path):
+            # Pydantic model errors can include the entire submitted guidance.
+            return JSONResponse(status_code=422, content={"detail": "Invalid Task command"})
         if re.fullmatch(r"/v1/runs/[^/]+/inputs/[^/]+", request.url.path):
             # Validation errors can include the raw submitted body. An invalid
             # answer must not echo accidentally pasted credentials to clients.

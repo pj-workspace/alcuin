@@ -23,6 +23,7 @@ from alcuin_storage import (
 
 from ..config import Settings
 from ..run_profile import resolve_run_model_controls
+from ..security import redact_text, thread_title_secrets
 from ..runtime import RuntimeOrchestrator, RuntimeRequest
 
 
@@ -62,12 +63,16 @@ class RuntimeTaskStepRunner:
         if definition_record is None:
             raise RepositoryConflict("Task Agent definition is unavailable")
         definition = AgentDefinition.model_validate(definition_record["definition"])
-        instruction = self._step_instruction(task, step)
+        # Recheck stored input at dispatch. Older messages and retries may
+        # predate the operator's current credential configuration.
+        instruction = redact_text(self._step_instruction(task, step), thread_title_secrets(self.settings))
         effective_model, effort = resolve_run_model_controls(
             self.settings,
             definition,
             RunCreate(
-                input=instruction,
+                # Only model controls are read here. The full assembled prompt
+                # (including up to 40k characters of guidance) goes to the Run.
+                input=task["goal"],
                 provider_override=task.get("provider_override"),
                 model_override=task.get("model_override"),
                 reasoning_effort=task.get("reasoning_effort"),
@@ -121,16 +126,18 @@ class RuntimeTaskStepRunner:
 
     @staticmethod
     def _step_instruction(task: dict[str, Any], step: dict[str, Any]) -> str:
-        intervention = task.get("pending_intervention")
-        intervention_text = ""
-        if (
-            isinstance(intervention, dict)
-            and str(intervention.get("message") or "").strip()
-        ):
-            intervention_text = (
-                "\n\nUser adjustment for the remaining work:\n"
-                + str(intervention["message"]).strip()
-            )
+        # Reuse the same step's guidance on retry, without changing the original
+        # receipt or leaking adjustments to unrelated steps.
+        guidance = [
+            item for item in task.get("interventions", [])
+            if item["status"] == "applied"
+            and item["kind"] in {"queue", "steer"}
+            and item.get("target_step_id") == step["id"]
+        ]
+        intervention_text = "".join(
+            "\n\nUser adjustment for this step:\n" + item["message"].strip()
+            for item in guidance
+        )
         description = str(step.get("description") or "").strip()
         return (
             "Execute exactly one step of a user-visible Alcuin Task.\n\n"
@@ -287,22 +294,31 @@ class TaskCoordinator:
                 if attempt is None:
                     raise RepositoryConflict("Task Step has no active Attempt")
 
-                # Queue/steer interventions are consumed at the next safe Run
-                # boundary. The instruction projection is retained locally while the
-                # durable intervention is atomically marked applied before execution.
-                task_for_run = task
+                # Claim one FIFO message per fresh attempt. An unlinked attempt
+                # may already own one if dispatch resumed before Run creation.
+                received = next(
+                    (item for item in task.get("interventions", [])
+                     if item.get("target_attempt_id") == attempt["id"]
+                     and item["status"] == "applied"),
+                    None,
+                )
                 intervention = task.get("pending_intervention")
                 if (
                     not attempt.get("run_id")
+                    and not received
                     and isinstance(intervention, dict)
                     and intervention.get("kind") in {"queue", "steer"}
                 ):
-                    self.repository.apply_task_intervention(
+                    task = self.repository.apply_task_intervention(
                         workspace_id,
                         task_id,
                         str(intervention["id"]),
                         expected_revision=int(task["revision"]),
                     )
+                    received = intervention
+                # Preserve the step-runner interface without exposing the next
+                # waiting message as input to this attempt.
+                task_for_run = {**task, "pending_intervention": received}
 
                 run = await self._run_with_lease(
                     workspace_id,

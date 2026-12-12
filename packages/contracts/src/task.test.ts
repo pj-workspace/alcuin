@@ -47,6 +47,20 @@ const steer = {
   message: "Check the new incident window before continuing.",
 } satisfies TaskCommand;
 
+const withdraw = {
+  command: "withdraw",
+  idempotency_key: "withdraw:tsk_1:1",
+  expected_revision: 3,
+  intervention_id: "tint_1",
+} satisfies TaskCommand;
+
+// @ts-expect-error A withdrawal cannot submit new guidance.
+const invalidWithdrawal: TaskCommand = { ...withdraw, message: "Replace" };
+// @ts-expect-error Guidance cannot select an existing intervention.
+const invalidSteer: TaskCommand = { ...steer, intervention_id: "tint_1" };
+void invalidWithdrawal;
+void invalidSteer;
+
 const task = {
   id: "tsk_1",
   workspace_id: "ws_1",
@@ -74,6 +88,18 @@ const task = {
   result: null,
   latest_checkpoint: null,
   pending_intervention: null,
+  interventions: [{
+    id: withdraw.intervention_id,
+    task_id: "tsk_1",
+    kind: steer.command,
+    status: "rejected",
+    message: steer.message,
+    reason: "withdrawn",
+    target_step_id: null,
+    target_attempt_id: null,
+    target_run_id: null,
+    created_at: "2026-08-30T00:00:00Z",
+  }],
   revision: 2,
   created_at: "2026-08-30T00:00:00Z",
   updated_at: "2026-08-30T00:00:00Z",

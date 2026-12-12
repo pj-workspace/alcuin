@@ -2936,7 +2936,8 @@ class SqlRepository(HumanInputStorage):
 
     def get_run(self, workspace_id: str, run_id: str) -> dict[str, Any] | None:
         row = self._one(
-            f"""SELECT r.*, {_BRANCHABLE_REPLY} AS can_branch, step.title AS task_step_title,
+            f"""SELECT r.*, {_BRANCHABLE_REPLY} AS can_branch, CASE WHEN step.step_key = 'intervention-' || (step.input_json::json->>'intervention_id')
+                THEN 'Apply follow-up instructions' ELSE step.title END AS task_step_title,
             (SELECT m.id FROM messages m
              WHERE m.workspace_id = r.workspace_id AND m.run_id = r.id AND m.role = 'user'
              LIMIT 1) AS input_message_id,
@@ -2984,7 +2985,8 @@ class SqlRepository(HumanInputStorage):
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
     ) -> list[dict[str, Any]]:
-        query = """SELECT r.*, t.title, a.name AS agent_name, step.title AS task_step_title,
+        query = """SELECT r.*, t.title, a.name AS agent_name, CASE WHEN step.step_key = 'intervention-' || (step.input_json::json->>'intervention_id')
+                THEN 'Apply follow-up instructions' ELSE step.title END AS task_step_title,
             (SELECT m.id FROM messages m
              WHERE m.workspace_id = r.workspace_id AND m.run_id = r.id AND m.role = 'user'
              LIMIT 1) AS input_message_id,
@@ -5153,13 +5155,17 @@ class SqlRepository(HumanInputStorage):
     @classmethod
     def _task_intervention_record(cls, row: Mapping[str, Any]) -> dict[str, Any]:
         payload = cls._decoded_json(row.get("payload_json") or "{}")
+        receipt = payload.get("_guidance_receipt") or {}
         return {
             "id": row["id"],
             "task_id": row["task_id"],
             "kind": row["kind"],
             "status": row["status"],
             "message": row["content"],
-            "target_run_id": payload.get("target_run_id"),
+            "target_step_id": receipt.get("target_step_id") or row.get("continuation_id"),
+            "target_attempt_id": receipt.get("target_attempt_id"),
+            "target_run_id": row.get("linked_run_id"),
+            "reason": receipt.get("reason"),
             "created_at": row["created_at"],
             "applied_at": row["applied_at"],
         }
@@ -5276,6 +5282,24 @@ class SqlRepository(HumanInputStorage):
         """CAS Task state and append its event + checkpoint in the active transaction."""
         self._assert_task_revision(task, expected_revision)
         ordered_events = [*(events_before or []), (event_type, payload), *(events_after or [])]
+        # All terminal paths, including restart recovery, must settle pending requests.
+        status = (changes or {}).get("status")
+        if status in {"completed", "failed", "cancelled"}:
+            pending = self._all(
+                """SELECT * FROM task_interventions
+                WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
+                ORDER BY created_at, id FOR UPDATE""",
+                (workspace_id, task["id"]),
+            )
+            reason = "task_step_limit_reached" if status == "completed" else f"task_{status}"
+            rejected = [
+                ("task.intervention.rejected", self._reject_intervention_locked(row, reason))
+                for row in pending
+            ]
+            if status == "completed":
+                ordered_events = rejected + ordered_events
+            else:
+                ordered_events.extend(rejected)
         for candidate_type, candidate_payload in ordered_events:
             if not re.fullmatch(r"task[.][a-z0-9_.-]{1,80}", candidate_type):
                 raise ValueError("Task event type is invalid")
@@ -5581,16 +5605,10 @@ class SqlRepository(HumanInputStorage):
         result["latest_checkpoint"] = (
             self._task_checkpoint_record(checkpoint) if checkpoint else None
         )
-        pending_intervention = self._one(
-            """SELECT * FROM task_interventions
-            WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
-            ORDER BY created_at, id LIMIT 1""",
-            (workspace_id, task_id),
-        )
-        result["pending_intervention"] = (
-            self._task_intervention_record(pending_intervention)
-            if pending_intervention
-            else None
+        history = self.list_task_interventions(workspace_id, task_id)
+        result["interventions"] = history
+        result["pending_intervention"] = next(
+            (item for item in history if item["status"] == "pending"), None
         )
         return result
 
@@ -5824,6 +5842,7 @@ class SqlRepository(HumanInputStorage):
             "retry",
             "queue",
             "steer",
+            "withdraw",
             "interrupt",
         }:
             raise ValueError("Task command is unsupported")
@@ -5843,6 +5862,14 @@ class SqlRepository(HumanInputStorage):
             raise ValueError("step_id is only valid for retry commands")
         if name in {"queue", "steer"} and not message:
             raise ValueError(f"{name} commands require a message")
+        withdrawal_id = command.get("intervention_id")
+        if name == "withdraw":
+            if not isinstance(withdrawal_id, str) or not withdrawal_id.strip():
+                raise ValueError("Withdraw commands require intervention_id")
+            if message is not None:
+                raise ValueError("Withdraw commands do not accept a message")
+        elif withdrawal_id is not None:
+            raise ValueError("intervention_id is only valid for withdraw commands")
         self._validate_no_raw_secrets(command)
         serialized = json.dumps(
             command,
@@ -5988,6 +6015,18 @@ class SqlRepository(HumanInputStorage):
                     "control_reason": None,
                 }
                 self._set_task_dispatch_locked(workspace_id, task_id, "ready")
+            elif name == "withdraw":
+                self._require_task_status(task, name, self._TASK_NONTERMINAL_STATUSES)
+                intervention = self._pending_intervention_locked(
+                    workspace_id, task_id, withdrawal_id
+                )
+                if intervention["kind"] not in {"queue", "steer"}:
+                    raise RepositoryConflict("Only queued or steered guidance can be withdrawn")
+                if intervention["continuation_id"]:
+                    raise RepositoryConflict("Task guidance is already assigned to a step")
+                payload = self._reject_intervention_locked(intervention, "withdrawn")
+                event_type = "task.intervention.rejected"
+                changes = {}
             else:
                 if name == "queue":
                     allowed = {
@@ -6172,7 +6211,20 @@ class SqlRepository(HumanInputStorage):
                 "replace plan for",
                 {"draft", "planning", "ready", "paused"},
             )
+            # A pending continuation already contains the message. If its plan
+            # is replaced, settle that reservation without rerouting it to an
+            # unrelated step. Unassigned messages remain in their original order.
+            retired = []
             if task["current_plan_id"] is not None:
+                reserved = self._all(
+                    self._INTERVENTION_QUERY
+                    + " AND i.status = 'pending' AND s.plan_id = ? FOR UPDATE OF i",
+                    (workspace_id, task_id, task["current_plan_id"]),
+                )
+                retired = [
+                    ("task.intervention.rejected", self._reject_intervention_locked(row, "plan_replaced"))
+                    for row in reserved
+                ]
                 self.connection.execute(
                     """UPDATE task_plans SET status = 'superseded', superseded_at = ?,
                         updated_at = ?
@@ -6237,6 +6289,7 @@ class SqlRepository(HumanInputStorage):
                 task,
                 expected_revision=expected_revision,
                 event_type="task.plan.updated",
+                events_before=retired,
                 payload={
                     "plan_id": plan_id,
                     "generation": generation,
@@ -6749,31 +6802,9 @@ class SqlRepository(HumanInputStorage):
                     (workspace_id, task_id, task["current_plan_id"]),
                 )
                 step_count = int(count_row["value"]) if count_row else 0
-                if step_count >= 64:
-                    self.connection.execute(
-                        """UPDATE task_interventions SET status = 'rejected'
-                        WHERE workspace_id = ? AND id = ? AND status = 'pending'""",
-                        (workspace_id, pending_intervention["id"]),
-                    )
-                    self._record_task_transition_locked(
-                        workspace_id,
-                        task,
-                        expected_revision=expected_revision,
-                        event_type="task.intervention.rejected",
-                        payload={
-                            "intervention_id": pending_intervention["id"],
-                            "kind": pending_intervention["kind"],
-                            "reason": "task_step_limit_reached",
-                        },
-                    )
-                    task = self._get_task_locked(workspace_id, task_id, for_update=True)
-                    expected_revision = int(task["revision"])
-                else:
-                    content = str(pending_intervention["content"]).strip()
-                    first_line = next(
-                        (line.strip() for line in content.splitlines() if line.strip()),
-                        "Apply user guidance",
-                    )
+                if step_count < 64:
+                    # The message belongs to the receipt, not to a plan title,
+                    # a duplicate description or a second copy of the prompt.
                     continuation_id = new_id("step")
                     position = int(count_row["max_position"]) + 1 if count_row else 0
                     self.connection.execute(
@@ -6789,14 +6820,9 @@ class SqlRepository(HumanInputStorage):
                             task["current_plan_id"],
                             f"intervention-{pending_intervention['id']}",
                             position,
-                            f"Apply guidance: {first_line}"[:160],
-                            content[:2_000],
-                            self._json(
-                                {
-                                    "intervention_id": pending_intervention["id"],
-                                    "content": content,
-                                }
-                            ),
+                            "Apply follow-up instructions",
+                            "",
+                            self._json({"intervention_id": pending_intervention["id"]}),
                             completed_at,
                         ),
                     )
@@ -7027,6 +7053,23 @@ class SqlRepository(HumanInputStorage):
         )
         return str(attempt["id"])
 
+    def _apply_interrupts_locked(
+        self, workspace_id: str, task_id: str, paused_at: str
+    ) -> list[tuple[str, dict[str, Any]]]:
+        interrupts = self._all(
+            """UPDATE task_interventions SET status = 'applied', applied_at = ?
+            WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
+              AND kind = 'interrupt' RETURNING id, step_id""",
+            (paused_at, workspace_id, task_id),
+        )
+        return [
+            (
+                "task.intervention.applied",
+                {"intervention_id": row["id"], "kind": "interrupt", "step_id": row["step_id"]},
+            )
+            for row in interrupts
+        ]
+
     def mark_task_paused(
         self,
         workspace_id: str,
@@ -7045,20 +7088,6 @@ class SqlRepository(HumanInputStorage):
                 task,
                 timestamp=paused_at,
             )
-            interrupts = self._all(
-                """SELECT * FROM task_interventions
-                WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
-                  AND kind = 'interrupt'
-                ORDER BY created_at, id FOR UPDATE""",
-                (workspace_id, task_id),
-            )
-            if interrupts:
-                self.connection.execute(
-                    """UPDATE task_interventions SET status = 'applied', applied_at = ?
-                    WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
-                      AND kind = 'interrupt'""",
-                    (paused_at, workspace_id, task_id),
-                )
             normalized_reason = reason.strip() if reason else task["control_reason"]
             self._set_task_dispatch_locked(workspace_id, task_id, "blocked")
             self._record_task_transition_locked(
@@ -7077,17 +7106,7 @@ class SqlRepository(HumanInputStorage):
                     else None
                 ),
                 checkpoint_attempt_id=attempt_id,
-                events_after=[
-                    (
-                        "task.intervention.applied",
-                        {
-                            "intervention_id": intervention["id"],
-                            "kind": "interrupt",
-                            "step_id": intervention["step_id"],
-                        },
-                    )
-                    for intervention in interrupts
-                ],
+                events_after=self._apply_interrupts_locked(workspace_id, task_id, paused_at),
             )
         return self.get_task(workspace_id, task_id) or {}
 
@@ -7217,17 +7236,6 @@ class SqlRepository(HumanInputStorage):
                   AND status NOT IN ('completed', 'failed', 'skipped', 'cancelled')""",
                 (cancelled_at, workspace_id, task_id),
             )
-            pending_interventions = self._all(
-                """SELECT * FROM task_interventions
-                WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
-                ORDER BY created_at, id FOR UPDATE""",
-                (workspace_id, task_id),
-            )
-            self.connection.execute(
-                """UPDATE task_interventions SET status = 'rejected'
-                WHERE workspace_id = ? AND task_id = ? AND status = 'pending'""",
-                (workspace_id, task_id),
-            )
             self._set_task_dispatch_locked(workspace_id, task_id, "terminal")
             self._record_task_transition_locked(
                 workspace_id,
@@ -7245,18 +7253,6 @@ class SqlRepository(HumanInputStorage):
                     if task["current_step_id"] is not None
                     else None
                 ),
-                events_after=[
-                    (
-                        "task.intervention.rejected",
-                        {
-                            "intervention_id": intervention["id"],
-                            "kind": intervention["kind"],
-                            "step_id": intervention["step_id"],
-                            "reason": "task_cancelled",
-                        },
-                    )
-                    for intervention in pending_interventions
-                ],
             )
         return self.get_task(workspace_id, task_id) or {}
 
@@ -7414,12 +7410,14 @@ class SqlRepository(HumanInputStorage):
             raise ValueError(
                 "Task intervention content must contain between 1 and 40000 characters"
             )
-        safe_payload = payload or {}
+        # Receipt fields are assigned only by the coordinator.
+        safe_payload = dict(payload or {})
+        safe_payload.pop("_guidance_receipt", None)
         self._validate_no_raw_secrets(safe_payload)
-        created_at = utc_now()
         with self.lock, self.connection:
             task = self._get_task_locked(workspace_id, task_id, for_update=True)
             self._assert_task_revision(task, expected_revision)
+            created_at = utc_now()
             if kind == "queue":
                 allowed = {
                     "running",
@@ -7489,6 +7487,21 @@ class SqlRepository(HumanInputStorage):
             )
         return self.get_task(workspace_id, task_id) or {}
 
+    # The submission step is not the recipient. Only a materialized continuation
+    # or an explicit receipt identifies a target, including for pre-upgrade rows.
+    _INTERVENTION_QUERY = """
+        SELECT i.*, s.id AS continuation_id, l.run_id AS linked_run_id
+        FROM task_interventions i
+        LEFT JOIN task_steps s ON s.workspace_id = i.workspace_id AND s.task_id = i.task_id
+            AND s.step_key = 'intervention-' || i.id
+            AND s.input_json::json->>'intervention_id' = i.id
+        LEFT JOIN task_run_links l ON l.workspace_id = i.workspace_id AND l.task_id = i.task_id
+            AND i.status = 'applied'
+            AND l.step_id = i.payload_json::json->'_guidance_receipt'->>'target_step_id'
+            AND l.attempt_id = i.payload_json::json->'_guidance_receipt'->>'target_attempt_id'
+        WHERE i.workspace_id = ? AND i.task_id = ?
+    """
+
     def list_task_interventions(
         self,
         workspace_id: str,
@@ -7496,16 +7509,34 @@ class SqlRepository(HumanInputStorage):
         *,
         pending_only: bool = False,
     ) -> list[dict[str, Any]]:
-        clauses = ["workspace_id = ?", "task_id = ?"]
-        values: list[Any] = [workspace_id, task_id]
+        query = self._INTERVENTION_QUERY
         if pending_only:
-            clauses.append("status = 'pending'")
-        rows = self._all(
-            f"""SELECT * FROM task_interventions
-            WHERE {' AND '.join(clauses)} ORDER BY created_at, id""",
-            tuple(values),
-        )
+            query += " AND i.status = 'pending'"
+        rows = self._all(query + " ORDER BY i.created_at, i.id", (workspace_id, task_id))
         return [self._task_intervention_record(row) for row in rows]
+
+    def _pending_intervention_locked(
+        self, workspace_id: str, task_id: str, intervention_id: str
+    ) -> Mapping[str, Any]:
+        row = self._one(
+            self._INTERVENTION_QUERY + " AND i.id = ? FOR UPDATE OF i",
+            (workspace_id, task_id, intervention_id),
+        )
+        if row is None or row["status"] != "pending":
+            raise RepositoryConflict("Task intervention is not pending")
+        return row
+
+    def _reject_intervention_locked(
+        self, row: Mapping[str, Any], reason: str
+    ) -> dict[str, Any]:
+        payload = self._decoded_json(row["payload_json"])
+        payload["_guidance_receipt"] = {"reason": reason}
+        self.connection.execute(
+            """UPDATE task_interventions SET status = 'rejected', payload_json = ?
+            WHERE workspace_id = ? AND task_id = ? AND id = ? AND status = 'pending'""",
+            (self._json(payload), row["workspace_id"], row["task_id"], row["id"]),
+        )
+        return {"intervention_id": row["id"], "kind": row["kind"], "reason": reason}
 
     def apply_task_intervention(
         self,
@@ -7519,19 +7550,39 @@ class SqlRepository(HumanInputStorage):
         with self.lock, self.connection:
             task = self._get_task_locked(workspace_id, task_id, for_update=True)
             self._assert_task_revision(task, expected_revision)
-            intervention = self._one(
-                """SELECT * FROM task_interventions
-                WHERE workspace_id = ? AND task_id = ? AND id = ? FOR UPDATE""",
-                (workspace_id, task_id, intervention_id),
+            intervention = self._pending_intervention_locked(
+                workspace_id, task_id, intervention_id
             )
-            if intervention is None:
-                raise RepositoryConflict("Task intervention does not exist")
-            if intervention["status"] != "pending":
-                raise RepositoryConflict("Task intervention is not pending")
+            self._require_task_status(task, "apply guidance to", {"running"})
+            step_id = task["current_step_id"]
+            if not step_id or intervention["kind"] not in {"queue", "steer"}:
+                raise RepositoryConflict("Guidance requires an active Task step")
+            if intervention["continuation_id"] not in {None, step_id}:
+                raise RepositoryConflict("Guidance belongs to another Task step")
+            attempt = self._latest_task_attempt_locked(workspace_id, task_id, step_id)
+            if not attempt or attempt["status"] != "running" or self._one(
+                """SELECT run_id FROM task_run_links
+                WHERE workspace_id = ? AND task_id = ? AND attempt_id = ?""",
+                (workspace_id, task_id, attempt["id"]),
+            ):
+                raise RepositoryConflict("Guidance requires a new Task attempt without a Run")
+            if self._one(
+                """SELECT id FROM task_interventions
+                WHERE workspace_id = ? AND task_id = ? AND status = 'applied'
+                  AND payload_json::json->'_guidance_receipt'->>'target_attempt_id' = ?""",
+                (workspace_id, task_id, attempt["id"]),
+            ):
+                raise RepositoryConflict("This Task attempt already received guidance")
+            payload = self._decoded_json(intervention["payload_json"])
+            payload["_guidance_receipt"] = {
+                "target_step_id": step_id,
+                "target_attempt_id": attempt["id"],
+            }
             self.connection.execute(
-                """UPDATE task_interventions SET status = 'applied', applied_at = ?
+                """UPDATE task_interventions SET status = 'applied', applied_at = ?,
+                    payload_json = ?
                 WHERE workspace_id = ? AND task_id = ? AND id = ?""",
-                (applied_at, workspace_id, task_id, intervention_id),
+                (applied_at, self._json(payload), workspace_id, task_id, intervention_id),
             )
             self._record_task_transition_locked(
                 workspace_id,
@@ -7541,13 +7592,12 @@ class SqlRepository(HumanInputStorage):
                 payload={
                     "intervention_id": intervention_id,
                     "kind": intervention["kind"],
-                    "step_id": intervention["step_id"],
+                    "step_id": step_id,
+                    "attempt_id": attempt["id"],
+                    "applied_at": applied_at,
                 },
-                checkpoint_step_id=(
-                    str(intervention["step_id"])
-                    if intervention["step_id"] is not None
-                    else None
-                ),
+                checkpoint_step_id=step_id,
+                checkpoint_attempt_id=attempt["id"],
             )
         return self.get_task(workspace_id, task_id) or {}
 
@@ -7865,6 +7915,9 @@ class SqlRepository(HumanInputStorage):
                             else None
                         ),
                         checkpoint_attempt_id=attempt_id,
+                        events_after=self._apply_interrupts_locked(
+                            workspace_id, task_id, recovered_at
+                        ),
                     )
                 recovered.append(
                     {

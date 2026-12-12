@@ -83,7 +83,8 @@ export type TaskCommandName =
   | "retry"
   | "queue"
   | "steer"
-  | "interrupt";
+  | "interrupt"
+  | "withdraw";
 
 export const TASK_EVENT_TYPES = [
   "task.created",
@@ -241,20 +242,28 @@ export interface TaskIntervention {
   kind: TaskInterventionKind;
   status: TaskInterventionStatus;
   message: string;
+  target_step_id?: string | null;
+  target_attempt_id?: string | null;
   target_run_id?: string | null;
+  reason?: string | null;
   created_at: string;
   applied_at?: string | null;
 }
 
-export interface TaskCommand {
-  command: TaskCommandName;
+export type TaskCommand = {
   idempotency_key: string;
   /** Internal compare-and-swap guard, not a product version. */
   expected_revision: number;
   expected_status?: TaskStatus | null;
-  step_id?: string | null;
-  message?: string | null;
-}
+} & (
+  | { command: "withdraw"; intervention_id: string; step_id?: never; message?: never }
+  | {
+      command: Exclude<TaskCommandName, "withdraw">;
+      intervention_id?: never;
+      step_id?: string | null;
+      message?: string | null;
+    }
+);
 
 export interface Task {
   id: string;
@@ -273,6 +282,7 @@ export interface Task {
   clarifications?: TaskClarification[];
   approvals?: TaskApproval[];
   pending_intervention?: TaskIntervention | null;
+  interventions?: TaskIntervention[];
   /** Internal compare-and-swap guard, not a product version. */
   revision: number;
   created_at: string;

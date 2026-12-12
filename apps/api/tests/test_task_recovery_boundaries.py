@@ -207,7 +207,9 @@ async def test_pending_last_step_guidance_creates_and_consumes_a_continuation(
         continuation = continued["plan"]["steps"][-1]
         assert continuation["id"] == continued["current_step_id"]
         assert continuation["status"] == "pending"
-        assert continuation["title"].startswith("Apply guidance:")
+        assert continuation["title"] == "Apply follow-up instructions"
+        assert message not in str(continued["plan"])
+        assert message not in str(store.list_task_events(WORKSPACE_ID, task["id"])[-1])
 
         coordinator.schedule(WORKSPACE_ID, str(task["id"]))
         completed = await _wait_for_task(store, str(task["id"]), "completed")

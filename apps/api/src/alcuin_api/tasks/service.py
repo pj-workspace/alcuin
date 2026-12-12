@@ -21,6 +21,7 @@ from alcuin_storage import ControlPlaneRepository, RepositoryConflict
 
 from ..config import Settings
 from ..run_profile import resolve_run_model_controls
+from ..security import redact_text, thread_title_secrets
 from .planning import TaskPlanner
 
 
@@ -128,13 +129,38 @@ class TaskService:
             raise TaskStateConflict(str(exc)) from exc
         if self._name_thread is not None:
             self._name_thread(workspace_id, thread_id)
-        return task
+        return self._public_task(task)
+
+    def _public_task(self, task: dict[str, Any]) -> dict[str, Any]:
+        # Legacy continuations also copied messages into titles, descriptions
+        # and step summaries. Redact display text without changing resource IDs.
+        secrets = thread_title_secrets(self.settings)
+        limits = {"title": 160, "step_title": 160, "description": 2_000, "message": 40_000}
+
+        def clean(value: Any) -> Any:
+            if isinstance(value, list):
+                return [clean(entry) for entry in value]
+            if not isinstance(value, dict):
+                return value
+            result = {}
+            for name, item in value.items():
+                if isinstance(item, str) and (name in limits or name in {"content", "summary", "goal"}):
+                    safe = redact_text(item, secrets)
+                    result[name] = item if item == safe else safe[:limits.get(name)]
+                else:
+                    result[name] = clean(item)
+            return result
+
+        return clean(task)
+
+    def public_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        return {**event, "payload": self._public_task(event["payload"])}
 
     def get(self, workspace_id: str, task_id: str) -> dict[str, Any]:
         task = self.repository.get_task(workspace_id, task_id)
         if task is None:
             raise TaskNotFound("Task not found")
-        return task
+        return self._public_task(task)
 
     def list(
         self,
@@ -144,12 +170,13 @@ class TaskService:
         statuses: tuple[str, ...] = (),
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        return self.repository.list_tasks(
+        tasks = self.repository.list_tasks(
             workspace_id,
             thread_id=thread_id,
             statuses=statuses,
             limit=limit,
         )
+        return [self._public_task(task) for task in tasks]
 
     def replace_plan(
         self,
@@ -169,7 +196,7 @@ class TaskService:
             )
         except RepositoryConflict as exc:
             raise TaskStateConflict(str(exc)) from exc
-        return task
+        return self._public_task(task)
 
     def command(
         self,
@@ -180,6 +207,13 @@ class TaskService:
         if self.repository.get_task_status(workspace_id, task_id) is None:
             raise TaskNotFound("Task not found")
         command_request = payload.model_dump(mode="json", exclude_none=True)
+        if payload.message is not None:
+            # The request, event and guidance are persisted together.
+            command_request["message"] = redact_text(
+                payload.message, thread_title_secrets(self.settings)
+            )
+            if len(command_request["message"]) > 40_000:
+                raise ValueError("Redacted Task command exceeds the message limit")
         try:
             command_result = self.repository.execute_task_command(
                 workspace_id,
