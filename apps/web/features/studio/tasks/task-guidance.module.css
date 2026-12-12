@@ -1,4 +1,4 @@
-.summary, .history button {
+.summary, .history button, .back {
   display: flex;
   align-items: center;
   min-height: 36px;
@@ -12,6 +12,7 @@
 }
 .summary {
   width: 100%;
+  min-width: 0;
   grid-column: 1 / -1;
   min-height: 40px;
   padding: 4px 12px;
@@ -29,7 +30,17 @@
   min-width: 0;
 }
 .preview { flex: 1; margin-inline: 4px; font-weight: 420; }
+.summary [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
 .change { display: inline-flex; align-items: center; gap: 5px; animation: appear 180ms ease-out; }
+.change svg { flex: none; }
 .summary .change, .history [data-state="pending"] .change { color: var(--ultramarine); }
 .history { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
 .history h3 {
@@ -46,12 +57,16 @@
 .history li + li { border-top: 1px solid var(--line-soft); }
 .history li > p, .note p { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
 .history [data-state="rejected"] { color: var(--muted); }
-.meta { display: flex; gap: 10px; min-height: 36px; align-items: center; font-size: 12px; font-weight: 530; }
+.meta { display: flex; gap: 0 10px; flex-wrap: wrap; min-height: 36px; align-items: center; font-size: 12px; font-weight: 530; }
+.meta [role="status"] { flex: 1 1 84px; }
 .meta time { font-variant-numeric: tabular-nums; font-weight: 420; }
 .meta button { margin-inline-start: auto; }
-.history button { max-width: 100%; border-radius: 9px; padding-inline: 8px; }
+.history button, .back { max-width: 100%; border-radius: 9px; padding-inline: 8px; }
+.back { margin: 4px 0 0 -8px; }
 .history button:disabled { color: var(--faint); cursor: wait; }
-.destination { margin: 3px 0 -5px -6px; }
+.links { display: flex; align-items: center; gap: 4px; margin: 3px 0 -5px -6px; }
+.destination { min-width: 0; }
+.reply { flex: none; margin-inline-start: auto; }
 .destination svg { flex: none; }
 .note {
   margin-block: 12px;
@@ -60,6 +75,8 @@
   overflow-wrap: anywhere;
 }
 .note strong { display: block; margin-bottom: 4px; font-weight: 560; font-size: 12px; color: var(--muted); }
+.note[data-scheduled] { border-inline-start-style: dashed; }
+.note[data-scheduled] strong { color: var(--ultramarine); }
 .note:focus, .history h3:focus { outline: none; animation: highlight 1s ease-out; }
 .summary:focus-visible { outline-offset: -3px; }
 @keyframes appear {
@@ -68,14 +85,14 @@
 }
 @keyframes highlight { from { background-color: var(--ultramarine-soft); } to { background-color: transparent; } }
 @media (hover: hover) {
-  .history button:enabled:hover, .summary:hover { background-color: var(--panel-hover); }
+  .history button:enabled:hover, .summary:hover, .back:hover { background-color: var(--panel-hover); }
 }
 @media (pointer: coarse), (max-width: 720px) {
-  .history button, .summary, .meta { min-height: 44px; }
+  .history button, .summary, .meta, .back { min-height: 44px; }
   .summary { padding-inline: 12px; gap: 4px; font-size: 12px; flex-wrap: wrap; }
   .preview { display: none; }
   .summary [role="status"] { margin-inline-start: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .change, .summary, .history li, .history button, .note:focus, .history h3:focus { animation: none; transition: none; }
+  .change, .summary, .history li, .history button, .back, .note:focus, .history h3:focus { animation: none; transition: none; }
 }

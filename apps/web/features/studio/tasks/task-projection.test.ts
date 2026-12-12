@@ -5,9 +5,9 @@ import type { Task, TaskApproval, TaskClarification, TaskEvidence, TaskEvent, Ta
 
 import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
 
-import { matchesStepReply, resultDecisionGroups, taskResultModel } from "./task-result-model.ts";
+import { guidanceMatchesReply, matchesStepReply, resultDecisionGroups, taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
-import { canWithdrawGuidance, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
+import { canWithdrawGuidance, guidanceDestinations, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
 import { initialTaskSessionState, taskSessionReducer, withdrawalCommand } from "./task-session-reducer.ts";
 
 const timestamp = "2026-08-30T00:00:00Z";
@@ -556,4 +556,57 @@ test("completed task summaries use the same localized scalar preview as confirma
   assert.equal(entry.kind, "action");
   assert.equal(entry.title, "分享文件");
   assert.deepEqual(entry.preview, { fields: [{ label: "文件名", value: "Report" }], partial: true });
+});
+
+test("requested steps survive replay separately from the origin, assignment, and withdrawal", () => {
+  const original = task("waiting_for_user");
+  original.plan.steps[0].status = "waiting_for_user";
+  const request = event(1, "task.intervention.steered", {
+    intervention_id: "p", kind: "steer", content: "Summarize", step_id: "step_1", requested_step_id: "step_2",
+  });
+  const scheduled = projectTaskEvents(initialTaskProjection(original), [request]);
+  const item = scheduled.task!.interventions[0];
+  assert.equal(item.requested_step_id, "step_2");
+  assert.equal(item.target_step_id, undefined);
+  assert.ok(canWithdrawGuidance(item));
+  assert.deepEqual(guidanceDestinations(scheduled.task!).map(({ number, reserved }) => [number, reserved]), [[2, true]]);
+  const rejected = projectTaskEvents(scheduled, [event(2, "task.intervention.rejected", {
+    intervention_id: "p", reason: "withdrawn",
+  })]);
+  assert.equal(rejected.task!.interventions[0].requested_step_id, "step_2");
+  assert.equal(guidanceDestinations(rejected.task!)[0].reserved, false);
+  const applied = projectTaskEvents(scheduled, [event(2, "task.intervention.applied", {
+    intervention_id: "p", step_id: "step_2", attempt_id: "try",
+  }), request]);
+  assert.equal(applied.task!.interventions[0].target_step_id, "step_2");
+  assert.equal(applied.task!.interventions[0].requested_step_id, "step_2");
+  assert.ok(!canWithdrawGuidance(applied.task!.interventions[0]));
+});
+
+test("only fresh steps in the active task can receive a reservation", () => {
+  const t = task("paused");
+  t.plan.steps[0].started_at = timestamp;
+  t.plan.steps[1].task_id = "unrelated";
+  assert.deepEqual(guidanceDestinations(t), []);
+  t.plan.steps[1].task_id = t.id;
+  t.pending_intervention = { ...guidance("reserved"), target_step_id: "step_2" };
+  assert.equal(guidanceDestinations(t)[0].reserved, true);
+  t.plan.steps[1].attempts.push({ id: "a", step_id: "step_2", task_id: t.id, status: "interrupted", number: 1 });
+  assert.deepEqual(guidanceDestinations(t), []);
+});
+
+test("guidance only links to its verified completed reply, even for steps with identical titles", () => {
+  const { record } = taskWithDecisions();
+  const { steps, source } = taskResultModel(record)!;
+  const step = source!;
+  const note: TaskIntervention = { ...guidance("delivered"), status: "applied", requested_step_id: step.id,
+    target_step_id: step.id, target_attempt_id: step.attemptId, target_run_id: step.runId };
+  assert.ok(guidanceMatchesReply(record.id, note, step));
+  assert.ok(guidanceMatchesReply(record.id, { ...note, requested_step_id: null }, step));
+  assert.equal(guidanceMatchesReply(record.id, note, steps[0]), false);
+  assert.equal(guidanceMatchesReply(record.id, note, { ...step, completedReply: false }), false);
+  for (const change of [{ task_id: "other" }, { status: "rejected" }, { status: "pending" }, { kind: "interrupt" },
+    { target_step_id: null }, { requested_step_id: steps[0].id }, { target_attempt_id: "previous" }, { target_run_id: null }] as const) {
+    assert.equal(guidanceMatchesReply(record.id, { ...note, ...change }, step), false);
+  }
 });

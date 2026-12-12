@@ -86,6 +86,19 @@ function restoreWebSource(value: unknown): WebSourceDraft | null {
   return value.query || value.editing !== null ? { query: value.query, editing: value.editing } : null;
 }
 
+export type GuidanceTarget = { taskId: string; stepId: string };
+
+function restoredGuidanceTarget(value: unknown): GuidanceTarget | null {
+  if (value == null) return null;
+  // An incomplete destination must remain unresolved until the user clears or replaces it.
+  // Returning null would silently route the instruction as an untargeted message.
+  const target = typeof value === "object" ? value as Partial<GuidanceTarget> : {};
+  return {
+    taskId: typeof target.taskId === "string" && target.taskId.trim() ? target.taskId : "",
+    stepId: typeof target.stepId === "string" && target.stepId.trim() ? target.stepId : "",
+  };
+}
+
 export type QuestionRevision = { runId: string; originalText: string };
 
 function questionSource(value: unknown): QuestionRevision | null {
@@ -112,6 +125,7 @@ function restoredEffort(value: unknown): ReasoningEffort | null {
 export interface ComposerDraft {
   modelSelection: ModelSelection | null;
   reasoningEffort: ReasoningEffort | null;
+  guidanceTarget: GuidanceTarget | null;
   questionRevision: QuestionRevision | null;
   webSource: WebSourceDraft | null;
   citations: DraftCitation[];
@@ -153,7 +167,7 @@ function draftThreadId(key: string): string | null {
 }
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
-  modelSelection: null, reasoningEffort: null,
+  modelSelection: null, reasoningEffort: null, guidanceTarget: null,
   questionRevision: null, webSource: null, passagePointer: null, passage: null, text: "", revision: 0, mode: "chat", voice: null, voiceTranscribed: false, reference: null,
   citations: [], messages: [], voiceReviews: [], missingPointers: [], missingSources: [], attachmentNames: [], memoryOnly: false,
 };
@@ -241,7 +255,8 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
           && Array.isArray(data.sources)) {
           const pointers: (SourcePointer | null)[] = data.sources.map(readPointer);
           if (pointers.some((source) => source === null)) throw new Error("Invalid saved source");
-          draft = { ...EMPTY_COMPOSER_DRAFT, modelSelection: restoredModelSelection(data.modelSelection), reasoningEffort: restoredEffort(data.reasoningEffort), webSource: data.mode === "chat" ? restoreWebSource(data.webSource) : null, citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text, mode: data.mode, missingOrder: pointers.map((_, index) => index), ...missing(pointers.filter((source) => source !== null)) };
+          draft = { ...EMPTY_COMPOSER_DRAFT, guidanceTarget: restoredGuidanceTarget(data.guidanceTarget),
+            modelSelection: restoredModelSelection(data.modelSelection), reasoningEffort: restoredEffort(data.reasoningEffort), webSource: data.mode === "chat" ? restoreWebSource(data.webSource) : null, citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text, mode: data.mode, missingOrder: pointers.map((_, index) => index), ...missing(pointers.filter((source) => source !== null)) };
           const source = questionSource(data.questionRevision);
           if (source && data.mode === "chat" && typeof data.parkedQuestionDraft === "string") {
             const controls = data.parkedModelControls;
@@ -275,12 +290,13 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
       const legacy = legacyDraftKey(key);
-      if (!draft.modelSelection && !draft.reasoningEffort && !draft.text && !draft.questionRevision && !draft.webSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length && !sources.length && draft.mode === "chat") {
+      if (!draft.modelSelection && !draft.reasoningEffort && !draft.text && !draft.guidanceTarget && !draft.questionRevision && !draft.webSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length && !sources.length && draft.mode === "chat") {
         // Delete the fallback first so clearing the current key cannot uncover an older draft.
         if (legacy) storage.removeItem(legacy);
         storage.removeItem(key);
       } else {
-        storage.setItem(key, JSON.stringify({ text: draft.text, modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, parkedModelControls: draft.parkedModelControls, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
+        storage.setItem(key, JSON.stringify({ text: draft.text, guidanceTarget: draft.guidanceTarget ?? undefined,
+          modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, parkedModelControls: draft.parkedModelControls, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
           citations: draft.citations.length ? draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) : undefined }));
         if (legacy) storage.removeItem(legacy);
       }
@@ -374,7 +390,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       ...(current.questionRevision ? { citations: [], messages: [] } : {}),
       ...current.parkedModelControls, parkedModelControls: undefined,
       text: current.parkedQuestionDraft ?? "", parkedQuestionDraft: undefined,
-      questionRevision: null, revision: ++revision,
+      questionRevision: null, guidanceTarget: null, revision: ++revision,
     });
   }
 
@@ -384,9 +400,19 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    setGuidanceTarget(key: string, target: GuidanceTarget | null) {
+      const current = read(key);
+      if (target && current.questionRevision) return false;
+      const guidanceTarget = restoredGuidanceTarget(target);
+      if (current.guidanceTarget?.taskId !== guidanceTarget?.taskId ||
+        current.guidanceTarget?.stepId !== guidanceTarget?.stepId) {
+        update(key, { guidanceTarget, revision: ++revision });
+      }
+      return true;
+    },
     beginQuestionRevision(key: string, source: QuestionRevision, controls?: ModelControls) {
       const current = read(key);
-      if (current.questionRevision || current.mode !== "chat" || current.webSource || current.passagePointer ||
+      if (current.questionRevision || current.guidanceTarget || current.mode !== "chat" || current.webSource || current.passagePointer ||
         current.citations.length || current.messages.length || current.voice || current.voiceReviews.length ||
         current.reference || current.missingPointers.length || current.attachmentNames.length) return false;
       const preview = questionSource(source);

@@ -1,4 +1,4 @@
-import type { Task, ThreadReply } from "@alcuin/contracts";
+import type { Task, TaskIntervention, ThreadReply } from "@alcuin/contracts";
 import { argumentFields, taskApprovalRecord } from "../approvals/approval-model.ts";
 
 export type StepResult = {
@@ -13,6 +13,16 @@ export type StepResult = {
   needsFullText: boolean;
   hasSources: boolean;
 };
+
+// A reserved step, a matching title, or a retry of the same step isn't a
+// delivery receipt for this reply. Both directions use this exact join.
+export function guidanceMatchesReply(taskId: string, item: TaskIntervention, step: StepResult) {
+  return item.task_id === taskId && item.kind !== "interrupt" && item.status === "applied"
+    && step.completedReply && !!step.attemptId && !!step.runId
+    && (!item.requested_step_id || item.requested_step_id === step.id)
+    && item.target_step_id === step.id && item.target_attempt_id === step.attemptId
+    && item.target_run_id === step.runId;
+}
 
 export function matchesStepReply(step: Pick<StepResult, "completedReply" | "content" | "messageId" | "runId">, threadId: string, reply: ThreadReply) {
   return step.completedReply && reply.thread_id === threadId && reply.run_id === step.runId

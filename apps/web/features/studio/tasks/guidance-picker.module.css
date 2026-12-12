@@ -1,0 +1,109 @@
+.root {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+}
+.trigger, .panel button, .prompt, .target, .target button {
+  display: flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 500 14px/1.4 var(--font-ui);
+  gap: 6px;
+  min-height: 34px;
+}
+.trigger { padding: 0 9px; border-radius: 18px; white-space: nowrap; }
+.trigger svg, .panel button > svg:first-child { color: var(--muted); }
+.trigger[data-selected="true"], .trigger[data-selected="true"] svg,
+.panel button[aria-checked="true"], .prompt, .target > svg { color: var(--ultramarine); }
+.trigger[aria-expanded="true"], .panel button:focus-visible { background: var(--panel-hover); }
+.trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.panel {
+  position: absolute;
+  z-index: 94;
+  bottom: calc(100% + 6px);
+  right: 0;
+  box-sizing: border-box;
+  width: min(306px, calc(100vw - 24px));
+  max-height: clamp(0px, calc(var(--picker-room, 55dvh) - 6px), 358px);
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: 16px;
+  background: var(--surface-strong);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 28px color-mix(in srgb, var(--ink) 13%, transparent);
+  transform-origin: bottom right;
+}
+:global([data-theme="dark"]) .panel {
+  background: color-mix(in srgb, var(--surface-strong) 92%, white);
+  box-shadow: 0 8px 28px rgb(0 0 0 / .24);
+}
+.title, .panel small { font-size: 12px; color: var(--muted); font-weight: 450; }
+.title { padding: 7px 10px 4px; }
+.panel small { display: block; margin-block-start: 2px; }
+.panel button {
+  display: grid;
+  width: 100%;
+  min-height: 42px;
+  grid-template-columns: 20px 1fr 16px;
+  gap: 10px;
+  text-align: start;
+  padding: 8px 10px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.panel button:first-of-type { margin-bottom: 3px; }
+.panel button:focus-visible { outline-offset: -2px; }
+.panel button:disabled { color: var(--muted); cursor: default; }
+.number {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.panel button[aria-checked="true"] .number { border-color: currentColor; }
+.panel[data-open="false"] { display: none; opacity: 0; transform: translateY(5px) scale(.97); pointer-events: none; }
+.prompt { padding: 2px 8px; margin: 5px 0 0 -8px; font-size: 13px; border-radius: 10px; }
+.target {
+  margin: 4px 6px 0 14px;
+  min-width: 0;
+  font-size: 13px;
+  gap: 8px;
+}
+.target > svg { flex: none; }
+.target > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.target[data-invalid="true"] > span { white-space: normal; line-height: 1.5; padding-block: 4px; }
+.target button { flex: none; margin-left: auto; justify-content: center; width: 34px; border-radius: 50%; color: var(--muted); }
+@media (hover: hover) {
+  .trigger:enabled:hover, .panel button:enabled:hover, .prompt:enabled:hover, .target button:enabled:hover { background: var(--panel-hover); }
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .trigger, .panel button, .prompt, .target button { min-height: 44px; }
+  .target button { width: 44px; }
+}
+@media (max-width: 520px) {
+  :global(.studio-composer .composer-line):has(.root) > :global(.composer-writing-field) {
+    grid-column: 1 / -1; grid-row: 1; padding-inline: 9px;
+  }
+  :global(.studio-composer .composer-line):has(.root) > :global(.composer-send-group) { grid-column: 3; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trigger, .trigger svg, .panel button, .target button, .prompt { transition: background-color 150ms, transform 180ms; }
+  .target, .trigger span { animation: settle 180ms ease-out; }
+  .panel {
+    transition: opacity 155ms ease, transform 180ms cubic-bezier(.2,.8,.25,1), display 180ms allow-discrete;
+  }
+  @starting-style {
+    .panel[data-open="true"] { opacity: 0; transform: translateY(5px) scale(.97); }
+  }
+}
+@keyframes settle { from { opacity: .2; transform: translateY(3px); } to { opacity: 1; transform: none; } }

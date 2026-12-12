@@ -12,7 +12,7 @@ export function useHasComposerDraft(draftScope?: string) {
   const read = useCallback(() => {
     if (!draftScope) return false;
     const draft = composerDrafts.read(draftScope);
-    return Boolean(draft.text.trim() || draft.webSource || draft.voice || draft.voiceReviews.length || draft.reference ||
+    return Boolean(draft.text.trim() || draft.guidanceTarget || draft.webSource || draft.voice || draft.voiceReviews.length || draft.reference ||
       draft.passagePointer || draft.citations.length || draft.messages.length || draft.attachmentNames.length || draft.missingSources.length);
   }, [draftScope]);
   return useSyncExternalStore(composerDrafts.subscribe, read, () => false);

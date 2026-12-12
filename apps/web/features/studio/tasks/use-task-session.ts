@@ -12,7 +12,8 @@ import type {
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
-import { isTaskTerminal, shouldRefreshGuidance } from "./task-projection";
+import type { GuidanceTarget } from "../composer-draft-store";
+import { guidanceDestinations, isTaskTerminal, shouldRefreshGuidance } from "./task-projection";
 import {
   initialTaskSessionState,
   taskSessionReducer,
@@ -289,7 +290,7 @@ export function useTaskSession({
     }
   }, [commit, connect]);
 
-  const submitGuidance = useCallback(async (request: { message: string; onAccepted?: () => void } | { interventionId: string }) => {
+  const submitGuidance = useCallback(async (request: { message: string; target: GuidanceTarget | null; onAccepted?: () => void } | { interventionId: string }) => {
     const task = stateRef.current.projection.task;
     if (!task || task.id !== state.projection.task?.id || !mountedRef.current) throw new DOMException("Task changed", "AbortError");
     const generation = generationRef.current;
@@ -311,8 +312,14 @@ export function useTaskSession({
       } else {
         const canonicalCommand = interventionCommandForStatus(canonical.status);
         if (!canonicalCommand) throw new Error("This Task cannot accept guidance at its current boundary");
+        const target = request.target;
+        if (target && (canonical.id !== target.taskId || !guidanceDestinations(canonical)
+          .some(({ step, reserved }) => !reserved && step.id === target.stepId))) {
+          throw new Error("guidance-unavailable");
+        }
         payload = {
           command: canonicalCommand,
+          ...(target ? { requested_step_id: target.stepId } : {}),
           idempotency_key: commandId,
           expected_revision: canonical.revision,
           expected_status: canonical.status,
@@ -338,16 +345,16 @@ export function useTaskSession({
       commit({
         type: "command.failed",
         commandId,
-        message: command === "withdraw" ? "withdraw-failed" : error instanceof Error ? error.message : "Unable to guide Task",
+        message: command === "withdraw" ? "withdraw-failed" : "guidance-failed",
       });
       throw error;
     }
   }, [commit, state.projection.task?.id]);
 
-  const intervene = useCallback(async (message: string, onAccepted?: () => void) => {
+  const intervene = useCallback(async (message: string, target: GuidanceTarget | null, onAccepted?: () => void) => {
     const value = message.trim();
     if (!stateRef.current.projection.task || !value) return null;
-    return submitGuidance({ message: value, onAccepted });
+    return submitGuidance({ message: value, target, onAccepted });
   }, [submitGuidance]);
 
   const withdrawGuidance = useCallback((interventionId: string) =>

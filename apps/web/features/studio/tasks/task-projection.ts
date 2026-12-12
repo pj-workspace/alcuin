@@ -277,6 +277,19 @@ export function canWithdrawGuidance(item: TaskIntervention): boolean {
   return item.status === "pending" && (item.kind === "queue" || item.kind === "steer") && !item.target_step_id;
 }
 
+/** Only future first attempts can be reserved. Continuations already own a message. */
+export function guidanceDestinations(task: Task) {
+  const occupied = new Set<string>();
+  for (const item of task.interventions ?? (task.pending_intervention ? [task.pending_intervention] : [])) {
+    if (item.task_id !== task.id || item.status === "rejected") continue;
+    if (item.target_step_id) occupied.add(item.target_step_id);
+    if (item.requested_step_id) occupied.add(item.requested_step_id);
+  }
+  return task.plan.steps.flatMap((step, index) =>
+    step.task_id === task.id && step.status === "pending" && !step.attempts.length && !step.started_at
+      ? [{ step, number: index + 1, reserved: occupied.has(step.id) }] : []);
+}
+
 export function shouldRefreshGuidance(snapshot: Task | null, event: TaskEvent): boolean {
   const history = snapshot?.interventions;
   if (event.type === "task.step.completed" || event.type === "task.step.failed") {
@@ -334,6 +347,7 @@ function applyInterventionEvent(task: TaskProjectionRecord, event: TaskEvent): T
       status: applied ? "applied" : "rejected",
       applied_at: applied ? optionalString(raw.applied_at) ?? event.timestamp : null,
       reason: optionalString(raw.reason) ?? item.reason,
+      requested_step_id: item.requested_step_id ?? optionalString(raw.requested_step_id),
       target_step_id: optionalString(raw.target_step_id) ?? item.target_step_id ?? (attemptId ? optionalString(raw.step_id) : null),
       target_attempt_id: optionalString(raw.target_attempt_id) ?? item.target_attempt_id ?? attemptId,
       target_run_id: optionalString(raw.target_run_id) ?? item.target_run_id,
@@ -545,6 +559,7 @@ function interventionFromRecord(raw: Record<string, unknown> | null, taskId: str
     kind,
     status: interventionStatus(raw.status) ?? "pending",
     message,
+    requested_step_id: optionalString(raw.requested_step_id),
     target_run_id: optionalString(raw.target_run_id),
     target_step_id: optionalString(raw.target_step_id),
     target_attempt_id: optionalString(raw.target_attempt_id),

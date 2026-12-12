@@ -12,6 +12,8 @@ import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
 import { GuidanceHistory, guidanceForTask, StepGuidance } from "./task-guidance";
+import { StepGuidanceButton, guidanceFailure } from "./guidance-picker";
+import { guidanceDestinations } from "./task-projection";
 import { TaskEvidenceList } from "./task-evidence-list";
 import { remainingTaskEvidence, taskDocuments, type OpenTaskArtifact } from "./task-artifact-model";
 import { TaskDocumentList } from "./task-document-list";
@@ -34,6 +36,7 @@ export function TaskCanvas({
   onOpenArtifact,
   onAnswer,
   onWithdraw,
+  onGuideStep,
   onRestoreGuidance,
   onDecision,
   approvalBusy,
@@ -50,6 +53,7 @@ export function TaskCanvas({
   approvalBusy: boolean;
   onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
   onWithdraw: (id: string) => void;
+  onGuideStep?: (stepId: string) => void;
   onRestoreGuidance?: (id: string) => void;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   openingArtifactId?: string | null;
@@ -64,7 +68,8 @@ export function TaskCanvas({
 }) {
   const { locale, t } = useI18n();
   const copy = taskCopy(locale);
-  const [tab, setTab] = useState<TaskCanvasTab>("plan");
+  const [pane, setTab] = useState<TaskCanvasTab | { taskId: string; guidanceId: string }>("plan");
+  const tab = typeof pane === "string" ? pane : "evidence";
   const task = session.projection.task;
 
   const [evidenceLanding, setEvidenceLanding] = useState<StepLanding | null>(null);
@@ -101,16 +106,26 @@ export function TaskCanvas({
   }, [landing]);
   const guidanceLanding = landing && "guidanceTaskId" in landing && landing.guidanceTaskId === task?.id ? landing : null;
   const focusedGuidance = useRef<typeof guidanceLanding>(null);
+  const returnToReceipt = useRef<{ id: string; from: "destination" | "reply" } | null>(null);
+  useLayoutEffect(() => {
+    if (tab !== "evidence" || !returnToReceipt.current) return;
+    const { id, from } = returnToReceipt.current;
+    returnToReceipt.current = null;
+    const target = surface.current?.querySelector<HTMLElement>(`[data-guidance-${from}="${CSS.escape(id)}"]`)
+      ?? surface.current?.querySelector<HTMLElement>("[data-guidance-history] h3");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+  }, [pane, tab]);
   useLayoutEffect(() => {
     if (!guidanceLanding || guidanceLanding === focusedGuidance.current) return;
-    if (tab !== "evidence") { setTab("evidence"); return; }
+    if (pane !== "evidence") { setTab("evidence"); return; }
     const heading = surface.current?.querySelector<HTMLElement>("[data-guidance-history] h3");
     if (heading) {
       heading.closest(".task-canvas-body")?.scrollTo({ top: 0, behavior: "instant" });
       heading.focus({ preventScroll: true });
       focusedGuidance.current = guidanceLanding;
     }
-  }, [guidanceLanding, tab]);
+  }, [guidanceLanding, pane]);
   const focusedResult = useRef<typeof resultLanding>(null);
   useEffect(() => {
     if (resultLanding) setTab("result");
@@ -162,8 +177,11 @@ export function TaskCanvas({
   if (!task) return null;
 
   const guidance = guidanceForTask(task);
+  const guidanceReply = typeof pane !== "string" && pane.taskId === task.id ? pane : null;
   const documents = taskDocuments(task);
   const selectedStep = task.plan.steps.find((step) => step.id === session.selectedStepId) ?? null;
+  const guidanceDestination = onGuideStep && selectedStep && guidanceDestinations(task)
+    .find(item => !item.reserved && item.step.id === selectedStep.id);
   const selectedQuestions = task.clarifications?.filter(item => item.step_id === session.selectedStepId) ?? [];
   const approvals = task.approvals ?? [];
   const selectedApprovals = approvals.filter(item => item.step_id === session.selectedStepId);
@@ -212,12 +230,12 @@ export function TaskCanvas({
         <div className="task-canvas-error" role="alert">
           <CircleAlert size={14} /><span>{session.error === "withdraw-failed"
             ? (locale === "zh" ? "暂时无法撤回。请核对补充记录，只有还在等待的要求可以撤回。" : "Couldn’t confirm withdrawal. Check the history. Only queued messages can be withdrawn.")
-            : session.error}</span>
+            : session.error === "guidance-failed" ? guidanceFailure(locale === "zh") : session.error}</span>
           {onDismissError && <button type="button" onClick={onDismissError}>{copy.cancel}</button>}
         </div>
       )}
 
-      <div className="task-canvas-body" key={tab} data-task-tab={tab}>
+      <div className="task-canvas-body" key={guidanceReply?.guidanceId ?? tab} data-task-tab={tab}>
         {tab === "plan" && (
           session.planDraft ? (
             <TaskPlanEditor
@@ -254,15 +272,26 @@ export function TaskCanvas({
                       />
                     </div>
                   ))}
-                  {selectedStep && <StepGuidance task={task} stepId={selectedStep.id} />}
+                  {selectedStep && <StepGuidance task={task} stepId={selectedStep.id}
+                    returnToHistory={evidenceLanding && "guidanceId" in evidenceLanding ? {
+                      id: evidenceLanding.guidanceId,
+                      onBack() {
+                        returnToReceipt.current = { id: evidenceLanding.guidanceId, from: "destination" };
+                        setEvidenceLanding(null);
+                        setTab("evidence");
+                      },
+                    } : undefined} />}
+                  {onGuideStep && guidanceDestination && <StepGuidanceButton
+                    onClick={() => onGuideStep(guidanceDestination.step.id)} />}
                 </TaskStepDetail>
               </div>
             </div>
           )
         )}
-        {tab === "evidence" && (
+        {tab === "evidence" && !guidanceReply && (
           <div className="task-evidence-surface">
             <GuidanceHistory items={guidance} task={task} busy={session.pendingCommands.length > 0 || session.planSaving}
+              onReply={guidanceId => setTab({ taskId: task.id, guidanceId })}
               onWithdraw={onWithdraw} onRestore={onRestoreGuidance} onStep={(guidanceId, stepId) => openStepLanding({ guidanceId, stepId })} />
             {stepIds.map(stepId => {
               const stepDocuments = documents.filter(doc => doc.stepId === stepId);
@@ -309,7 +338,14 @@ export function TaskCanvas({
             )}
           </div>
         )}
-        {tab === "result" && <TaskResult documents={documents} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} key={task.id} task={task} />}
+        {(tab === "result" || guidanceReply) && <TaskResult documents={documents} openingArtifactId={openingArtifactId} onOpenArtifact={onOpenArtifact} key={task.id} task={task}
+          fromGuidance={guidanceReply ? {
+            id: guidanceReply.guidanceId,
+            onBack() {
+              returnToReceipt.current = { id: guidanceReply.guidanceId, from: "reply" };
+              setTab("evidence");
+            },
+          } : undefined} />}
       </div>
 
       <footer className="task-canvas-footer">

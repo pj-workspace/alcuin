@@ -28,6 +28,10 @@
 .task-result > header h3 { font-family: var(--font-serif); font-weight: 430; margin: 3px 0 0; font-size: 22px; line-height: 1.22; overflow-wrap: anywhere; }
 .task-result-reply { overflow-wrap: anywhere; }
 .task-result-reply:focus { outline: none; }
+[data-guidance-reader] .task-result-reply > h3 {
+  margin: 4px 0 16px; font: 430 22px/1.3 var(--font-serif); overflow-wrap: anywhere;
+}
+[data-guidance-reader] .task-result-notes { padding-bottom: 6px; border-bottom: 1px solid var(--line-soft); }
 .task-result .markdown-artifact { font-size: 15px; line-height: 1.72; color: var(--ink); }
 .task-result .markdown-artifact :is(h1,h2,h3,h4) {
   font-size: 1.08em; line-height: 1.4; font-weight: 620; text-transform: none; letter-spacing: 0;

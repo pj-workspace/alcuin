@@ -67,6 +67,8 @@ import { usePinnedTurnScroll } from "@/features/studio/use-pinned-turn-scroll";
 import { useThreadSession } from "@/features/studio/use-thread-session";
 import { findTaskInteraction, requestsByRun } from "./tasks/task-interaction-location";
 import { useTaskDocumentNavigation } from "./tasks/use-task-document-navigation";
+import { guidanceDestinations } from "./tasks/task-projection";
+import { GuidanceAddress, GuidancePicker, guidanceFailure } from "./tasks/guidance-picker";
 import { TaskCanvas, type TaskCanvasLanding, TaskInlineStatus, interventionCommandForStatus, useTaskSession } from "@/features/studio/tasks";
 import { resolveExtensionUIBlocks, type ResolvedExtensionUIBlock } from "@/features/extensions";
 import { useI18n } from "@/shared/lib/i18n";
@@ -326,7 +328,12 @@ export function StudioView({
     const changedThreadId = taskThreadId ?? threadWithInput;
     if (changedThreadId) onThreadActivity?.(changedThreadId);
   }, [threadWithInput, state.activeRunId, taskId, taskThreadId, onThreadActivity]);
-  const taskCanAcceptGuidance = Boolean(activeTask && interventionCommandForStatus(activeTask.status));
+  const taskCanAcceptGuidance = Boolean(activeTask && activeTask.thread_id === passageThreadId
+    && activeTask.workspace_id === workspace.id && interventionCommandForStatus(activeTask.status));
+  const destinations = activeTask && taskCanAcceptGuidance ? guidanceDestinations(activeTask) : [];
+  const recipient = activeTask && draft.guidanceTarget?.taskId === activeTask.id
+    ? destinations.find(item => item.step.id === draft.guidanceTarget?.stepId && !item.reserved) : undefined;
+  const staleRecipient = Boolean(draft.guidanceTarget && !recipient);
   const running = session.running;
   const blocked = session.blocked;
   const taskHydrating = taskSession.state.phase === "loading";
@@ -455,7 +462,9 @@ export function StudioView({
   const latestTurn = state.turns.at(-1);
   const canStop = !activeTask && !settledTaskRun && Boolean(state.activeRunId) && blocked;
   const stopping = canStop && Boolean(state.stop?.pending);
-  const sendButtonLabel = activeTask
+  const sendButtonLabel = recipient
+    ? (locale === "zh" ? `补充给第 ${recipient.number} 步` : `Send guidance to step ${recipient.number}`)
+    : activeTask
     ? (locale === "zh" ? "引导当前任务" : "Guide current Task")
     : state.phase === "waiting_for_input"
     ? t("Answer the question above or choose to skip")
@@ -545,14 +554,14 @@ export function StudioView({
   const composerNotice = modelBlockReason ?? (!draft.missingSources.length ? attachmentBlockReason : null);
   const showImageRecovery = Boolean(imageModelNotice && composerMode === "chat" && !activeTask &&
     (composerNotice === imageModelNotice || composerNotice === modelBlockReason && modelBlockReason));
-  const sendDisabled = composerBlocked || Boolean(sendBlockReason) ||
+  const sendDisabled = composerBlocked || staleRecipient || Boolean(sendBlockReason) ||
     Boolean(draft.questionRevision && (!prompt.trim() || activeTask || hasProposal || composerMode !== "chat")) ||
     (!draftInput && (hasCitations || Boolean(draft.passagePointer) || Boolean(activeTask) || attachmentController.items.length === 0)) ||
     Boolean(activeTask && !taskCanAcceptGuidance);
   const writingDuringReply = Boolean(passageThreadId && !activeTask && !hasProposal && composerMode === "chat"
     && state.phase === "streaming" && state.activeRunId && latestTurn?.runId === state.activeRunId
     && (latestTurn.status === "queued" || latestTurn.status === "running"));
-  const canInterrupt = writingDuringReply && !session.connectionRecovery && !draft.questionRevision && !taskHydrating && !stopping && !pendingRequest &&
+  const canInterrupt = writingDuringReply && !session.connectionRecovery && !draft.questionRevision && !draft.guidanceTarget && !taskHydrating && !stopping && !pendingRequest &&
     !sendBlockReason && Boolean(draftInput);
   const turnKey = `${state.thread?.id ?? "new"}:${latestTurn?.id ?? "empty"}`;
   const { anchorRef, endRef, scrollRef: timelineRef, readingOriginRef, followingRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition } = usePinnedTurnScroll(
@@ -876,7 +885,7 @@ export function StudioView({
   const copyResponse = useCallback((text: string) => navigator.clipboard.writeText(text), []);
 
   async function submit(input = prompt, asNewMessage = false) {
-    if (interruptRequest.current) return;
+    if (interruptRequest.current || staleRecipient) return;
     const value = input.trim() || draft.webSource?.query || "";
     if (restoringChat && value) {
       showToast(loadingNotice);
@@ -901,16 +910,16 @@ export function StudioView({
         return;
       }
       if (!taskCanAcceptGuidance) {
-        showToast(locale === "zh" ? "任务正在切换执行边界，请从任务控制条开始或继续后再发送引导。" : "The Task is changing execution boundaries. Start or resume it before sending guidance.");
+        showToast(locale === "zh" ? "请先开始或继续任务，再补充要求。" : "Start or resume the task before adding guidance.");
         return;
       }
       try {
-        await taskSession.intervene(value, () => { composerDrafts.acceptText(draftKey, draft.revision); });
+        await taskSession.intervene(value, draft.guidanceTarget, () => { composerDrafts.acceptText(draftKey, draft.revision); });
         if (!stillInSubmission()) return;
         promptRef.current?.focus({ preventScroll: true });
-      } catch (error) {
+      } catch {
         if (!stillInSubmission()) return;
-        showToast(error instanceof Error ? error.message : (locale === "zh" ? "任务引导失败" : "Unable to guide Task"));
+        showToast(guidanceFailure(locale === "zh"));
       }
       return;
     }
@@ -1011,6 +1020,7 @@ export function StudioView({
   }
 
   async function createTaskFromPrompt() {
+    if (draft.guidanceTarget) return;
     if (hasProposal && proposal.draft) { openTaskCanvas(); return; }
     if (recovery.saved) { await resumePlan(); return; }
     if (recovery.unavailable || recovery.persistence === "loading") {
@@ -1267,6 +1277,15 @@ export function StudioView({
 
   const canReturnToComparison = canvasTab === "artifact" && reviewOrigin?.scope === draftKey;
 
+  function chooseGuidanceStep(stepId: string | null) {
+    if (viewScopeRef.current.key !== draftKey || (stepId && (!activeTask || !taskCanAcceptGuidance))) return;
+    flushSync(() => {
+      composerDrafts.setGuidanceTarget(draftKey, stepId && activeTask ? { taskId: activeTask.id, stepId } : null);
+      setMobileSurface("conversation");
+    });
+    promptRef.current?.focus({ preventScroll: true });
+  }
+
   function restoreGuidance(id: string) {
     if (!activeTask || !taskCanAcceptGuidance || taskSession.busy || activeTask.id !== canvasSession.task?.id
       || activeTask.thread_id !== passageThreadId || activeTask.workspace_id !== workspace.id
@@ -1274,7 +1293,14 @@ export function StudioView({
     const item = activeTask.interventions?.find(row => row.id === id && row.task_id === activeTask.id
       && row.status === "rejected" && row.reason === "withdrawn");
     if (!item) return;
+    const existing = composerDrafts.read(draftKey);
+    if ((existing.text.trim() || existing.guidanceTarget) && (existing.guidanceTarget?.stepId !== (item.requested_step_id ?? undefined)
+      || (existing.guidanceTarget && existing.guidanceTarget.taskId !== activeTask.id))) {
+      showToast(locale === "zh" ? "草稿和这条补充的接收步骤不同，请先处理草稿。" : "The draft has a different destination. Finish it before restoring this guidance.");
+      return;
+    }
     flushSync(() => {
+      if (item.requested_step_id) composerDrafts.setGuidanceTarget(draftKey, { taskId: activeTask.id, stepId: item.requested_step_id });
       setPrompt(current => appendComposerInstruction(current, item.message));
       setMobileSurface("conversation");
     });
@@ -1303,7 +1329,7 @@ export function StudioView({
   />;
   const backToTask = canvasTab === "artifact" && taskReader.hasOrigin && !canReturnToComparison;
   const blankConversation = !activeThreadId && !state.turns.length && !hasProposal && !taskSession.task;
-  const simpleDraft = !mediaPanel && !draft.voiceReviews.length && !draft.messages.length && !draft.citations.length
+  const simpleDraft = !draft.guidanceTarget && !mediaPanel && !draft.voiceReviews.length && !draft.messages.length && !draft.citations.length
     && !draft.passagePointer && !selectedReference && !draft.missingPointers.length && !draft.missingSources.length;
   const planConversation = hasProposal && !activeTask && !taskDestination;
   const planComposer = planConversation && proposal.draft && composerMode === "plan" && simpleDraft && !pendingRequest &&
@@ -1622,6 +1648,9 @@ export function StudioView({
               onClick={() => { setComposerMode("chat"); promptRef.current?.focus(); }}>
               <ListChecks size={14} aria-hidden/><span>{locale === "zh" ? "计划" : "Plan"}</span><X size={12} aria-hidden/>
             </button>}
+            {draft.guidanceTarget && <GuidanceAddress key={draft.guidanceTarget.stepId}
+              title={recipient?.step.title} loading={taskHydrating || waitingForHistory}
+              disabled={Boolean(taskSession.state.pendingCommands.length)} onClear={() => chooseGuidanceStep(null)} />}
             <div className="composer-footer composer-line">
               <div className="composer-tools">
                 <MediaComposerMenu
@@ -1641,14 +1670,17 @@ export function StudioView({
                   onCreateImage={() => setMediaPanel({ type: "image", origin: viewScopeRef.current })} />
                 <input ref={attachmentInputRef} hidden type="file" accept={ATTACHMENT_ACCEPT} multiple disabled={composerBlocked || Boolean(activeTask)} onChange={(event) => addFiles(event.target.files)} />
               </div>
-              <MessageComposerInput key={draftKey} draftKey={draftKey} inputRef={promptRef} onText={setPrompt} rows={1} aria-describedby={pendingRequest ? "studio-pending-request" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingRequest) goToPendingRequest(); else void submit(); } }} placeholder={pendingRequest || writingDuringReply ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : activeTask ? (locale === "zh" ? "补充后续要求，当前步骤不变…" : "Guide the next step or retry…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : branchOrigin && !state.turns.length ? (locale === "zh" ? "从这条回复接着聊…" : "Continue from this reply…") : (locale === "zh" ? "输入消息…" : "Message Alcuin…")} />
+              <MessageComposerInput key={draftKey} draftKey={draftKey} inputRef={promptRef} onText={setPrompt} rows={1} aria-describedby={pendingRequest ? "studio-pending-request" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingRequest) goToPendingRequest(); else void submit(); } }} placeholder={pendingRequest || writingDuringReply ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : recipient ? (locale === "zh" ? "补充这一步的要求…" : "Add guidance for this step…") : activeTask ? (locale === "zh" ? "补充后续要求…" : "Guide the next step or retry…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : branchOrigin && !state.turns.length ? (locale === "zh" ? "从这条回复接着聊…" : "Continue from this reply…") : (locale === "zh" ? "输入消息…" : "Message Alcuin…")} />
               <div className="composer-send-group">
-                <ComposerSettings modelLabel={composerModelLabel} models={modelProfiles}
+                {taskCanAcceptGuidance && !draft.questionRevision && (destinations.length || draft.guidanceTarget)
+                  ? <GuidancePicker key={taskId} destinations={destinations} disabled={composerBlocked}
+                    selectedId={recipient?.step.id ?? (staleRecipient ? "" : null)} onChoose={chooseGuidanceStep} />
+                  : <ComposerSettings modelLabel={composerModelLabel} models={modelProfiles}
                   modelListRef={modelListRef} requiresImage={hasImageAttachment}
                   defaultModel={defaultModelKey} model={displayedModelValue} effort={displayedReasoningValue}
                   catalogError={providerCatalogError} disabled={composerBlocked || Boolean(activeTask)}
                   onModel={changeModel} onEffort={changeEffort}
-                />
+                />}
                 {liveVoiceAvailable && !activeTask && composerMode === "chat" && !canStop && <button type="button" className="live-voice-launch"
                   aria-label={locale === "zh" ? "实时语音对话" : "Live voice"} title={locale === "zh" ? "实时语音对话" : "Live voice"}
                   aria-haspopup="dialog" aria-expanded={mediaPanel?.type === "live"} disabled={composerBlocked}
@@ -1702,6 +1734,8 @@ export function StudioView({
                 approvalBusy={canvasSession.decidingApproval}
                 onDecision={canvasSession.decideApproval}
                 onAnswer={canvasSession.answerClarification}
+                onGuideStep={taskCanAcceptGuidance && !composerBlocked && !draft.questionRevision &&
+                  activeTask?.id === canvasSession.task?.id ? chooseGuidanceStep : undefined}
                 onRestoreGuidance={taskCanAcceptGuidance && activeTask?.id === canvasSession.task?.id
                   && passageThreadId === activeTask?.thread_id ? restoreGuidance : undefined}
                 onWithdraw={(id) => { void canvasSession.withdrawGuidance(id).catch(() => {

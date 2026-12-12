@@ -932,3 +932,79 @@ test("pending or failed citation previews block adding answers until resolved", 
   assert.equal(store.addAnswerSnapshots(thread, [answer]), false);
   assert.equal(store.read(thread), failed);
 });
+
+test("a guidance target persists by ID alone before typing and stays with its conversation", () => {
+  const { store, contents, reload } = fixture();
+  const destination = { taskId: "task", stepId: "step", title: "private title" };
+  assert.ok(store.setGuidanceTarget(thread, destination));
+  assert.doesNotMatch(contents.get(thread)!, /private title/);
+  const restored = reload();
+  assert.deepEqual(restored.read(thread).guidanceTarget, { taskId: "task", stepId: "step" });
+  assert.equal(restored.read(key).guidanceTarget, null);
+  restored.writeText(thread, "instruction");
+  restored.writeText(thread, "");
+  assert.deepEqual(reload().read(thread).guidanceTarget, restored.read(thread).guidanceTarget);
+  restored.setGuidanceTarget(thread, null);
+  assert.equal(contents.has(thread), false);
+});
+
+test("accepting guidance requires the submitted text and destination to still match", () => {
+  const { store, reload } = fixture();
+  store.writeText(thread, "instruction");
+  store.setAttachmentNames(thread, ["report.pdf"]);
+  const target = { taskId: "task", stepId: "first" };
+  for (const next of [target, { ...target, taskId: "other" }, { taskId: "other", stepId: "second" }, null]) {
+    const revision = store.read(thread).revision;
+    store.setGuidanceTarget(thread, next);
+    assert.equal(store.acceptText(thread, revision), false);
+    const draft = store.read(thread);
+    store.setGuidanceTarget(thread, next);
+    assert.equal(store.read(thread), draft);
+    assert.equal(draft.text, "instruction");
+    assert.deepEqual(reload().read(thread).guidanceTarget, next);
+  }
+  store.setGuidanceTarget(thread, target);
+  const revision = store.read(thread).revision;
+  store.writeText(thread, "new instruction");
+  assert.equal(store.acceptText(thread, revision), false);
+  assert.deepEqual(reload().read(thread).guidanceTarget, target);
+  assert.ok(store.acceptText(thread, store.read(thread).revision));
+  const restored = reload().read(thread);
+  assert.equal(restored.guidanceTarget, null);
+  assert.equal(restored.text, "");
+  assert.deepEqual(restored.missingSources, ["report.pdf"]);
+});
+
+test("damaged guidance targets never restore as ordinary messages", () => {
+  const { contents, reload } = fixture();
+  const draft = { text: "instruction", sources: [], mode: "chat" };
+  contents.set(thread, JSON.stringify(draft));
+  assert.equal(reload().read(thread).guidanceTarget, null);
+  for (const guidanceTarget of [false, "bad", {}, { taskId: "task", stepId: 3 }, { taskId: " ", stepId: "step" }]) {
+    contents.set(thread, JSON.stringify({ ...draft, guidanceTarget }));
+    const restored = reload();
+    const target = restored.read(thread).guidanceTarget;
+    assert.ok(target && (!target.taskId || !target.stepId));
+    assert.equal(restored.read(thread).text, draft.text);
+    restored.writeText(thread, "edited");
+    assert.deepEqual(reload().read(thread).guidanceTarget, target);
+    restored.setGuidanceTarget(thread, null);
+    assert.equal(reload().read(thread).text, "edited");
+    assert.equal(reload().read(thread).guidanceTarget, null);
+  }
+});
+
+test("question revision and step guidance cannot take over one another's drafts", () => {
+  const { store } = fixture();
+  const target = { taskId: "task", stepId: "step" };
+  const question = { runId: "run", originalText: "question" };
+  store.writeText(thread, "instruction");
+  store.setGuidanceTarget(thread, target);
+  assert.equal(store.beginQuestionRevision(thread, question), false);
+  assert.equal(store.read(thread).text, "instruction");
+  store.setGuidanceTarget(thread, null);
+  assert.ok(store.beginQuestionRevision(thread, question));
+  assert.equal(store.setGuidanceTarget(thread, target), false);
+  assert.equal(store.read(thread).text, "question");
+  assert.equal(store.read(thread).guidanceTarget, null);
+});
