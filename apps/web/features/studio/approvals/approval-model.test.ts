@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExecutionEvent, TaskApproval } from "@alcuin/contracts";
 import { approvalDraftKey, createApprovalDrafts, reasonLimit } from "./approval-draft.ts";
-import { actionFields, approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields, taskApprovalRecord } from "./approval-model.ts";
+import { actionFields, approvalParameterHint, approvalPreviewTitle, approvalRecords, argumentFields, correctionPointers, correctionRecord, taskApprovalRecord } from "./approval-model.ts";
 
 const event = (sequence: number, type: string, payload: Record<string, unknown>): ExecutionEvent => ({ id: `e${sequence}`, run_id: "run1", sequence, type, payload, timestamp: "2026-09-22T01:00:00Z" });
 const required = event(1, "approval.required", { approval_id: "a1", tool: "records.update", call_id: "call1", arguments: { record_id: "R-1", status: "ready" } });
@@ -220,4 +220,25 @@ test("partial previews compare known values only and never guess additions or re
     const record = approvalRecords([{ ...first, payload: { ...first.payload, ...patch } }], "waiting_for_approval")[0];
     assert.equal(record.canCorrect, undefined);
   }
+});
+
+test("a context reference must identify the exact earlier refusal, never supply its own text", () => {
+  const request = { ...required, payload: { ...required.payload, can_correct: true } };
+  const denial = event(2, "approval.decided", { approval_id: "a1", tool: "records.update", call_id: "call1",
+    decision: "denied", correction: "Use the second record." });
+  const ref = { run_id: request.run_id, approval_id: "a1", event_id: denial.id };
+  const receipt = { ...event(3, "context.assembled", { approval_corrections: [
+    null, {}, { ...ref, run_id: "run2" }, ref, ref,
+  ] }), run_id: "run2" };
+  assert.deepEqual(correctionPointers(receipt), [ref]);
+  assert.deepEqual(correctionPointers({ ...receipt, type: "tool.completed" }), []);
+  assert.deepEqual(correctionPointers(undefined), []);
+  assert.equal(correctionRecord(ref, [denial, request])?.correction, "Use the second record.");
+  assert.equal(correctionRecord({ ...ref, event_id: "other" }, [request, denial]), undefined);
+  for (const changed of [
+    [request, denial, denial], [request, { ...denial, sequence: 0 }], [required, denial],
+    [request, { ...denial, run_id: "run2" }], [denial], [request],
+    ...[{ call_id: "another" }, { decision: "approved" }, { tool: "other" }, { correction: "" }, { task_id: "t" }]
+      .map(extra => [request, { ...denial, payload: { ...denial.payload, ...extra } }]),
+  ]) assert.equal(correctionRecord(ref, changed), undefined);
 });

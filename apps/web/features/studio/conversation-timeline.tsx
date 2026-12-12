@@ -3,6 +3,7 @@
 import type { ReactNode, RefObject } from "react";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
+import { CorrectionSources } from "./approvals/correction-context";
 import { ConversationTurn } from "@/features/studio/conversation-turn";
 import type { ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
@@ -66,6 +67,7 @@ export function ConversationTimeline({
     }
   }
   return (
+    <CorrectionSources.Provider value={turns}>
     <div className="conversation-inner" role="log" aria-label={t("Conversation history")} aria-busy={running}>
       {history}
       {turns.length === 0 ? (emptyState ?? (
@@ -106,5 +108,6 @@ export function ConversationTimeline({
         {running ? t("Agent is responding") : ""}
       </span>
     </div>
+    </CorrectionSources.Provider>
   );
 }

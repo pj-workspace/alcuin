@@ -591,3 +591,19 @@ test("branch eligibility follows the saved run across hydration and final reconc
   history.messages = history.messages.filter(message => message.role === "user");
   assert.equal(turnsFromThreadDetail(history)[0]?.canBranch, undefined);
 });
+
+test("compact adjustment history restores old replies without replacing or duplicating full run events", () => {
+  const receipt: ExecutionEvent = { id: "ctx", type: "context.assembled", run_id: "run_1", sequence: 3,
+    timestamp: "2026-08-29T00:00:02Z", payload: { approval_corrections: [
+      { run_id: "earlier", approval_id: "a", event_id: "decision" },
+    ] } };
+  const history: ThreadDetail = { ...detail, correction_context_events: [
+    receipt, { ...receipt, run_id: "unknown" }, { ...receipt, type: "tool.completed", sequence: 4 },
+  ] };
+  const full = { ...receipt, payload: { ...receipt.payload, entries: [] } };
+  assert.deepEqual(turnsFromThreadDetail(history, [full])[0].events, [full]);
+  history.runs = [...history.runs, { ...history.runs[0], id: "later", created_at: "2026-08-29T00:00:10Z" }];
+  const restored = turnsFromThreadDetail(history);
+  assert.deepEqual(restored[0].events, [receipt]);
+  assert.deepEqual(restored[1].events, []);
+});

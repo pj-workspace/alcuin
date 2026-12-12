@@ -316,6 +316,12 @@ export function turnsFromThreadDetail(
     citations.push(event);
     citationsByRun.set(event.run_id, citations);
   }
+  for (const event of detail.correction_context_events ?? []) {
+    if (event.type !== "context.assembled" || !knownRunIds.has(event.run_id)) continue;
+    const records = citationsByRun.get(event.run_id) ?? [];
+    records.push(event);
+    citationsByRun.set(event.run_id, records);
+  }
   for (const event of detail.approval_events ?? []) {
     if (!["approval.required", "approval.decided", "tool.completed"].includes(event.type) || !knownRunIds.has(event.run_id)) continue;
     const records = citationsByRun.get(event.run_id) ?? [];

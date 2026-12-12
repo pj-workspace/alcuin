@@ -134,8 +134,31 @@ PUBLIC_LOOKUP_OUTCOMES = {
 }
 
 
+CORRECTION_QUERIES = ("which ticket did i mean", "我刚才改成了哪张工单")
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    if any(query in last_user.casefold() for query in CORRECTION_QUERIES):
+        # Only the historical user change can supply the answer. Neither an
+        # earlier assistant reply nor the initial ticket number is evidence.
+        for message in reversed(messages[:-1]):
+            if message.get("role") != "user":
+                continue
+            text = str(message.get("content") or "")
+            _, marker, block = text.rpartition("\n\nHistorical user corrections to denied proposals")
+            if not marker:
+                continue
+            try:
+                changes = json.loads(block.partition("\n")[2])
+            except ValueError:
+                continue
+            if isinstance(changes, list) and changes and isinstance(changes[-1], str):
+                match = re.search(r"\bINC-\d+\b", changes[-1])
+                if match:
+                    ticket = match.group()
+                    return f"你改成了 **{ticket}**。" if "工单" in last_user else f"You meant **{ticket}**."
+        return "No earlier change found."
     if seed := re.search(r"For the working title, use the seed ([A-Z0-9]+)\.", last_user):
         return f"Draft title: **Lantern {seed[1]}**."
     if "Which seed and working title did we choose?" in last_user:
@@ -381,7 +404,7 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
                 {"query": "release readiness policy", "limit": 3},
             )
         elif "ops_search_incidents" in tools and not any(
-            phrase in prompt for phrase in ("请帮我看看这份开放安排", "please review the reading room schedule",
+            phrase in prompt for phrase in (*CORRECTION_QUERIES, "请帮我看看这份开放安排", "please review the reading room schedule",
                                             "我应该几点到服务台", "when should i arrive at the desk", "working title")
         ):
             event = provider_tool_call("ops_search_incidents", {"query": prompt[:120]})

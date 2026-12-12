@@ -160,6 +160,8 @@ Choose **Review request** on a confirmation to compare the proposed change with 
 
 If the agent picked the wrong target, choose **Request changes** when available. Describe what to change and choose **Decline and send**. The original operation is declined. The agent receives your instruction in the same conversation. If it proposes another write, review it and decide again. For a revised proposal using the same tool, **Review request** shows your instruction and compares the visible values with the previous proposal.
 
+In a follow-up, open **1 earlier change included** above the reply to see which request the agent received as background. Choose **Action history** to check the original proposal and your decision. This applies to recent changes in the same chat. Each new write still needs approval.
+
 **Add a reason** saves a note in the decision record. It does not send instructions to the model. Unsent edits stay on the open page and clear on refresh.
 
 After you decide, **Action history** shows your choice and any matching execution receipt separately. Allowing an action does not guarantee it succeeded. A declined action ends at your decision.

@@ -14,6 +14,7 @@ import { savedReplyKind, type ConversationTurn as ConversationTurnModel } from "
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import { useI18n } from "@/shared/lib/i18n";
 import { approvalDraftKey } from "@/features/studio/approvals/approval-draft";
+import { CorrectionContext } from "./approvals/correction-context";
 import { ApprovalCard } from "@/features/studio/approvals/approval-card";
 import { approvalRecords, type ApprovalDecision } from "@/features/studio/approvals/approval-model";
 import { QuestionCard } from "@/features/studio/questions/question-card";
@@ -72,6 +73,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
+  const context = turn.events.find(e => e.run_id === turn.runId && e.type === "context.assembled");
   const approvals = approvalRecords(turn.events, turn.status).filter(record => !canvasApprovals?.includes(record.id));
   const rewrite = turn.artifactReferences?.find(reference => reference.selection);
   const queryIsMessage = Boolean(turn.webQuery && turn.input.trim().replace(/\s+/g, " ") === turn.webQuery.trim().replace(/\s+/g, " "));
@@ -132,6 +134,7 @@ export const ConversationTurn = memo(function ConversationTurn({
       )}
       <article className="agent-turn" tabIndex={-1} ref={agentRef} aria-label={t("Agent response")}>
         <div className="agent-turn-content">
+          {context?.payload.approval_corrections && <CorrectionContext key={context.id} event={context} />}
           <RunOutput
             events={turn.events}
             status={turn.status}

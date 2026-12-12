@@ -117,6 +117,35 @@ export function approvalRecords(events: ExecutionEvent[], runStatus: RunStatus |
   });
 }
 
+type CorrectionPointer = { run_id: string; approval_id: string; event_id: string };
+
+export function correctionPointers(event: ExecutionEvent | undefined): CorrectionPointer[] {
+  const refs = event?.payload.approval_corrections;
+  if (event?.type !== "context.assembled" || !Array.isArray(refs)) return [];
+  const seen = new Set<string>();
+  return refs.slice(-6).filter(ref => {
+    if (!ref || ![ref.run_id, ref.approval_id, ref.event_id].every(id => typeof id === "string" && id.trim())
+      || event.run_id === ref.run_id || seen.has(ref.event_id)) return false;
+    seen.add(ref.event_id);
+    return true;
+  });
+}
+
+/** A pointer is not a source of text. Resolve only an unambiguous, matching decision. */
+export function correctionRecord(ref: CorrectionPointer, events: ExecutionEvent[]) {
+  const pair = events.filter(e => e.run_id === ref.run_id && e.payload.approval_id === ref.approval_id
+    && (e.type === "approval.required" || e.type === "approval.decided"));
+  const request = pair.find(e => e.type === "approval.required");
+  const decision = pair.find(e => e.type === "approval.decided" && e.id === ref.event_id);
+  if (pair.length !== 2 || !request || !decision || decision.sequence <= request.sequence
+    || [request, decision].some(e => e.payload.source || e.payload.task_id || e.payload.step_id || e.payload.attempt_id)
+    || !request.payload.call_id || request.payload.call_id !== decision.payload.call_id
+    || !request.payload.tool || request.payload.tool !== decision.payload.tool) return;
+  const record = approvalRecords(events.filter(e => e.run_id === ref.run_id), "completed")
+    .find(item => item.id === ref.approval_id);
+  if (record?.canCorrect && record.correction && record.state === "denied") return record;
+}
+
 export function argumentFields(arguments_: Record<string, unknown>, labels?: Record<string, string>) {
   return Object.entries(arguments_).map(([key, value]) => ({
     label: typeof labels?.[key] === "string" ? labels[key] : key.replace(/[_-]+/g, " "),

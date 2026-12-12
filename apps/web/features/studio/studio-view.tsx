@@ -214,7 +214,7 @@ export function StudioView({
   const [interrupting, setInterrupting] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const modelListRef = useRef<ComposerSettingsHandle>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; runId?: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [composerFocused, setComposerFocused] = useState(false);
   const [unavailableRevision, setUnavailableRevision] = useState<{ key: string; runId: string } | null>(null);
@@ -709,9 +709,9 @@ export function StudioView({
   };
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
-  const showToast = useCallback((message: string, duration = 4000) => {
+  const showToast = useCallback((message: string, duration = 4000, runId?: string) => {
     window.clearTimeout(toastTimer.current);
-    setToast(message);
+    setToast({ message, runId });
     toastTimer.current = window.setTimeout(() => setToast(null), duration);
   }, []);
   const beginQuestionRevision = useCallback((runId: string, text: string, model?: ComposerModel) => {
@@ -800,7 +800,7 @@ export function StudioView({
     if (result === "missing") {
       showToast(locale === "zh" ? "原文档已不可用，已返回画布。" : "The original document is unavailable. You’re back in the canvas.");
     } else {
-      setToast(message => message === editNotice ? null : message);
+      setToast(current => current?.message === editNotice ? null : current);
     }
     artifactPanelRef.current?.focus({ preventScroll: true });
     return true;
@@ -1084,7 +1084,7 @@ export function StudioView({
       if (viewScopeRef.current === view) {
         const message = correction ? "Action declined and changes requested"
           : decision === "approved" ? "Your permission was recorded" : "This action was declined";
-        showToast(t(message), 2200);
+        showToast(t(message), 2200, runId);
       }
     } catch (error) {
       // The server may have saved the decision before the connection failed.
@@ -1576,7 +1576,8 @@ export function StudioView({
           </span>}
         </footer>}
       </aside>
-      {toast && (toast !== loadingNotice || restoringChat) && <Toast message={toast} />}
+      {toast && (!toast.runId || toast.runId === latestTurn?.runId) && (toast.message !== loadingNotice || restoringChat) &&
+        <Toast message={toast.message} />}
     </div>
     </PassageFollowupContext.Provider></CitationFollowupContext.Provider></CitationNavigationContext.Provider></CitationThreadContext.Provider>
   );
