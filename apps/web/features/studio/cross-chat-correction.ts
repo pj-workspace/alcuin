@@ -27,6 +27,15 @@ export function stillCorrects(part: MessageReferencePart, result: MessageCorrect
     hit.instruction === selected.instruction) ?? false;
 }
 
+// An updated quote keeps the source chat, even when the question lives elsewhere.
+// Recheck the exact edit and the preview of the new selection together.
+export function verifiedCorrectionQuote(original: MessageReferencePart, result: MessageCorrections,
+  selected: MessageCorrectionHit, preview: MessageReferencePart) {
+  return preview.type === "message_reference" && preview.role === "assistant" &&
+    preview.thread_id === original.thread_id && preview.run_id === selected.run_id &&
+    preview.created_at === selected.created_at && stillCorrects(original, result, selected);
+}
+
 export function verifiedReply(reply: ThreadReply, threadId: string, runId: string) {
   return reply?.thread_id === threadId && reply.run_id === runId &&
     typeof reply.message_id === "string" && !!reply.message_id.trim() &&

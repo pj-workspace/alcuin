@@ -1,6 +1,6 @@
 import type { MessageCorrectionHit, MessageCorrections, MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 import type { ReasoningEffort } from "@alcuin/sdk";
-import { stillCorrects } from "./cross-chat-correction.ts";
+import { verifiedCorrectionQuote } from "./cross-chat-correction.ts";
 import { savedAnswer } from "./citations/citation-model.ts";
 import { toggleVoiceHighlight, type ParkedVoiceTranscript, type VoiceCallReview } from "./media/voice-excerpt.ts";
 
@@ -491,8 +491,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
             typeof snapshot.thread_title !== "string" || !Number.isFinite(Date.parse(snapshot.created_at))) return false;
         if (intent === "correction") {
           if (draftThreadId(key) !== pointer.thread_id) return false;
-        } else if (intent.hit.run_id !== pointer.run_id ||
-          !stillCorrects(expected.snapshot, intent.lookup, intent.hit)) return false;
+        } else if (!verifiedCorrectionQuote(expected.snapshot, intent.lookup, intent.hit, snapshot)) return false;
       } else if (pointer.run_id !== expected.pointer.run_id) return false;
       const [replacement] = restoredMessages([pointer]);
       if (!replacement || !snapshot.excerpt.trim() || Array.from(snapshot.excerpt).length !== pointer.end - pointer.start) return false;

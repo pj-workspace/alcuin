@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedCorrections, correctionPair } from "./cross-chat-correction.ts";
+import { checkedCorrections, correctionPair, verifiedCorrectionQuote } from "./cross-chat-correction.ts";
 import type { ExecutionEvent, MessageReferencePart } from "@alcuin/contracts";
-import { buildReplyCorrectionHistory, createHistorySelector, exactReplacement, suggestedQuote } from "./reply-correction-history.ts";
+import { buildReplyCorrectionHistory, createHistorySelector, exactReplacement, suggestedQuote, sentCitationQuote } from "./reply-correction-history.ts";
 import type { ConversationTurn } from "./thread-session-reducer.ts";
 
 const createdAt = "2026-12-12T12:00:00Z";
@@ -185,4 +185,33 @@ test("external comparison resolves the right source pair without inheriting unre
   }
   assert.equal(correctionPair(part, hit, { ...before, text: "🚀旧版，新版。" }, after, []), undefined);
   assert.equal(correctionPair(part, { ...hit, end: 14 }, before, after, []), undefined);
+});
+
+test("a citation can only review the exact assistant quote sent with its own completed question", () => {
+  const part = quote("root");
+  const turn = { ...reply("answer"), hasSavedMessageReferences: true, messageReferences: [part] };
+  const source = { runId: "answer", messageReference: part, messageCreatedAt: part.created_at, snippet: part.excerpt };
+  assert.equal(sentCitationQuote(turn, source), part);
+  for (const update of [{ runId: "root" }, { runId: "another" }, { messageCreatedAt: "2026-12-13T00:00:00Z" },
+    { snippet: "新版" }, { messageReference: quote("root", 1, 3) }, { messageReference: { ...part, thread_id: "other" } },
+    { messageReference: { ...part, role: "user" as const } }]) {
+    assert.equal(sentCitationQuote(turn, { ...source, ...update }), undefined);
+  }
+  for (const change of [{ status: "failed" as const }, { optimistic: true }, { hasSavedMessageReferences: false },
+    { messageReferences: [part, part] }, { messageReferences: [] }, { replyCorrectionRunId: "root" }]) {
+    assert.equal(sentCitationQuote({ ...turn, ...change }, source), undefined);
+  }
+});
+
+test("a selected new passage must be from the verified correction and its saved message", () => {
+  const part = quote("root");
+  const hit = { run_id: "revised", start: 4, end: 6, created_at: "2026-12-12T13:00:00Z", instruction: "只改第二处" };
+  const lookup = { reference: part, corrections: [hit] };
+  const preview = { ...quote("revised"), created_at: hit.created_at, excerpt: "新版" };
+  assert.equal(verifiedCorrectionQuote(part, lookup, hit, preview), true);
+  for (const changes of [{ run_id: "root" }, { run_id: "foreign" }, { created_at: part.created_at },
+    { thread_id: "foreign" }, { role: "user" as const }]) {
+    assert.equal(verifiedCorrectionQuote(part, lookup, hit, { ...preview, ...changes }), false);
+  }
+  assert.equal(verifiedCorrectionQuote(part, { ...lookup, corrections: [] }, hit, preview), false);
 });

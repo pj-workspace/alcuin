@@ -1,4 +1,5 @@
 import type { MessageReferencePart } from "@alcuin/contracts";
+import type { CitationSource } from "./citations/citation-model.ts";
 import { canCorrectReply } from "./reply-correction-preview.ts";
 import type { ConversationTurn } from "./thread-session-reducer.ts";
 
@@ -8,6 +9,23 @@ export type ReplyCorrectionRecord = {
   reference: MessageReferencePart;
   depth: number;
 };
+
+// Match the persisted question, not just a run mentioned by the model.
+// Other chats can contribute a quote, but never supply the receiving turn.
+export function sentCitationQuote(turn: ConversationTurn,
+  source: Pick<CitationSource, "runId" | "messageReference" | "messageCreatedAt" | "snippet">) {
+  const ref = source.messageReference;
+  if (!ref || ref.role !== "assistant" || !turn.runId || source.runId !== turn.runId || ref.run_id === turn.runId ||
+    turn.optimistic || turn.status !== "completed" || !turn.hasSavedMessageReferences || turn.replyCorrectionRunId ||
+    !source.snippet?.trim() || !source.messageCreatedAt || !Number.isFinite(Date.parse(source.messageCreatedAt)) ||
+    !Number.isSafeInteger(ref.start) || !Number.isSafeInteger(ref.end) || ref.start < 0 || ref.end - ref.start > 1200 ||
+    Array.from(source.snippet).length !== ref.end - ref.start) return;
+  const matches = turn.messageReferences?.filter(part => part.type === "message_reference" && part.role === ref.role &&
+    part.thread_id === ref.thread_id && part.run_id === ref.run_id && part.start === ref.start && part.end === ref.end);
+  if (matches?.length === 1 && matches[0].excerpt === source.snippet && matches[0].created_at === source.messageCreatedAt) {
+    return matches[0];
+  }
+}
 
 // An inline replacement is meaningful only if the entire rest of the answer
 // was preserved. Leave structural Markdown and multi-edit replies to comparison.
