@@ -44,6 +44,7 @@ import type {
   ThreadConfiguration,
   ThreadDetail,
   ThreadMessage,
+  ThreadReply,
   UpdateArtifactPayload,
   WorkspacePreferences,
 } from "@alcuin/contracts";
@@ -292,6 +293,8 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     }),
   getThread: (threadId: string, signal?: AbortSignal) =>
     request<ThreadDetail>(`/v1/threads/${resourceId(threadId)}`, { signal }),
+  getThreadReply: (threadId: string, runId: string, signal?: AbortSignal) =>
+    request<ThreadReply>(`/v1/threads/${resourceId(threadId)}/runs/${resourceId(runId)}/reply`, { signal, cache: "no-store" }),
   branchThread: (threadId: string, { run_id, request_id }: ThreadBranchRequest, signal?: AbortSignal) =>
     request<Thread>(`/v1/threads/${resourceId(threadId)}/branches`, {
       method: "POST", body: JSON.stringify({ run_id, request_id }), signal, cache: "no-store",

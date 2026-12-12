@@ -266,6 +266,41 @@ def test_context_bounds_unicode_and_stops_at_nearest_credential(monkeypatch):
             assert "ababa" not in result.text
 
 
+def test_reply_and_quote_paths_protect_signing_and_operator_secrets(monkeypatch):
+    signing, operator = "test-signing-value", "test-operator-value"
+    monkeypatch.setenv("ALCUIN_SIGNING_SECRET", signing)
+    monkeypatch.setenv("ALCUIN_OPERATOR_API_KEY", operator)
+    with make_client() as client:
+        store = client.app.state.store
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        search = "/v1/search/messages"
+        for secret in (signing, operator):
+            thread = store.create_thread("ws_demo", "agt_starter", secret, {})
+            run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], "Question")
+            text = secret + "前🚀后" + secret
+            store.finalize_assistant_message("ws_demo", run["id"], "completed", text, 1)
+            runs = f"/v1/threads/{thread['id']}/runs"
+            assert client.get(f"{runs}/{run['id']}/reply", headers=headers).status_code == 404
+            pointer = dict(thread_id=thread["id"], run_id=run["id"], role="assistant",
+                           start=len(secret) + 1, end=len(secret) + 2)
+            for start, end in [(0, len(secret)), (len(secret) - 1, len(secret) + 1)]:
+                protected = {**pointer, "start": start, "end": end}
+                for route in ("preview", "context"):
+                    assert client.post(f"{search}/{route}", json=protected, headers=headers).status_code == 404
+                payload = {"input": "Compare", "message_references": [protected]}
+                assert client.post(runs, json=payload, headers=headers).status_code == 404
+
+            context = client.post(f"{search}/context", json=pointer, headers=headers).json()
+            assert context["reference"]["excerpt"] == "🚀"
+            assert context["reference"]["thread_title"] == "[REDACTED]"
+            assert (context["before"], context["after"]) == ("前", "后")
+            assert context["has_earlier"] and context["has_later"]
+            query = {"thread_id": thread["id"], "quotable_only": True}
+            assert client.post(search, json={**query, "query": "🚀"}, headers=headers).json() == []
+            safe = client.post(search, json={**query, "query": "Question"}, headers=headers).json()
+            assert safe[0]["thread_title"] == "[REDACTED]"
+
+
 def test_context_returns_only_complete_assistant_citations_relative_to_the_selection():
     with make_client() as client:
         store = client.app.state.store

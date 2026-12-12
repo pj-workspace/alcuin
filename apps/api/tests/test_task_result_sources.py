@@ -30,6 +30,24 @@ def test_task_result_identifies_run_that_produced_summary(summaries, owner, summ
     assert result["summary"] == summary
 
 
+@pytest.mark.parametrize("tail", ["", "完整结尾 [[cite:s1]]"])
+def test_step_result_marks_truncated_replies_without_copying_them_into_tasks(tail):
+    repository = Mock()
+    prefix = "🌍" * 4_000
+    repository.get_run.return_value = {"id": "run_1", "output_message_id": "msg_1"}
+    repository.get_message.return_value = {
+        "parts": [{"type": "text", "text": prefix}, {"type": "text", "text": tail}],
+    }
+    task = {"plan": {"steps": [
+        {"id": "step_1", "status": "completed", "attempts": [{"run_id": "run_1"}]},
+    ]}}
+    result = TaskCoordinator(repository, Mock())._task_result("workspace", task)
+    step, = result["steps"]
+    assert step["message_id"] == "msg_1"
+    assert step["summary_truncated"] is bool(tail)
+    assert step["summary"] == result["summary"] == prefix
+
+
 def test_task_citation_evidence_uses_source_title_and_preserves_event_identity():
     repository = Mock()
     events = [

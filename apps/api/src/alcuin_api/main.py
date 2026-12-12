@@ -1244,7 +1244,7 @@ def create_app(
             raise missing("Message excerpt")
         text = source["source_text"]
         excerpt = text[pointer.start:pointer.end]
-        secrets = configured_secrets(settings)
+        secrets = thread_title_secrets(settings)
         if overlaps_secret(text, pointer.start, pointer.end, secrets):
             raise missing("Message excerpt")
         title = source["thread_title"]
@@ -1305,7 +1305,7 @@ def create_app(
         query = payload.query.strip()
         if not query or "\x00" in query:
             return []
-        secrets = configured_secrets(settings) if payload.quotable_only else ()
+        secrets = thread_title_secrets(settings) if payload.quotable_only else ()
         padding = max((len(secret) for secret in secrets if secret), default=0)
         hits = repository.search_messages(scope.workspace_id, query, quotable_only=payload.quotable_only,
                                           thread_id=payload.thread_id, guard_chars=padding)
@@ -1828,31 +1828,53 @@ def create_app(
             run["can_revise_question"] = run_id in revisable_questions(scope, run["thread_id"], [run_id])
         return {**run, "events": repository.list_events(scope.workspace_id, run_id, after)}
 
-    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply/download")
-    async def download_thread_reply(
-        thread_id: str, run_id: str, scope: ScopeDependency,
-        format: Literal["docx", "md"] = "docx", locale: Literal["en", "zh"] = "en",
-    ) -> Response:
+    def saved_reply(
+        thread_id: str, run_id: str, scope: RequestScope, *, allow_partial: bool,
+    ) -> tuple[str, str, str]:
         require_workspace_operator(scope)
         scope.require("run:read")
         run = repository.get_run(scope.workspace_id, run_id)
         if not run or run["thread_id"] != thread_id:
             raise missing("Run")
         require_run_agent(scope, run)
+        if not allow_partial and run["status"] != "completed":
+            raise HTTPException(status_code=409, detail="A completed reply is required")
         if run["status"] not in {"completed", "failed", "cancelled"}:
             raise HTTPException(status_code=409, detail="Wait for the reply to finish before downloading")
         message_id = run.get("output_message_id")
         message = repository.get_message(scope.workspace_id, message_id) if message_id else None
-        if (not message or message["role"] != "assistant" or message["run_id"] != run_id
-                or message["thread_id"] != thread_id or message["status"] != run["status"]):
+        if (
+            not message or message["id"] != message_id or message["role"] != "assistant"
+            or message["run_id"] != run_id or message["thread_id"] != thread_id
+            or message["status"] != run["status"]
+        ):
             raise HTTPException(status_code=409, detail="No saved reply is available")
         content = "".join(part["text"] for part in message["parts"]
                           if part.get("type") == "text" and isinstance(part.get("text"), str))
         if not content.strip():
             raise HTTPException(status_code=409, detail="The saved reply has no text")
+        return message["id"], run["status"], content
+
+    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply")
+    def get_thread_reply(
+        thread_id: str, run_id: str, scope: ScopeDependency, response: Response,
+    ) -> dict[str, str]:
+        message_id, _, content = saved_reply(thread_id, run_id, scope, allow_partial=False)
+        # Redacting in place would invalidate the offsets used for message references.
+        if any(secret and secret in content for secret in thread_title_secrets(settings)):
+            raise missing("Reply")
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"thread_id": thread_id, "run_id": run_id, "message_id": message_id, "text": content}
+
+    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply/download")
+    async def download_thread_reply(
+        thread_id: str, run_id: str, scope: ScopeDependency,
+        format: Literal["docx", "md"] = "docx", locale: Literal["en", "zh"] = "en",
+    ) -> Response:
+        _, run_status, content = saved_reply(thread_id, run_id, scope, allow_partial=True)
         citations = repository.list_reply_citation_payloads(scope.workspace_id, run_id)
         try:
-            return await asyncio.to_thread(download_reply, content, format, locale, run["status"], citations)
+            return await asyncio.to_thread(download_reply, content, format, locale, run_status, citations)
         except DocumentExportError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

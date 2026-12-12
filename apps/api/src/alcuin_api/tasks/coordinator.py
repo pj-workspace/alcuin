@@ -564,6 +564,7 @@ class TaskCoordinator:
             "run_id": run["id"],
             "message_id": message_id,
             "summary": text[:4_000],
+            "summary_truncated": len(text) > 4_000,
         }
 
     def _run_evidence(
@@ -702,6 +703,8 @@ class TaskCoordinator:
                     "step_id": str(step.get("id") or ""),
                     "title": str(step.get("title") or "Step"),
                     "run_id": run_id,
+                    "message_id": output.get("message_id"),
+                    "summary_truncated": output.get("summary_truncated", False),
                     "summary": str(output.get("summary") or "")[:4_000],
                 }
             )

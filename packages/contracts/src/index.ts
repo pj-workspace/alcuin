@@ -691,6 +691,14 @@ export interface Run {
   completed_at?: string | null;
 }
 
+/** Exact text of one completed assistant output, before Markdown rendering. */
+export interface ThreadReply {
+  thread_id: string;
+  run_id: string;
+  message_id: string;
+  text: string;
+}
+
 export interface ThreadDetail {
   thread: Thread;
   messages: ThreadMessage[];

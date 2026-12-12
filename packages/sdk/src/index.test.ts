@@ -1263,6 +1263,22 @@ test("compact chat reconstructs the bounded operator web lookup receipt", () => 
   assert.deepEqual(ordinary?.payload, { tool: "web.search", status: "succeeded", result_summary: "summary" });
 });
 
+test("a complete step reply loads only its saved output and preserves exact Unicode text", async () => {
+  const signal = new AbortController().signal;
+  const reply = { thread_id: "thread/1", run_id: "r#1", message_id: "msg", text: "  🌍\r\n**原文**  " };
+  const client = createAlcuinClient({
+    baseUrl: "https://alcuin.test", workspaceId: "ws1",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/threads/thread%2F1/runs/r%231/reply");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws1");
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      return Response.json(reply);
+    },
+  });
+  assert.deepEqual(await client.getThreadReply("thread/1", "r#1", signal), reply);
+});
+
 test("reply downloads preserve bytes and handle UTF-8 filenames without accepting paths", async () => {
   const { signal } = new AbortController();
   let header = `attachment; filename="reply.md"; filename*=UTF-8''${encodeURIComponent("项目小结.md")}`;
