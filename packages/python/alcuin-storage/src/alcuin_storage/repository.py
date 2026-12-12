@@ -3404,6 +3404,46 @@ class SqlRepository(HumanInputStorage):
         )
         return {"title": row["title"], "goal": row["goal"]} if row else None
 
+    def list_task_step_origins(
+        self, workspace_id: str, thread_id: str, message_ids: list[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Resolve only the requested assistant outputs, including those from older Tasks."""
+        if not message_ids:
+            return {}
+        # The unique (run_id, role) index identifies the Run's output_message_id
+        # even for legacy results that did not snapshot the message ID.
+        rows = self._all(
+            """SELECT m.id AS message_id, t.id AS task_id, s.id AS step_id, s.position AS ordinal,
+                      CASE WHEN s.step_key = 'intervention-' || (s.input_json::json->>'intervention_id')
+                           THEN 'Apply follow-up instructions' ELSE s.title END AS title
+               FROM messages m
+               JOIN runs r ON r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id AND r.id = m.run_id
+               JOIN task_run_links l ON l.workspace_id = r.workspace_id AND l.run_id = r.id
+               JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id AND t.thread_id = r.thread_id
+               JOIN task_steps s ON s.workspace_id = t.workspace_id AND s.task_id = t.id
+                 AND s.plan_id = t.current_plan_id AND s.id = l.step_id
+               JOIN task_step_attempts a ON a.workspace_id = t.workspace_id AND a.task_id = t.id
+                 AND a.step_id = s.id AND a.id = l.attempt_id
+               WHERE m.workspace_id = ? AND m.thread_id = ? AND m.id = ANY(?)
+                 AND m.role = 'assistant' AND m.status = 'completed' AND r.status = 'completed'
+                 AND t.status = 'completed' AND s.status = 'completed' AND a.status = 'completed'
+                 AND a.attempt = (SELECT MAX(x.attempt) FROM task_step_attempts x
+                     WHERE x.workspace_id = a.workspace_id AND x.task_id = a.task_id AND x.step_id = a.step_id)
+                 AND EXISTS (
+                     SELECT 1 FROM jsonb_array_elements(
+                         CASE WHEN jsonb_typeof(t.result_json::jsonb->'steps') = 'array'
+                              THEN t.result_json::jsonb->'steps' ELSE '[]'::jsonb END
+                     ) AS saved(step)
+                     WHERE step->>'step_id' = s.id AND step->>'run_id' = r.id
+                       AND COALESCE(step->>'message_id', m.id) = m.id
+                 )""",
+            (workspace_id, thread_id, message_ids),
+        )
+        return {
+            row["message_id"]: {key: row[key] for key in ("task_id", "step_id", "ordinal", "title")}
+            for row in rows
+        }
+
     def list_revisable_questions(
         self, workspace_id: str, thread_id: str, run_ids: list[str],
     ) -> dict[str, str]:

@@ -1487,6 +1487,18 @@ def create_app(
                 for part in message["parts"]
             ]
 
+        if scope.embed:
+            return
+        replies = [m for m in messages if m["role"] == "assistant" and m["status"] == "completed" and m.get("run_id")]
+        origins = repository.list_task_step_origins(scope.workspace_id, thread_id, [m["id"] for m in replies])
+        for reply in replies:
+            origin = origins.get(reply["id"])
+            if origin:
+                title = origin["title"]
+                if any(secret and secret in title for secret in secrets):
+                    title = "[REDACTED]"
+                reply["task_step"] = {**origin, "title": title}
+
     @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail)
     async def get_thread(thread_id: str, scope: ScopeDependency) -> dict:
         scope.require("run:read")

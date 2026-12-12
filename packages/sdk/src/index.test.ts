@@ -1263,6 +1263,20 @@ test("compact chat reconstructs the bounded operator web lookup receipt", () => 
   assert.deepEqual(ordinary?.payload, { tool: "web.search", status: "succeeded", result_summary: "summary" });
 });
 
+test("historical task reads use the current workspace and can be cancelled on return", async () => {
+  const { signal } = new AbortController();
+  const client = createAlcuinClient({
+    baseUrl: "https://alcuin.test", workspaceId: "ws1",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/tasks/task%2F1");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws1");
+      assert.equal(init?.signal, signal);
+      return Response.json({ id: "task/1" });
+    },
+  });
+  assert.equal((await client.getTask("task/1", signal)).id, "task/1");
+});
+
 test("a complete step reply loads only its saved output and preserves exact Unicode text", async () => {
   const signal = new AbortController().signal;
   const reply = { thread_id: "thread/1", run_id: "r#1", message_id: "msg", text: "  🌍\r\n**原文**  " };

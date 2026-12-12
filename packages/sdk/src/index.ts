@@ -261,7 +261,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     request<{ artifact_id: string; applied_version: number } | null>(`/v1/runs/${resourceId(runId)}/rewrite-receipt`, { cache: "no-store", signal }),
   applyRewrite: (runId: string, signal?: AbortSignal) => request<{ artifact_id: string; applied_version: number }>(
     `/v1/runs/${resourceId(runId)}/apply-rewrite`, { method: "POST", signal }),
-  getTask: (taskId: string) => request<Task>(`/v1/tasks/${resourceId(taskId)}`),
+  getTask: (taskId: string, signal?: AbortSignal) => request<Task>(`/v1/tasks/${resourceId(taskId)}`, { signal }),
   listTasks: (options: { threadId?: string; statuses?: Task["status"][]; limit?: number } = {}) => {
     const search = new URLSearchParams();
     if (options.threadId) search.set("thread_id", options.threadId);

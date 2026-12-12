@@ -148,6 +148,14 @@ export interface AgentRuleBinding {
   rule_version_id: string;
 }
 
+/** Display-only provenance for a completed task reply in its own thread. */
+export interface TaskStepOrigin {
+  task_id: string;
+  step_id: string;
+  ordinal: number;
+  title: string;
+}
+
 export interface ThreadMessage {
   id: string;
   workspace_id: string;
@@ -158,6 +166,7 @@ export interface ThreadMessage {
   role: "user" | "assistant";
   status: MessageStatus;
   parts: MessagePart[];
+  task_step?: TaskStepOrigin;
   can_revise_question?: boolean;
   created_at: string;
   completed_at?: string | null;

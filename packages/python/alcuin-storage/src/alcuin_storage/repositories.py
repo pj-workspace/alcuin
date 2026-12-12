@@ -120,6 +120,10 @@ class ConversationRepository(Protocol):
 
     def get_thread_run_task_step(self, workspace_id: str, thread_id: str, run_id: str) -> dict[str, str] | None: ...
 
+    def list_task_step_origins(
+        self, workspace_id: str, thread_id: str, message_ids: list[str],
+    ) -> dict[str, Record]: ...
+
     def list_revisable_questions(
         self, workspace_id: str, thread_id: str, run_ids: list[str],
     ) -> dict[str, str]: ...
