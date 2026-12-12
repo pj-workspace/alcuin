@@ -109,6 +109,9 @@
 .sheet footer [role=alert] { color: var(--danger); }
 .actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-inline-start: auto; flex-wrap: wrap; }
 .actions button { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 540; border-radius: 10px; }
+.actions .compare { color: var(--ultramarine); background: var(--ultramarine-soft); }
+.actions .compare:enabled:hover { background: color-mix(in srgb, var(--ultramarine) 16%, transparent); }
+.actions .compare:disabled { opacity: .6; }
 .actions .quote { color: var(--surface-strong); background: var(--ink); }
 .actions .quote:disabled { color: var(--quiet); background: var(--panel-hover); cursor: default; }
 .actions .quote:enabled:hover { background: color-mix(in srgb, var(--ink) 85%, var(--muted)); }
@@ -133,6 +136,9 @@
   .actions button { padding-inline: 9px; }
   .actions .quote { flex: auto; }
 }
+@media (max-width: 359px) {
+  .actions:has(.compare) button { flex: 1 1 100%; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .dialog[open] { animation: enter 190ms var(--ease-spring) both; }
   .dialog[open]::backdrop { animation: fade 160ms ease both; }
@@ -140,7 +146,7 @@
   .dialog[data-closing=true]::backdrop { animation: fade 150ms ease reverse both; }
   .sheet li, .sheet input, .sheet a, .sheet button { transition: background-color 160ms, color 160ms, border-color 160ms; }
   .box input:checked + svg { animation: tick 165ms var(--ease-spring); }
-  .words :is(ins,del), .reuse { animation: fade 180ms var(--ease-out); }
+  .words :is(ins,del), .reuse, .compare { animation: fade 180ms var(--ease-out); }
   .quote[aria-busy=true] svg { animation: spin 800ms linear infinite; }
 }
 @keyframes enter { from { opacity: 0; transform: translateY(18px); } }

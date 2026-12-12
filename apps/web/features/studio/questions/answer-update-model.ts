@@ -1,6 +1,7 @@
 import type { AnswerUpdateMessagePart, ExecutionEvent } from "@alcuin/contracts";
 import type { ConversationTurn } from "../thread-session-reducer.ts";
 import { receiptSource } from "../citations/citation-model.ts";
+import { answerEntries, loadedAnswerSource, type AnswerEntry, type AnswerHistory } from "./answer-history.ts";
 import { questionRecords } from "./question-model.ts";
 
 export function latestAnswerUpdate(turns: readonly ConversationTurn[], target: AnswerUpdateMessagePart) {
@@ -40,4 +41,23 @@ export function answerInContext(turns: readonly ConversationTurn[], threadId: st
     question: record.question, input_id: ref.input_id,
   });
   if (turn?.runId === ref.run_id) return { question: record.question, text: turn.confirmedInput };
+}
+
+/** Compare an explicit context pointer with the latest accepted change, never a timestamp or a draft. */
+export function answerChangeForReply(
+  turns: readonly ConversationTurn[], threadId: string, replyId: string, ref: UpdatePointer, history: AnswerHistory,
+): { target: AnswerUpdateMessagePart; then: AnswerEntry; latest: AnswerEntry } | undefined {
+  const answer = answerInContext(turns, threadId, replyId, ref);
+  if (!answer?.text) return;
+  const target = turns.find(turn => turn.runId === ref.run_id)?.answerUpdate;
+  if (!target || target.run_id !== ref.source_run_id || target.input_id !== ref.input_id || target.question !== answer.question) return;
+  const entries = answerEntries(history, threadId, target);
+  const then = entries.find(entry => entry.runId === ref.run_id);
+  const latest = entries.at(-1);
+  if (!then || then.text !== answer.text || !latest?.source || latest.text === then.text) return;
+  // A stale history or a missing receipt must not promote an older change to "latest".
+  const current = latestAnswerUpdate(turns, target);
+  if (!current || current.runId !== latest.runId || current.confirmedInput !== latest.text ||
+      loadedAnswerSource(threadId, target, latest, current.events)?.eventId !== latest.source.eventId) return;
+  return { target, then, latest };
 }

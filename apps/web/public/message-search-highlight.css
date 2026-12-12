@@ -3,3 +3,11 @@
   color: var(--ink);
   background-color: color-mix(in srgb, var(--ultramarine) 25%, var(--surface-strong));
 }
+
+::highlight(alcuin-reply-before) {
+  background-color: color-mix(in srgb, var(--danger) 25%, transparent);
+}
+
+::highlight(alcuin-reply-after) {
+  background-color: color-mix(in srgb, var(--success) 30%, transparent);
+}

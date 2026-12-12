@@ -33,10 +33,11 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep }: {
+export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep, fromAnswers }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
   step?: "original" | "revised";
+  fromAnswers?: boolean;
   taskStep?: string;
 }) {
   const zh = useI18n().locale === "zh";
@@ -143,7 +144,9 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
       if (!closing.current && dialog.current) setBusy(false);
     }
   }
-  const title = step === "original" ? (zh ? "选取原回答片段 · 1/2" : "Select from the original reply · 1/2")
+  const title = fromAnswers && step === "original" ? (zh ? "选取较早的回复 · 1/2" : "Select from the earlier reply · 1/2")
+    : fromAnswers && step === "revised" ? (zh ? "选取较新的回复 · 2/2" : "Select from the later reply · 2/2")
+    : step === "original" ? (zh ? "选取原回答片段 · 1/2" : "Select from the original reply · 1/2")
     : step === "revised" ? (zh ? "选取新回答片段 · 2/2" : "Select from the new reply · 2/2")
     : zh ? "引用回复片段" : "Quote a reply";
   const action = step === "original" ? (zh ? "下一步" : "Next")

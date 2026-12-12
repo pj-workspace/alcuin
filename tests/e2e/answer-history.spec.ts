@@ -6,7 +6,7 @@ const runs = /\/v1\/threads\/[^/]+\/runs$/;
 
 test.setTimeout(60_000);
 
-async function correctedThread(page: Page, zh: boolean) {
+async function correctedThread(page: Page, zh: boolean, followup?: string) {
   await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), zh ? "zh" : "en");
   await page.goto("/studio?thread=new");
   const composer = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input", exact: true });
@@ -30,7 +30,7 @@ async function correctedThread(page: Page, zh: boolean) {
   const original = zh ? "夜班交接主管。" : "Night-shift supervisors preparing the handover.";
   const first = zh ? "负责发布的研发团队。" : "The engineering team managing the release.";
   const latest = zh ? "负责发布的设计团队。" : "The design team managing the release.";
-  const draft = zh ? "报告的受众从谁改成了谁？请分别引用两次回答。" : "How did the report audience change? Cite both answers.";
+  const draft = followup ?? (zh ? "报告的受众从谁改成了谁？请分别引用两次回答。" : "How did the report audience change? Cite both answers.");
   await composer.fill(zh ? "先问我报告给谁看，再引用我的受众要求。"
     : "Ask my audience before drafting the report, then cite my audience requirement.");
   const { run } = await submit(send);
@@ -45,12 +45,14 @@ async function correctedThread(page: Page, zh: boolean) {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox").fill(answer);
     const result = await submit(button(dialog, zh ? "更新并重新回答" : "Update and reply"));
+    await expect(dialog).toBeHidden();
     await completed(result.run.id);
     return result.run.id;
   }
   const earlierId = await update(first);
   const latestId = await update(latest);
   await composer.fill(draft);
+  await expect(composer).toHaveValue(draft);
   const historyLabel = zh ? "回答记录" : "Answer history";
   await expect(button(card, historyLabel)).toBeVisible();
   const earlierTurn = turn(earlierId).locator(".user-turn");
@@ -150,6 +152,147 @@ test("compare and quote two updates from an earlier turn and return to the cited
   await expect(earlierTurn).toBeFocused();
 });
 
+
+test("compare an earlier reply with the latest after reload and quote both without resending an update", async ({ page, isMobile }) => {
+  const zh = isMobile;
+  const { first, latest, run, earlierId, latestId, composer, draft, send, historyLabel, reply, submit, posts, completed } =
+    await correctedThread(page, zh, zh ? "两条回复分别写给谁？请引用原文。" : "Who is each reply for? Cite both replies.");
+  await page.reload();
+  await expect(composer).toHaveValue(draft);
+  const earlier = reply(earlierId);
+  await button(earlier, zh ? "参考的更正" : "Updated answers in context").click();
+  await button(earlier, zh ? "对比最新回答" : "Compare with latest").click();
+
+  const history = page.getByRole("dialog", { name: historyLabel, exact: true });
+  const checkbox = (name: string) => history.getByRole("checkbox", { name, exact: true });
+  async function checkSelection() {
+    await expect(history).toBeVisible();
+    await expect(checkbox(zh ? "选择原回答" : "Select original answer")).not.toBeChecked();
+    await expect(checkbox(zh ? "选择第 1 次更正" : "Select update 1")).toBeChecked();
+    await expect(checkbox(zh ? "选择最新回答" : "Select latest answer")).toBeChecked();
+  }
+  await checkSelection();
+  const title = zh ? "对比 AI 回复" : "Compare AI replies";
+  const compare = button(history, title);
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  await compare.click();
+  const claim = (answer: string) => zh ? `这份报告现在写给${answer}` : `The current audience is ${answer}`;
+  const earlierName = zh ? "较早的回复" : "Earlier reply";
+  const laterName = zh ? "较新的回复" : "Later reply";
+  async function checkPane(name: string, answer: string, other: string) {
+    const pane = dialog.getByRole("region", { name, exact: true });
+    await expect(pane).toBeVisible();
+    await expect(pane.locator("p[dir=auto]").first()).toHaveText(answer);
+    await expect(pane).toContainText(claim(answer));
+    await expect(pane).not.toContainText(claim(other));
+  }
+  await checkPane(laterName, latest, first);
+  const highlights = button(dialog, zh ? "标出回复差异" : "Highlight differences");
+  await expect(highlights).toHaveAttribute("aria-pressed", "true");
+  const marks = () => page.evaluate(() => ["alcuin-reply-before", "alcuin-reply-after"].map(name => {
+    const mark = CSS.highlights.get(name);
+    return mark ? [...mark].map(range => range.toString()).join("") : null;
+  }));
+  await expect.poll(marks).toEqual(zh ? ["研发", "设计"] : ["engineering", "design"]);
+  await highlights.click();
+  await expect.poll(marks).toEqual([null, null]);
+  await highlights.click();
+  if (isMobile) {
+    await expect(dialog.getByRole("tab", { name: laterName })).toHaveAttribute("aria-selected", "true");
+    await dialog.getByRole("tab", { name: earlierName }).click();
+    await expect(dialog.getByRole("region", { name: laterName })).toBeHidden();
+  }
+  await checkPane(earlierName, first, latest);
+  await button(dialog, zh ? "返回回答记录" : "Back to answer history").click();
+  await checkSelection();
+  await expect(compare).toBeFocused();
+  await expect.poll(marks).toEqual([null, null]);
+  await compare.click();
+  await button(dialog, zh ? "引用两条回复" : "Quote both replies").click();
+  await expect(dialog).toBeHidden();
+  await expect(history).toBeHidden();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(draft);
+
+  // The stored text includes any citation markers hidden by the rendered panes.
+  const response = await page.request.get(`http://localhost:8100/v1/threads/${run.thread_id}`, {
+    headers: { "X-Alcuin-Workspace": "ws_demo" },
+  });
+  expect(response.ok()).toBeTruthy();
+  const detail = await response.json() as ThreadDetail;
+  const ids = [earlierId, latestId];
+  const excerpts = ids.map((id, index) => {
+    const message = detail.messages.find(item => item.role === "assistant" && item.run_id === id);
+    const text = message?.parts.flatMap(part => part.type === "text" ? [part.text] : []).join("") ?? "";
+    expect(text).toContain(claim([first, latest][index]!));
+    return text;
+  });
+  await expect(page.locator("section[data-draft-key] blockquote")).toHaveText(excerpts);
+  await expect(page.locator("section[data-draft-key] summary strong")).toHaveText([earlierName, laterName]);
+  expect(posts()).toBe(3);
+  const { body, run: comparison } = await submit(send);
+  expect(body.input).toBe(draft);
+  expect(body.message_references).toEqual(ids.map((run_id, index) => ({
+    thread_id: run.thread_id, run_id, role: "assistant", start: 0, end: Array.from(excerpts[index]!).length,
+  })));
+  expect(body.updates_answer ?? null).toBeNull();
+  expect(body.citation_references ?? []).toEqual([]);
+  expect(posts()).toBe(4);
+  const posted = page.locator(`.conversation-turn[data-run-id="${comparison.id}"] .user-turn`);
+  await expect(posted.locator("summary strong")).toHaveText([earlierName, laterName]);
+  await completed(comparison.id);
+  await page.reload();
+  await expect(posted.locator("summary strong")).toHaveText([earlierName, laterName]);
+  const citations = reply(comparison.id).locator(".citation-inline");
+  await expect(citations).toHaveCount(2);
+  for (const [index, id] of ids.entries()) {
+    await citations.nth(index).click();
+    const preview = page.locator("dialog.citation-preview");
+    await expect(preview).toContainText([earlierName, laterName][index]);
+    await expect(preview.locator(".citation-excerpt")).toContainText(claim([first, latest][index]));
+    const link = preview.getByRole("link", { name: zh ? "查看原消息" : "Open original message" });
+    expect(new URL((await link.getAttribute("href"))!, page.url()).searchParams.get("run")).toBe(id);
+    await preview.press("Escape");
+    await expect(preview).toBeHidden();
+  }
+  expect(posts()).toBe(4);
+});
+
+test("compare the original and latest replies from activity without repeating the request", async ({ page, isMobile }) => {
+  const zh = isMobile;
+  const { original, latest, earlierId, composer, draft, historyLabel, reply, posts } = await correctedThread(page, zh);
+  await button(reply(earlierId), zh ? "更多" : "More").click();
+  await button(reply(earlierId), zh ? "查看执行过程" : "View activity").click();
+  const activity = page.locator("#canvas-panel-trace");
+  const context = button(activity, zh ? "参考的更正" : "Updated answers in context");
+  await context.click();
+  const trigger = button(activity, zh ? "对比最新回答" : "Compare with latest");
+  await trigger.click();
+  const history = page.getByRole("dialog", { name: historyLabel, exact: true });
+  await history.getByRole("checkbox", { name: zh ? "选择第 1 次更正" : "Select update 1" }).uncheck();
+  await history.getByRole("checkbox", { name: zh ? "选择原回答" : "Select original answer" }).check();
+  const title = zh ? "对比 AI 回复" : "Compare AI replies";
+  await button(history, title).click();
+  const comparison = page.getByRole("dialog", { name: title, exact: true });
+  const last = comparison.getByRole("region", { name: zh ? "较新的回复" : "Later reply", exact: true });
+  await expect(last.locator("p[dir=auto]").first()).toHaveText(latest);
+  if (isMobile) await comparison.getByRole("tab", { name: "较早的回复" }).click();
+  const first = comparison.getByRole("region", { name: zh ? "较早的回复" : "Earlier reply", exact: true });
+  await expect(first.locator("p[dir=auto]").first()).toHaveText(original);
+  await comparison.press("Escape");
+  await expect(history.getByRole("checkbox").first()).toBeChecked();
+  await history.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(context).toHaveAttribute("aria-expanded", "true");
+  await trigger.click();
+  await button(history, title).click();
+  await button(comparison, zh ? "引用两条回复" : "Quote both replies").click();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(draft);
+  await expect(page.locator("section[data-draft-key] summary strong")).toHaveText(
+    zh ? ["较早的回复", "较新的回复"] : ["Earlier reply", "Later reply"]);
+  expect(posts()).toBe(3);
+});
 
 test("reuse is reviewed before sending and an older quote survives the new correction", async ({ page, isMobile }) => {
   const zh = isMobile;

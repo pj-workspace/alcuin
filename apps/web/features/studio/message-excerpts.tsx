@@ -13,6 +13,7 @@ import { replyExcerptPreview } from "./citations/portable-citations";
 import { QuotedPassage } from "./citations/quoted-passage";
 import { MessageSourceReader } from "./message-source-reader";
 import { useTaskQuote } from "./tasks/task-quote-context";
+import { useReplyPairLabels } from "./questions/answer-history-context";
 import styles from "./message-excerpts.module.css";
 
 export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, canRequote }: {
@@ -24,8 +25,8 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
   const step = useTaskQuote(pairedRevision ? null : part);
   const origin = step?.origin;
   const preview = useMemo(() => part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt, [part.role, part.excerpt]);
-  const speaker = pairedRevision === part.run_id ? (zh ? "新回答" : "New reply")
-    : pairedRevision ? (zh ? "原回答" : "Original reply")
+  const labels = useReplyPairLabels(pairedRevision, zh);
+  const speaker = labels ? labels[pairedRevision === part.run_id ? 1 : 0]
     : part.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
   const date = new Date(part.created_at);
   const language = zh ? "zh-CN" : "en-US";

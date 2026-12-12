@@ -47,7 +47,7 @@ import entryStyles from "./studio-entry.module.css";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
 import { TaskProposalPanel } from "@/features/studio/tasks/task-proposal-panel";
 import { ATTACHMENT_ACCEPT, ComposerAttachmentTray, useComposerAttachments, type AttachmentValidationIssue } from "@/features/studio/attachments";
-import { pairedRevisionId } from "./message-source-selection";
+import { pairedAnswerId, pairedRevisionId } from "./message-source-selection";
 import { DraftExcerpts } from "./message-excerpts";
 import { TaskQuoteContext } from "./tasks/task-quote-context";
 import { TaskQuoteReader, useTaskQuoteReader } from "./tasks/task-quote-reader";
@@ -327,6 +327,7 @@ export function StudioView({
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
   const selectAnswerHistory = useMemo(() => createAnswerHistorySelector(), []);
   const answerHistory = selectAnswerHistory(passageThreadId, state.turns);
+  const draftMessagePointers = draft.messages.map(item => item.pointer);
   const showQuotedStep = useCallback(() => setMobileSurface("canvas"), []);
   const quoteReader = useTaskQuoteReader(workspace.id, passageThreadId, state.turns, taskSession.task, showQuotedStep);
   const visibleCanvas = canvasOpen || Boolean(quoteReader.active);
@@ -1464,8 +1465,9 @@ export function StudioView({
                 return error;
               }} />}
             {draft.messages.length > 0 && <DraftExcerpts items={draft.messages} draftKey={draftKey} disabled={composerBlocked}
-              pairedRevision={pairedRevisionId(passageThreadId, draft.messages.map(item => item.pointer),
-                id => state.turns.find(turn => turn.runId === id)?.questionRevision?.runId)} />}
+              pairedRevision={pairedRevisionId(passageThreadId, draftMessagePointers,
+                id => state.turns.find(turn => turn.runId === id)?.questionRevision?.runId)
+                ?? pairedAnswerId(passageThreadId, draftMessagePointers, answerHistory)} />}
             {draft.citations.length > 0 && <CitationDraft key={`citations:${draftKey}`} draftKey={draftKey} threadId={passageThreadId} items={draft.citations}
               disabled={composerBlocked} />}
             {draft.passagePointer && <ComposerPassage key={JSON.stringify([draftKey, draft.passagePointer])}
@@ -1619,14 +1621,19 @@ export function StudioView({
             </ReplyQuoteContext.Provider>
           </div>}
           {hasActivity && <div id="canvas-panel-trace" role="tabpanel" aria-labelledby="canvas-tab-trace" aria-hidden={canvasTab !== "trace"} className={clsx("canvas-panel", canvasTab === "trace" && "active")}>
-            {canvasOpen && canvasTab === "trace" && passageThreadId && <ConversationActivity
+            {canvasOpen && canvasTab === "trace" && passageThreadId &&
+              <ReplyModelsContext.Provider value={replyModels}>
+              <ReplyQuoteContext.Provider value={readerQuoteActions}>
+              <ConversationActivity
               key={draftKey} workspaceId={workspace.id} threadId={passageThreadId} turns={state.turns}
               selectedRunId={activityRun} onSelect={runId => { origin.clearActivityVisit(); setActivityRun(runId); }}
               waiting={waitingTurn?.runId && pendingRequest ? { runId: waitingTurn.runId, label: requestAction } : undefined}
               onShowInChat={(runId, anchor) => {
                 origin.showReply(runId, anchor);
                 if (runId === waitingTurn?.runId && pendingRequest) requestAnimationFrame(goToPendingRequest);
-              }} />}
+              }} />
+              </ReplyQuoteContext.Provider>
+              </ReplyModelsContext.Provider>}
           </div>}
           {extensionBlocks.length > 0 && <div id="canvas-panel-extensions" role="tabpanel" aria-labelledby="canvas-tab-extensions" aria-hidden={canvasTab !== "extensions"} className={clsx("canvas-panel", canvasTab === "extensions" && "active")}>
             <ExtensionUIBlocks blocks={extensionBlocks} events={activeEvents} context={hostContext} busy={blocked} onSubmit={submitExtensionAction} />

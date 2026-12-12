@@ -234,3 +234,10 @@ the draft. Session storage retains only their event pointers. Comparing two
 full answers is local and flags changes beyond the 1,200-character excerpt.
 **Reuse as update** copies the full text into the editor. Only a confirmed
 submission creates another update to the original question.
+
+For **Compare with latest**, Studio checks the explicit answer pointer in
+the reply's context against the accepted history up to that run. It also
+requires a matching receipt for the most recent change. A missing receipt,
+an unrelated change or a return to the same text produces no prompt. The
+comparison identifies the recorded inputs and corresponding replies. It
+does not infer which statements in a reply were caused by a particular input.

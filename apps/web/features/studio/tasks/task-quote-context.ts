@@ -3,6 +3,7 @@
 import type { MessageReferencePart, TaskStepOrigin } from "@alcuin/contracts";
 import { createContext, use, useContext, useMemo } from "react";
 import type { CitationSource } from "../citations/citation-model";
+import { useReplyPairLabels } from "../questions/answer-history-context";
 import { lookupTaskQuoteSource, type TaskQuoteSourceIndex } from "./task-quote-sources";
 
 export type QuoteReturn =
@@ -40,6 +41,7 @@ export function useCitedReplies(sources: CitationSource[], answerRunId: string |
   // Only subscribe answers with conversation citations to the quote context. Other
   // responses should remain memoized when a new turn is streaming.
   const tasks = answerRunId && sources.some(item => item.messageReference) ? use(TaskQuoteContext) : null;
+  const labels = useReplyPairLabels(pairedRevision, zh);
   return useMemo(() => {
     const replies = new Map<string, CitedReply>();
     if (!tasks || !answerRunId) return replies;
@@ -48,8 +50,7 @@ export function useCitedReplies(sources: CitationSource[], answerRunId: string |
       const part = lookupTaskQuoteSource(tasks.sources, source);
       if (!part || part.thread_id !== tasks.threadId) continue;
       const origin = tasks.origins.get(part.run_id);
-      const pairLabel = !pairedRevision ? undefined : part.run_id === pairedRevision
-        ? (zh ? "新回答" : "New reply") : (zh ? "原回答" : "Original reply");
+      const pairLabel = labels?.[part.run_id === pairedRevision ? 1 : 0];
       replies.set(source.eventId, { part, pairLabel, step: origin && {
         label: zh ? `第 ${origin.ordinal + 1} 步` : `Step ${origin.ordinal + 1}`,
         title: origin.title,
@@ -57,5 +58,5 @@ export function useCitedReplies(sources: CitationSource[], answerRunId: string |
       } });
     }
     return replies;
-  }, [tasks, sources, answerRunId, zh, pairedRevision]);
+  }, [tasks, sources, answerRunId, zh, pairedRevision, labels]);
 }

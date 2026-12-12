@@ -1,7 +1,7 @@
 "use client";
 
 import type { AnswerUpdateMessagePart } from "@alcuin/contracts";
-import { ArrowUpRight, Check, History, LoaderCircle, PencilLine, Quote, X } from "lucide-react";
+import { ArrowUpRight, Check, Columns2, History, LoaderCircle, PencilLine, Quote, X } from "lucide-react";
 import Link from "next/link";
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -11,6 +11,9 @@ import { compareRewrite } from "../artifacts/rewrite-diff";
 import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
 import { loadRunCitations } from "../citations/citation-access";
 import { CitationFollowupContext } from "../citations/citation-followup";
+import { CorrectionSources } from "../approvals/correction-sources";
+import { ComparisonDialog } from "../reply-comparison";
+import { savedReplyKind } from "../thread-session-reducer";
 import { loadedAnswerSource, matchesAnswerSnapshot, type AnswerEntry } from "./answer-history";
 import styles from "./answer-history-dialog.module.css";
 
@@ -21,6 +24,8 @@ type Props = {
   target: AnswerUpdateMessagePart;
   threadId: string;
   fromUpdate?: string;
+  fromReply?: string;
+  compareFrom?: string;
   onClose(): void;
   onReuse?(text: string): void;
 };
@@ -43,23 +48,47 @@ function useAnswerComparison(before: string, after: string) {
   }, [before, after]);
 }
 
-export function AnswerHistoryDialog({ trigger, label, entries, target, threadId, fromUpdate, onClose, onReuse }: Props) {
+export function AnswerHistoryDialog(props: Props) {
+  const { compareFrom, entries, threadId, trigger, target, onClose } = props;
+  const zh = useI18n().locale === "zh";
+  const turns = useContext(CorrectionSources);
+  const [selected, setSelected] = useState<string[]>(() => compareFrom ? [compareFrom, entries.at(-1)!.runId] : []);
+  const [view, setView] = useState<"history" | "replies" | "back">("history");
+  const chosen = entries.filter(entry => selected.includes(entry.runId));
+  // Match only the runs that recorded the two answers, never a follow-up that mentioned one.
+  const [earlier, later] = chosen.length === 2 ? chosen.map(entry => turns.find(turn =>
+    turn.runId === entry.runId && !turn.taskStep && savedReplyKind(turn) === "complete")) : [];
+  const compareTitle = zh ? "对比 AI 回复" : "Compare AI replies";
+  if (view === "replies" && earlier && later) {
+    return <ComparisonDialog original={earlier} revised={later} trigger={trigger} title={compareTitle}
+      threadId={threadId} onCopy={text => navigator.clipboard.writeText(text)} onClose={onClose}
+      clarification={{ question: target.question, answers: [chosen[0].text, chosen[1].text], onBack: () => setView("back") }} />;
+  }
+  return <HistorySheet {...props} selected={selected} chosen={chosen} compareTitle={compareTitle}
+    onSelect={setSelected} returning={view === "back"} onCompare={earlier && later ? () => setView("replies") : undefined} />;
+}
+
+function HistorySheet({ trigger, label, entries, target, threadId, fromUpdate, fromReply, compareFrom, onClose, onReuse,
+  selected, chosen, compareTitle, onSelect, returning, onCompare }: Props & {
+    selected: string[]; chosen: AnswerEntry[]; compareTitle: string;
+    onSelect(items: string[]): void; returning: boolean; onCompare?: () => void;
+  }) {
   const zh = useI18n().locale === "zh";
   const id = useId();
   const { dialog, close, closing, closeThen } = useAttachmentDialog(trigger, onClose);
   const composer = useContext(CitationFollowupContext);
-  const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const opened = useRef<HTMLLIElement>(null);
+  const compareButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     opened.current?.scrollIntoView({ block: "nearest" });
+    if (returning) compareButton.current?.focus({ preventScroll: true });
     return () => request.current?.abort();
-  }, []);
+  }, [returning]);
 
   const latest = entries[entries.length - 1];
-  const chosen = entries.filter(entry => selected.includes(entry.runId));
   const [earlier, later] = chosen;
   const compare = chosen.length === 2;
   const { diff, beyondExcerpt } = useAnswerComparison(compare ? earlier.text : "", compare ? later.text : "");
@@ -135,7 +164,7 @@ export function AnswerHistoryDialog({ trigger, label, entries, target, threadId,
         {entries.map((entry, index) => {
           const original = index === 0;
           const current = entry === latest;
-          const active = fromUpdate === entry.runId;
+          const active = (returning ? earlier?.runId : compareFrom ?? fromUpdate) === entry.runId;
           const checked = selected.includes(entry.runId);
           const name = original ? (zh ? "原回答" : "Original answer") : current ? (zh ? "最新回答" : "Latest answer")
             : (zh ? `第 ${index} 次更正` : `Update ${index}`);
@@ -151,7 +180,7 @@ export function AnswerHistoryDialog({ trigger, label, entries, target, threadId,
                   disabled={busy || closing || (!checked && selected.length >= 4)}
                   onChange={() => {
                     setError("");
-                    setSelected(items => checked ? items.filter(run => run !== entry.runId) : [...items, entry.runId]);
+                    onSelect(checked ? selected.filter(run => run !== entry.runId) : [...selected, entry.runId]);
                   }} />
                 <Check size={13} strokeWidth={3} aria-hidden />
               </span>
@@ -170,8 +199,8 @@ export function AnswerHistoryDialog({ trigger, label, entries, target, threadId,
             <Link title={link} aria-label={link + " · " + name} scroll={false} onClick={dismiss}
               href={{ pathname: "/studio", query: { thread: threadId, run: entry.runId,
                 ...(original ? { question: target.input_id } : { speaker: "user" }),
-                ...(entry.runId === (fromUpdate ?? target.run_id) ? {} : {
-                  fromThread: threadId, fromRun: fromUpdate ?? target.run_id, fromSpeaker: fromUpdate ? "user" : "assistant",
+                ...(!fromReply && entry.runId === (fromUpdate ?? target.run_id) ? {} : {
+                  fromThread: threadId, fromRun: fromReply ?? fromUpdate ?? target.run_id, fromSpeaker: fromUpdate ? "user" : "assistant",
                 }) } }}>
               <ArrowUpRight size={16} aria-hidden />
             </Link>
@@ -181,6 +210,10 @@ export function AnswerHistoryDialog({ trigger, label, entries, target, threadId,
       <footer>
         {error ? <p role="alert">{error}</p> : <p role="status">{hint()}</p>}
         <div className={styles.actions}>
+          {onCompare && <button type="button" className={styles.compare} ref={compareButton} disabled={busy || closing}
+            aria-haspopup="dialog" onClick={() => closeThen(onCompare)}>
+            <Columns2 size={15} aria-hidden/>{compareTitle}
+          </button>}
           {reuse && <button type="button" className={styles.reuse} disabled={busy || closing} aria-haspopup="dialog"
             onClick={() => closeThen(() => onReuse(earlier.text))}>
             <PencilLine size={14} aria-hidden/>{zh ? "用这条更正" : "Reuse as update"}

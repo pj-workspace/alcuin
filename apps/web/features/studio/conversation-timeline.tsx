@@ -1,14 +1,15 @@
 "use client";
 
-import type { ReactNode, RefObject } from "react";
+import { useContext, type ReactNode, type RefObject } from "react";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
-import { CorrectionSources } from "./approvals/correction-context";
+import { CorrectionSources } from "./approvals/correction-sources";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
 import { ConversationTurn } from "@/features/studio/conversation-turn";
 import type { ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
-import { pairedRevisionId } from "./message-source-selection";
+import { pairedAnswerId, pairedRevisionId } from "./message-source-selection";
 import { useI18n } from "@/shared/lib/i18n";
 
 export function ConversationTimeline({
@@ -59,6 +60,7 @@ export function ConversationTimeline({
   history?: ReactNode;
 }) {
   const { t } = useI18n();
+  const answers = useContext(AnswerHistoryContext);
   const latestIndex = turns.length - 1;
   const originals = new Map<string, ConversationTurnModel>();
   for (const turn of turns) {
@@ -80,7 +82,8 @@ export function ConversationTimeline({
         <ConversationTurn
           key={turn.id}
           turn={turn}
-          pairedRevision={pairedRevisionId(threadId, turn.messageReferences, id => originals.get(id)?.questionRevision?.runId)}
+          pairedRevision={pairedRevisionId(threadId, turn.messageReferences, id => originals.get(id)?.questionRevision?.runId)
+            ?? pairedAnswerId(threadId, turn.messageReferences, answers)}
           originalReply={turn.questionRevision && turn.questionRevision.runId !== turn.runId
             ? originals.get(turn.questionRevision.runId) : undefined}
           documents={turn.status === "completed" && turn.runId ? documentsByRun?.get(turn.runId) : undefined}

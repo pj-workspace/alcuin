@@ -1,4 +1,5 @@
 import type { MessageReferencePointer } from "@alcuin/contracts";
+import type { AnswerHistory } from "./questions/answer-history";
 
 // Only label a pair linked by an actual revision in this conversation. The
 // order in the composer can differ when one excerpt was already selected.
@@ -12,6 +13,24 @@ export function pairedRevisionId(
   if (first === second) return;
   if (revises(first) === second) return first;
   if (revises(second) === first) return second;
+}
+
+// A single run can answer several questions. Compare positions within one
+// verified history only, even when the quoted replies are out of order.
+export function pairedAnswerId(
+  threadId: string | null, pointers: readonly MessageReferencePointer[] | undefined, history: AnswerHistory,
+): string | undefined {
+  if (!threadId || pointers?.length !== 2 || pointers.some(p => p.role !== "assistant" || p.thread_id !== threadId)) return;
+  const first = pointers[0]!.run_id;
+  const second = pointers[1]!.run_id;
+  if (first === second) return;
+  for (const { entries, numbers } of history.values()) {
+    const original = entries[0];
+    if (original?.source?.answerReference?.threadId !== threadId) continue;
+    const a = first === original.runId ? 0 : numbers.get(first);
+    const b = second === original.runId ? 0 : numbers.get(second);
+    if (a !== undefined && b !== undefined) return a > b ? first : second;
+  }
 }
 
 // Source pointers count Unicode code points; native textarea ranges use UTF-16 and LF.

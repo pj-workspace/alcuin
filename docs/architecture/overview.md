@@ -466,6 +466,20 @@ execution record and resolves citations against its own Run. Matching citation
 numbers across replies do not imply matching evidence. Choosing a passage or
 source adds a verified reference to the draft and leaves submission to the user.
 
+**Compare AI replies** in answer history uses the two selected clarification
+records instead of a question revision. Both runs must have a completed,
+saved reply. A later follow-up that references a correction cannot stand in
+for the run that recorded it. A shared input ID alone is insufficient to pair
+replies. Studio verifies that both belong to one original question and receipt
+in this thread. The draft, sent quotes and citation previews retain the
+earlier and later labels even if the user selected the newer answer first.
+
+Where CSS highlights are available, the comparison aligns literal rendered
+Markdown text against source offsets. Controls and generated citation labels
+are excluded. The highlight layer leaves the original Markdown, links and
+quote offsets intact. Unsupported, very long or dissimilar replies remain
+readable side by side without word highlights.
+
 On narrow screens, both panes stay mounted so each retains its scroll position.
 Horizontal swipes switch panes unless a text selection, interactive control or
 horizontal scroller owns the gesture. Tabs remain available for keyboard users.

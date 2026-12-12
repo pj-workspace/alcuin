@@ -36,6 +36,22 @@
   color: var(--muted);
 }
 .heading button, .paneHeading a { margin-inline-start: auto; flex: none; width: 34px; height: 34px; }
+.heading .back { margin-inline: -9px -5px; }
+.heading .highlight { display: inline-flex; justify-content: center; gap: 6px; width: auto; padding-inline: 9px; }
+.heading .highlight span { color: inherit; }
+.heading .highlight[aria-pressed=true] { background: var(--ultramarine-soft); color: var(--ultramarine); }
+.heading .highlight + button { margin-inline-start: 0; }
+.prompt {
+  margin: 0;
+  padding: 14px var(--gutter) 2px;
+  font: 530 15px/1.5 var(--font-ui);
+  max-height: 13dvh;
+  flex: none;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.speaker { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.speaker + .question { color: var(--ink); margin-bottom: 16px; }
 .dialog :is(button, a):hover { color: var(--ink); background-color: var(--panel-hover); }
 .dialog :is(button, a):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
 .tabs { display: none; }
@@ -88,6 +104,10 @@
   .layout { max-height: calc(100dvh - max(16px, env(safe-area-inset-top))); }
   .heading { padding-block: 7px; border-bottom: 0; gap: 8px; }
   .heading span { font-size: 12px; }
+  .prompt { padding-block: 0 12px; font-size: 14px; }
+  .heading .highlight span { display: none; }
+  .heading .highlight { width: 40px; padding: 0; }
+  .heading h2 { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
   .tabs {
     display: flex;
     position: relative;
@@ -135,6 +155,10 @@
   .pair:last-child .reading { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .heading button, .paneHeading a { width: 44px; height: 44px; }
   .reading :global(.assistant-actions button) { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .heading button { transition: background-color 160ms ease, color 160ms ease; }
+  .heading button:active svg { transform: scale(.9); }
 }
 @media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
   .tabs::before { transition: transform var(--motion-base) var(--ease-spring); }

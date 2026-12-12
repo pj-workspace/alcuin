@@ -2,16 +2,16 @@
 
 import type { ExecutionEvent } from "@alcuin/contracts";
 import { ChevronRight, MessageSquareQuote } from "lucide-react";
-import { createContext, memo, useContext, useId, useRef, useState } from "react";
+import { memo, useContext, useId, useRef, useState } from "react";
 import { useI18n } from "@/shared/lib/i18n";
-import type { ConversationTurn } from "../thread-session-reducer";
+import { CorrectionSources } from "./correction-sources";
 import { approvalPreviewTitle, correctionPointers, correctionRecord } from "./approval-model";
 import { ApprovalReview } from "./approval-review";
-import { answerInContext, answerUpdatePointers } from "../questions/answer-update-model";
+import { answerChangeForReply, answerInContext, answerUpdatePointers } from "../questions/answer-update-model";
+import { AnswerHistoryButton } from "../questions/answer-update";
+import { AnswerHistoryContext } from "../questions/answer-history-context";
 import Link from "next/link";
 import styles from "./correction-context.module.css";
-
-export const CorrectionSources = createContext<readonly ConversationTurn[]>([]);
 
 export const CorrectionContext = memo(function CorrectionContext({ event, threadId }: { event: ExecutionEvent; threadId: string }) {
   const refs = correctionPointers(event);
@@ -33,7 +33,7 @@ function Details({ label, children }: { label: string; children: React.ReactNode
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   return <div className={styles.context} onKeyDown={e => {
-    if (!open || e.key !== "Escape") return;
+    if (!open || e.key !== "Escape" || !e.currentTarget.contains(e.target as Node)) return;
     e.stopPropagation();
     setState("closed");
     trigger.current?.focus({ preventScroll: true });
@@ -50,10 +50,12 @@ function Details({ label, children }: { label: string; children: React.ReactNode
 
 function AnswerList({ runId, threadId, refs }: { runId: string; threadId: string; refs: ReturnType<typeof answerUpdatePointers> }) {
   const turns = useContext(CorrectionSources);
+  const history = useContext(AnswerHistoryContext);
   const zh = useI18n().locale === "zh";
   return <div className={styles.content}><ol>
     {refs.map(ref => {
       const answer = answerInContext(turns, threadId, runId, ref);
+      const change = answer && answerChangeForReply(turns, threadId, runId, ref, history);
       return <li key={ref.input_id}>{answer ? <>
         <div className={styles.row}>
           <bdi>{answer.question}</bdi>
@@ -63,6 +65,10 @@ function AnswerList({ runId, threadId, refs }: { runId: string; threadId: string
           </Link>
         </div>
         <blockquote dir="auto">{answer.text}</blockquote>
+        {change && <div className={styles.changed}>
+          <span>{zh ? "此后你更正了回答" : "You updated this answer later"}</span>
+          <AnswerHistoryButton target={change.target} threadId={threadId} fromReply={runId} compareFrom={change.then.runId} />
+        </div>}
       </> : <p>{zh ? "暂时无法核对这条更正。" : "This update could not be verified."}</p>}</li>;
     })}
   </ol></div>;

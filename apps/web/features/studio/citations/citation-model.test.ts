@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
 import { answerEntries, answerPosition, answerTitle, createAnswerHistorySelector, loadedAnswerSource, matchesAnswerSnapshot, matchesUpdate } from "../questions/answer-history.ts";
-import { answerInContext, answerUpdatePointers, latestAnswerUpdate } from "../questions/answer-update-model.ts";
+import { answerChangeForReply, answerInContext, answerUpdatePointers, latestAnswerUpdate } from "../questions/answer-update-model.ts";
 import { optimisticTurn } from "../thread-session-reducer.ts";
 import { quotedSources, verifiedQuoteMarkers } from "./quoted-sources.ts";
 import { citationPageLabel, collectCitationSources, createCitationSourceSelector, receiptSource, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, savedAnswer, scopeAnswerEvidence, type CitationMarkdownNode } from "./citation-model.ts";
@@ -385,6 +385,51 @@ function answerFixture() {
     locator: "answer://t/run-sources/q1", source: "human_answer", snippet: "Original", retrieved_at: answered_at };
   return { change, source, original, target, snapshot };
 }
+
+test("a change applies both to the update's reply and to later replies explicitly given that answer", () => {
+  const { change, source, target } = answerFixture();
+  const first = change("a", "First").turn;
+  const reply = { ...source, runId: "reply", events: [] };
+  const latest = { ...change("b", "Second").turn, status: "failed" as const, createdAt: "2020-01-01T00:00:00Z" };
+  const turns = [source, first, reply, latest];
+  const pointer = { run_id: "a", source_run_id: source.runId, input_id: target.input_id };
+  const select = createAnswerHistorySelector();
+  const history = select("t", turns);
+  const [, then, current] = answerEntries(history, "t", target);
+  for (const id of ["a", "reply"]) {
+    assert.deepEqual(answerChangeForReply(turns, "t", id, pointer, history), { target, then, latest: current });
+  }
+  const restored = [...turns, change("c", "First").turn];
+  assert.equal(answerChangeForReply(restored, "t", "reply", pointer, select("t", restored)), undefined);
+  assert.equal(answerChangeForReply(restored, "t", "b", { ...pointer, run_id: "b" }, select("t", restored))?.latest.text, "First");
+});
+
+test("a reply comparison rejects future or unrelated pointers, stale history and unverifiable updates", () => {
+  const { change, source, target } = answerFixture();
+  const first = change("a", "First").turn;
+  const reply = { ...source, runId: "reply", events: [] };
+  const latest = change("b", "Second").turn;
+  const turns = [source, first, reply, latest];
+  const pointer = { run_id: "a", source_run_id: source.runId, input_id: target.input_id };
+  const select = createAnswerHistorySelector();
+  const history = select("t", turns);
+  for (const wrong of [{ run_id: "b" }, { input_id: "other" }, { source_run_id: "other" }]) {
+    assert.equal(answerChangeForReply(turns, "t", "reply", { ...pointer, ...wrong }, history), undefined);
+  }
+  assert.equal(answerChangeForReply(turns, "other", "reply", pointer, history), undefined);
+  assert.equal(answerChangeForReply(turns, "t", "b", pointer, history), undefined);
+  for (const invalid of [
+    [source, { ...first, confirmedInput: "Wrong" }, reply, latest],
+    [source, first, reply, { ...latest, confirmedInput: "Wrong" }],
+    [source, first, reply, { ...latest, events: [] }],
+    [source, first, reply, { ...latest, confirmedInput: undefined }],
+    [...turns, change("c", "Newest").turn],
+  ]) {
+    assert.equal(answerChangeForReply(invalid, "t", "reply", pointer, history), undefined);
+  }
+  const withoutReceipt = [...turns, { ...change("c", "Newest").turn, events: [] }];
+  assert.equal(answerChangeForReply(withoutReceipt, "t", "reply", pointer, select("t", withoutReceipt)), undefined);
+});
 
 test("answer history binds each confirmed text to its own receipt and numbers earlier changes in conversation order", () => {
   const { change, source, target, snapshot } = answerFixture();

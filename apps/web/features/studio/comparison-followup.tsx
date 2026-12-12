@@ -24,8 +24,8 @@ function fits(text: string) {
     (text.length <= replyQuoteLimit * 2 && Array.from(text).length <= replyQuoteLimit);
 }
 
-export function ComparisonFollowup({ original, revised, closing, onAdded }: {
-  original: Reply; revised: Reply; closing: boolean; onAdded(): void;
+export function ComparisonFollowup({ original, revised, closing, onAdded, fromAnswers }: {
+  original: Reply; revised: Reply; closing: boolean; onAdded(): void; fromAnswers: boolean;
 }) {
   const zh = useI18n().locale === "zh";
   const actions = useContext(ReplyQuoteContext);
@@ -77,9 +77,9 @@ export function ComparisonFollowup({ original, revised, closing, onAdded }: {
     </button>
     {canQuoteBoth && <button type="button" className={styles.primary} disabled={closing || pending} onClick={quoteBoth}>
       {pending ? <span className={styles.busy} aria-hidden /> : <Quote size={15} aria-hidden />}
-      {pending ? (zh ? "核对原文中…" : "Verifying…") : (zh ? "引用两条回答" : "Quote both replies")}
+      {pending ? (zh ? "核对原文中…" : "Verifying…") : zh ? (fromAnswers ? "引用两条回复" : "引用两条回答") : "Quote both replies"}
     </button>}
-    {step && createPortal(<ReplyQuotePicker key={step} step={step}
+    {step && createPortal(<ReplyQuotePicker key={step} step={step} fromAnswers={fromAnswers}
       text={step === "original" ? original.text : revised.text}
       onAbort={() => request.current?.abort()}
       onConfirm={async range => {

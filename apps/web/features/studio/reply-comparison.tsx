@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpRight, Columns2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Columns2, Highlighter, X } from "lucide-react";
 import Link from "next/link";
 import { useContext, useId, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -14,6 +14,8 @@ import { ReplyQuoteAction } from "./reply-quote-action";
 import { ReplyQuoteContext } from "./reply-quote-context";
 import { ComparisonFollowup } from "./comparison-followup";
 import { useComparisonSwipe } from "./use-comparison-swipe";
+import { useReplyDifferences } from "./use-reply-differences";
+import { replyPairLabels } from "./questions/answer-history-context";
 import { effortNames } from "./run-profile-model";
 import type { ConversationTurn } from "./thread-session-reducer";
 import { useReplyModelReceipt } from "./use-reply-model-receipt";
@@ -39,19 +41,23 @@ export function CompareReplies(props: Comparison) {
   </>;
 }
 
-function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy }: Comparison & {
+export function ComparisonDialog({ original, revised, trigger, title, threadId, onClose, onCopy, clarification }: Comparison & {
   trigger: HTMLButtonElement; title: string; onClose(): void;
+  clarification?: { question: string; answers: [string, string]; onBack(): void };
 }) {
   const zh = useI18n().locale === "zh";
   const id = useId();
-  const { dialog, closing, close } = useAttachmentDialog(trigger, onClose);
+  const { dialog, closing, close, closeThen } = useAttachmentDialog(trigger, onClose);
   const [selected, setSelected] = useState(1);
   const tabs = useRef<HTMLDivElement>(null);
   const pair = useRef<HTMLDivElement>(null);
   useComparisonSwipe(pair, selected, setSelected);
+  const differences = useReplyDifferences(pair, original.assistantText, revised.assistantText);
   const quote = useContext(ReplyQuoteContext);
   const citation = useContext(CitationFollowupContext);
-  const labels = zh ? ["原回答", "新回答"] : ["Original reply", "New reply"];
+  const labels = replyPairLabels(!!clarification, zh);
+  const back = zh ? "返回回答记录" : "Back to answer history";
+  const highlight = zh ? "标出回复差异" : "Highlight differences";
   const identical = original.assistantText === revised.assistantText;
 
   // The underlying editor is inert while this dialog is in the top layer.
@@ -65,7 +71,8 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
     onCancel={event => {
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      close();
+      if (clarification) closeThen(clarification.onBack);
+      else close();
     }}
     onClick={event => {
       if (event.target === event.currentTarget) close();
@@ -74,11 +81,18 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
     }}>
     <div className={styles.layout}>
       <header className={styles.heading}>
-        <Columns2 size={19} aria-hidden />
+        {clarification ? <button type="button" className={styles.back} aria-label={back} title={back}
+          onClick={() => closeThen(clarification.onBack)}><ArrowLeft size={18} aria-hidden /></button>
+          : <Columns2 size={19} aria-hidden />}
         <h2 id={id}>{title}</h2>
         {identical && <span>{zh ? "两次回答的正文相同" : "Both replies have the same text"}</span>}
+        {differences.available && <button type="button" className={styles.highlight}
+          aria-label={highlight} title={highlight} aria-pressed={differences.enabled} onClick={differences.toggle}>
+          <Highlighter size={16} aria-hidden /><span>{highlight}</span>
+        </button>}
         <button type="button" onClick={close} aria-label={zh ? "关闭对比" : "Close comparison"}><X size={19} aria-hidden /></button>
       </header>
+      {clarification && <p className={styles.prompt} dir="auto">{clarification.question}</p>}
       <div className={styles.tabs} ref={tabs} role="tablist" aria-label={title} data-selected={selected}>
         {labels.map((label, index) => <button key={index} type="button" role="tab"
           aria-selected={selected === index} aria-controls={id + "-pane-" + index}
@@ -97,13 +111,14 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
             <ReplyQuoteContext.Provider value={quote && { ...quote, focusComposer: () => returnToDraft(quote.focusComposer) }}>
               {[original, revised].map((turn, index) => turn.runId && <ReplyPane key={turn.runId}
                 turn={turn} runId={turn.runId} threadId={threadId} label={labels[index]} selected={selected === index}
-                id={id + "-pane-" + index} onCopy={onCopy} />)}
+                clarification={clarification?.answers[index]} id={id + "-pane-" + index} onCopy={onCopy} />)}
             </ReplyQuoteContext.Provider>
           </CitationFollowupContext.Provider>
         </CitationNavigationContext.Provider>
       </div>
       {quote?.threadId === threadId && original.runId && revised.runId &&
         <ComparisonFollowup key={original.runId + "/" + revised.runId} closing={closing}
+          fromAnswers={!!clarification}
           original={{ runId: original.runId, text: original.assistantText }}
           revised={{ runId: revised.runId, text: revised.assistantText }}
           onAdded={() => returnToDraft(quote.focusComposer)} />}
@@ -111,8 +126,9 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
   </dialog>;
 }
 
-function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy }: {
+function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarification }: {
   turn: ConversationTurn; threadId: string; runId: string; label: string;
+  clarification?: string;
   selected: boolean; id: string; onCopy: Comparison["onCopy"];
 }) {
   const zh = useI18n().locale === "zh";
@@ -139,7 +155,9 @@ function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy }: {
         scroll={false} aria-label={jump} title={jump}><ArrowUpRight size={16} aria-hidden /></Link>
     </header>
     <div className={styles.reading} tabIndex={0} aria-label={label}>
-      <p className={styles.question}>{turn.input}</p>
+      {clarification && <span className={styles.speaker}>{zh ? "你的回答" : "Your answer"}</span>}
+      <p className={styles.question} dir="auto">{clarification ?? turn.input}</p>
+      {clarification && <span className={styles.speaker}>{zh ? "AI 回复" : "AI reply"}</span>}
       <CitationResponse content={turn.assistantText} events={turn.events} runId={runId} withSourcePositions
         onCopy={onCopy} extraAction={<ReplyQuoteAction threadId={threadId} runId={runId} text={turn.assistantText} />} />
     </div>

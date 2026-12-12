@@ -41,6 +41,14 @@
 .row a { display: inline-flex; align-items: center; min-height: 32px; color: var(--ultramarine); }
 .row a:is(:focus-visible, :hover) { text-decoration: underline; }
 .content blockquote { color: var(--ink); font-size: 14px; white-space: pre-wrap; }
+.changed {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin-block-start: 4px;
+}
+.changed button { color: var(--ultramarine); }
 @media (pointer: coarse) {
   .trigger, .row button, .row a { min-height: 44px; }
 }

@@ -11,6 +11,7 @@ import { ReviewPassage } from "./review-passage";
 import { selectVisibleRange, useQuoteField } from "./use-quote-field";
 import { useMessageReview } from "./use-message-review";
 import { useTaskQuote } from "./tasks/task-quote-context";
+import { useReplyPairLabels } from "./questions/answer-history-context";
 import styles from "./message-excerpts.module.css";
 
 export function MessageSourceReader({ item, items, pairedRevision, onMove, draftKey, onClose }: {
@@ -161,7 +162,8 @@ export function MessageSourceReader({ item, items, pairedRevision, onMove, draft
   const title = zh ? "核对原文" : "Review original";
   const snapshot = item.snapshot;
   const step = useTaskQuote(snapshot)?.origin;
-  const speaker = pairedRevision ? (pairedRevision === item.pointer.run_id ? (zh ? "新回答" : "New reply") : (zh ? "原回答" : "Original reply"))
+  const labels = useReplyPairLabels(pairedRevision, zh);
+  const speaker = labels ? labels[pairedRevision === item.pointer.run_id ? 1 : 0]
     : snapshot?.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
   const subtitle = step ? (zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`) + " · " + step.title : snapshot?.thread_title;
   const destination = zh ? "在新标签页查看原消息" : "Open original in new tab";

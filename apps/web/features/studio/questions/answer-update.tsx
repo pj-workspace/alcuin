@@ -2,7 +2,7 @@
 
 import type { AnswerUpdateMessagePart } from "@alcuin/contracts";
 import { AlcuinApiError } from "@alcuin/sdk";
-import { ArrowRight, ArrowDownRight, History, PencilLine } from "lucide-react";
+import { ArrowRight, ArrowDownRight, History, PencilLine, GitCompareArrows } from "lucide-react";
 import Link from "next/link";
 import { createContext, useContext, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -53,8 +53,8 @@ export function AnswerActions({ source, original, editable }: {
   </>;
 }
 
-export function AnswerHistoryButton({ target, threadId, fromUpdate }: {
-  target: AnswerUpdateMessagePart; threadId: string; fromUpdate?: string;
+export function AnswerHistoryButton({ target, threadId, fromUpdate, compareFrom, fromReply }: {
+  target: AnswerUpdateMessagePart; threadId: string; fromUpdate?: string; compareFrom?: string; fromReply?: string;
 }) {
   const entries = answerEntries(useContext(AnswerHistoryContext), threadId, target);
   const send = useContext(SendAnswerUpdate);
@@ -64,17 +64,18 @@ export function AnswerHistoryButton({ target, threadId, fromUpdate }: {
   const position = fromUpdate ? entries.findIndex(entry => entry.runId === fromUpdate) : 0;
   if (!current || position < 0) return fromUpdate ? <span>{zh ? "更正回答" : "Updated answer"}</span> : null;
   const label = zh ? "回答记录" : "Answer history";
+  const action = compareFrom ? (zh ? "对比最新回答" : "Compare with latest") : label;
   const title = !fromUpdate ? label : current.runId === fromUpdate ? (zh ? "最新回答" : "Latest answer")
     : (zh ? `第 ${position} 次更正` : `Update ${position}`);
   const dismiss = () => setPanel(null);
   return <>
-    <button className={styles.historyButton} type="button" aria-label={label} title={label} aria-haspopup="dialog"
+    <button className={styles.historyButton} type="button" aria-label={action} title={action} aria-haspopup="dialog"
       data-update={Boolean(fromUpdate)} onClick={event => setPanel({ trigger: event.currentTarget })}>
-      <History size={15} aria-hidden/>{title}
+      {compareFrom ? <><GitCompareArrows size={15} aria-hidden/>{action}</> : <><History size={15} aria-hidden/>{title}</>}
     </button>
     {panel && createPortal(panel.prefill === undefined
       ? <AnswerHistoryDialog trigger={panel.trigger} entries={entries} target={target} threadId={threadId}
-          fromUpdate={fromUpdate} label={label} onClose={dismiss}
+          fromUpdate={fromUpdate} compareFrom={compareFrom} fromReply={fromReply} label={label} onClose={dismiss}
           onReuse={send ? prefill => setPanel({ trigger: panel.trigger, prefill }) : undefined} />
       : <Editor trigger={panel.trigger} target={target} previous={current.text} prefill={panel.prefill}
           onClose={dismiss} send={send} />, document.body)}

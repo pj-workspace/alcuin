@@ -196,6 +196,10 @@ If the audience changes, choose **Update answer** on the original question. A qu
 
 If you changed your answer several times, open **Answer history** from the original question or the history icon on any update. Select two answers to highlight what changed. **Quote selected answers** adds the verified excerpts to your draft in chronological order. To bring back an earlier answer, select it alone and choose **Reuse as update**. Review the text before choosing **Update and reply**. Canceling keeps the current answer and your draft intact.
 
+To see how the assistant responded each time, select two answers with completed replies and choose **Compare AI replies**. Each pane shows your answer above the reply it received. On a phone, swipe or use the tabs to switch sides. Use **Highlight differences** to toggle word highlights when available. Choose **Quote both replies** or **Select passages** to ask a follow-up. Nothing is sent until you send the draft.
+
+From an older reply, expand **Updated answers in context**. If you changed an answer again, **Compare with latest** preselects the answer that was in that reply’s context and the most recent one. Going back from the comparison preserves both selections.
+
 Expand the quoted answer in your sent message and select **View original question** or **View update** to read the exact message you quoted. **Back to question** returns you to the follow-up. If you revise the follow-up, choose **Reuse sources** to include the answer again. A quoted answer supplies context only. Any action that requires your approval still needs a separate decision.
 
 ### Find an earlier message
