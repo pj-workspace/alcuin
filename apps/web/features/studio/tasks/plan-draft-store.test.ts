@@ -35,8 +35,17 @@ test("large plans use authenticated ciphertext bound to the complete key, keepin
   assert.deepEqual(store.read(key), { text, persistence: "saving" });
   await saved(store);
   const stored = data.get(key)!;
-  assert.match(stored, /^e1\./);
-  assert.doesNotMatch(stored, /goal|评审/);
+  // The four letters "goal" can occur at random in a large Base64 payload.
+  // Verify the complete envelope and authenticate it independently of restore.
+  assert.match(stored, /^e1\.[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]+={0,2}$/);
+  assert.doesNotMatch(stored, /"goal"|评审/);
+  const [, nonce, payload] = stored.split(".");
+  const bytes = Buffer.from(payload, "base64");
+  assert.equal(bytes.length, Buffer.byteLength(text) + 16);
+  const plaintext = await crypto.subtle.decrypt({
+    name: "AES-GCM", iv: Buffer.from(nonce, "base64"), additionalData: new TextEncoder().encode(key),
+  }, tab, bytes);
+  assert.equal(new TextDecoder().decode(plaintext), text);
   await assert.rejects(createQuestionDraftCipher(async () => tab).decrypt(key, stored));
   const fresh = reload();
   await fresh.restore(key);
