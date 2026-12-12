@@ -1,5 +1,6 @@
-import type { MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import type { MessageCorrectionHit, MessageCorrections, MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 import type { ReasoningEffort } from "@alcuin/sdk";
+import { stillCorrects } from "./cross-chat-correction.ts";
 import { savedAnswer } from "./citations/citation-model.ts";
 import { toggleVoiceHighlight, type ParkedVoiceTranscript, type VoiceCallReview } from "./media/voice-excerpt.ts";
 
@@ -478,23 +479,27 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
         ? { ...item, snapshot, failure: snapshot ? null : failure } : item) }, "resolution");
     },
     replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart,
-      intent: "range" | "correction" = "range") {
+      intent: "range" | "correction" | { lookup: MessageCorrections; hit: MessageCorrectionHit } = "range") {
       const current = read(key).messages;
       const pointer = messagePointer(snapshot);
       if (!current.includes(expected) || pointer.thread_id !== expected.pointer.thread_id ||
           pointer.role !== expected.pointer.role) return false;
-      if (intent === "correction") {
-        if (!expected.snapshot || pointer.role !== "assistant" || draftThreadId(key) !== pointer.thread_id ||
+      if (intent !== "range") {
+        if (!expected.snapshot || pointer.role !== "assistant" ||
             !pointer.run_id?.trim() || pointer.run_id === expected.pointer.run_id ||
             snapshot.type !== "message_reference" || typeof snapshot.excerpt !== "string" ||
             typeof snapshot.thread_title !== "string" || !Number.isFinite(Date.parse(snapshot.created_at))) return false;
+        if (intent === "correction") {
+          if (draftThreadId(key) !== pointer.thread_id) return false;
+        } else if (intent.hit.run_id !== pointer.run_id ||
+          !stillCorrects(expected.snapshot, intent.lookup, intent.hit)) return false;
       } else if (pointer.run_id !== expected.pointer.run_id) return false;
       const [replacement] = restoredMessages([pointer]);
       if (!replacement || !snapshot.excerpt.trim() || Array.from(snapshot.excerpt).length !== pointer.end - pointer.start) return false;
       const nextKey = messagePointerKey(pointer);
       if (current.some(item => item !== expected && messagePointerKey(item.pointer) === nextKey)) return false;
       const messages = current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failure: null } : item);
-      return update(key, { messages }, intent === "correction" ? "correction" : "edit");
+      return update(key, { messages }, intent === "range" ? "edit" : "correction");
     },
     retryMessage(key: string, expected: DraftMessageReference) {
       update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failure: null } : item) }, "resolution");

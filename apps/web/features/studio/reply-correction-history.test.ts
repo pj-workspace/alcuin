@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { MessageReferencePart } from "@alcuin/contracts";
+import { checkedCorrections, correctionPair } from "./cross-chat-correction.ts";
+import type { ExecutionEvent, MessageReferencePart } from "@alcuin/contracts";
 import { buildReplyCorrectionHistory, createHistorySelector, exactReplacement, suggestedQuote } from "./reply-correction-history.ts";
 import type { ConversationTurn } from "./thread-session-reducer.ts";
 
@@ -146,4 +147,42 @@ test("walks a deep history without recursion", () => {
   const turns = [reply("0")];
   for (let i = 1; i <= 12000; i++) turns.push(correction(String(i), String(i - 1)));
   assert.equal(buildReplyCorrectionHistory("t", turns).forReply("0").at(-1)?.depth, 12000);
+});
+
+test("external correction lookup is bound to one verified occurrence and rejects ambiguous results", () => {
+  const part = quote("root");
+  const hit = { run_id: "revised", start: 3, end: 5, created_at: createdAt, instruction: "只改第二处" };
+  const valid = { reference: part, corrections: [hit] };
+  assert.deepEqual(checkedCorrections(part, valid), [hit]);
+  assert.deepEqual(checkedCorrections(part, { ...valid, corrections: [] }), []);
+  for (const change of [{ thread_id: "other" }, { run_id: "other" }, { created_at: "stale" },
+    { role: "user" as const }, { start: 1, end: 3 }, { excerpt: "新版" }]) {
+    assert.equal(checkedCorrections(part, { ...valid, reference: { ...part, ...change } }), undefined);
+  }
+  for (const bad of [{ start: 1, end: 4 }, { start: 6, end: 7 }, { start: 4.1 }, { start: -1 },
+    { end: 1220 }, { start: 5 }, { run_id: "root" }, { run_id: "" }, { created_at: "invalid" }, { instruction: " " }]) {
+    assert.equal(checkedCorrections(part, { ...valid, corrections: [{ ...hit, ...bad }] }), undefined);
+  }
+  assert.equal(checkedCorrections(part, { ...valid, corrections: [hit, hit] }), undefined);
+});
+
+test("external comparison resolves the right source pair without inheriting unrelated events or questions", () => {
+  const part = quote("root");
+  const hit = { run_id: "revised", start: 4, end: 6, created_at: createdAt, instruction: "只改第二处" };
+  const before = { thread_id: "t", run_id: "root", message_id: "a", text: root.assistantText };
+  const after = { ...before, run_id: "revised", message_id: "b", text: "🚀旧版，新🌿版。" };
+  const event = { type: "citation.created", run_id: "revised" } as ExecutionEvent;
+  const pair = correctionPair(part, hit, before, after, [
+    { ...event, run_id: "elsewhere" }, { ...event, type: "message.delta" }, event,
+  ])!;
+  assert.equal(pair.original.input, "");
+  assert.equal(pair.revised.input, hit.instruction);
+  assert.deepEqual(pair.original.events, []);
+  assert.deepEqual(pair.revised.events, [event]);
+  assert.deepEqual(suggestedQuote(pair, part), { start: 4, end: 7 });
+  for (const bad of [{ thread_id: "other" }, { run_id: "root" }, { message_id: "a" }, { text: " " }]) {
+    assert.equal(correctionPair(part, hit, before, { ...after, ...bad }, []), undefined);
+  }
+  assert.equal(correctionPair(part, hit, { ...before, text: "🚀旧版，新版。" }, after, []), undefined);
+  assert.equal(correctionPair(part, { ...hit, end: 14 }, before, after, []), undefined);
 });

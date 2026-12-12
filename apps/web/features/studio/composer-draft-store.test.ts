@@ -1081,3 +1081,41 @@ test("correcting a quoted reply replaces only its verified row and requires a du
   store.stageVerifiedMessage(key, original);
   assert.equal(store.replaceMessage(key, store.read(key).messages[0]!, revised, "correction"), false);
 });
+
+test("a correction in a different chat needs an exact current lookup even for an unsent chat", () => {
+  const { store, contents, reload } = fixture();
+  const original = { type: "message_reference" as const, role: "assistant" as const, thread_id: "source", run_id: "A",
+    start: 8, end: 10, excerpt: "两点", thread_title: "周末安排", created_at: "2026-12-02T08:00:00Z" };
+  const revised = { ...original, run_id: "B", excerpt: "四点", created_at: "2026-12-02T08:05:00Z" };
+  const hit = { run_id: "B", created_at: revised.created_at, start: 8, end: 9, instruction: "改到下午四点" };
+  const lookup = { reference: original, corrections: [hit] };
+  for (const destination of [key, thread]) {
+    store.writeText(destination, "Keep my text");
+    store.stageVerifiedMessage(destination, original);
+    const before = store.read(destination);
+    const [row] = before.messages;
+    for (const stale of [
+      { ...lookup, corrections: [] }, { ...lookup, reference: { ...original, thread_id: "another" } },
+      { ...lookup, reference: { ...original, start: 1, end: 3 } },
+      { ...lookup, corrections: [{ ...hit, instruction: "changed" }] },
+      { ...lookup, corrections: [{ ...hit, start: 7 }] },
+      { ...lookup, corrections: [{ ...hit, created_at: original.created_at }] },
+    ]) {
+      assert.equal(store.replaceMessage(destination, row!, revised, { lookup: stale, hit }), false);
+    }
+    for (const changed of [{ thread_id: "other" }, { run_id: "other" }, { role: "user" as const }]) {
+      assert.equal(store.replaceMessage(destination, row!, { ...revised, ...changed }, { lookup, hit }), false);
+    }
+    assert.equal(store.read(destination), before);
+    assert.equal(store.replaceMessage(destination, row!, revised, { lookup, hit }), true);
+    assert.equal(store.read(destination).messages[0]?.rowId, row?.rowId);
+    assert.equal(store.read(destination).messages[0]?.snapshot, revised);
+    assert.equal(store.replaceMessage(destination, row!, revised, { lookup, hit }), false);
+    assert.doesNotMatch(contents.get(destination)!, /两点|四点|周末安排/);
+    const restored = reload().read(destination);
+    assert.equal(restored.text, "Keep my text");
+    assert.deepEqual(restored.messages.map(m => m.pointer), [
+      { thread_id: "source", run_id: "B", role: "assistant", start: 8, end: 10 },
+    ]);
+  }
+});
