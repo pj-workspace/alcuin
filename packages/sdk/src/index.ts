@@ -24,6 +24,7 @@ import type {
   MessageSearchHit,
   MessageReferenceContext,
   MessageReferencePart,
+  MessageCorrections,
   MessageReferencePointer,
   ReplyCorrectionInput,
   PendingRequestIndex,
@@ -225,6 +226,10 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   bootstrap: () => request<BootstrapPayload>("/v1/bootstrap"),
   getMessageReferenceContext: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
     request<MessageReferenceContext>("/v1/search/messages/context", {
+      method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
+    }),
+  listMessageCorrections: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
+    request<MessageCorrections>("/v1/search/messages/corrections", {
       method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
     }),
   previewMessageReference: (pointer: MessageReferencePointer, signal?: AbortSignal) =>

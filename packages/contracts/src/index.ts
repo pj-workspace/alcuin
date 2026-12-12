@@ -618,6 +618,20 @@ export interface MessageReferencePart extends MessageReferencePointer {
   citation_markers?: { start: number; end: number; citation_id: string }[];
 }
 
+/** A completed correction of the original reply. Offsets belong to the original. */
+export interface MessageCorrectionHit {
+  run_id: string;
+  created_at: string;
+  start: number;
+  end: number;
+  instruction: string;
+}
+
+export interface MessageCorrections {
+  reference: MessageReferencePart;
+  corrections: MessageCorrectionHit[];
+}
+
 /** A temporary reading window around a verified excerpt from one saved message. */
 export interface MessageReferenceContext {
   reference: MessageReferencePart;

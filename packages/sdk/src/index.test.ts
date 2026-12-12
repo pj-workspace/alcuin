@@ -1338,6 +1338,26 @@ test("saved passages send just the pointer, keep filters private and remove only
   ]);
 });
 
+test("checking for corrections sends only the original passage pointer", async () => {
+  const pointer = { thread_id: "a", run_id: "b", role: "assistant" as const, start: 7, end: 10 };
+  const reference = { ...pointer, type: "message_reference", excerpt: "🚀选中", thread_title: "Archive", created_at: "2026-12-02T05:00:00Z" };
+  const lookup = { reference, corrections: [{ run_id: "c", start: 8, end: 10, created_at: "2026-12-02T05:03:00Z", instruction: "调整" }] };
+  const signal = new AbortController().signal;
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_quote",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/search/messages/corrections");
+      assert.equal(init?.method, "POST");
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "ws_quote");
+      assert.deepEqual(JSON.parse(String(init.body)), pointer);
+      return Response.json(lookup);
+    },
+  });
+  const draft = { ...reference, workspace_id: "other", corrections: lookup.corrections };
+  assert.deepEqual(await client.listMessageCorrections(draft, signal), lookup);
+});
+
 test("message preview and createRun send only ordered source pointers", async () => {
   const pointer = { thread_id: "thr/source", run_id: "run-one", role: "assistant" as const, start: 7, end: 10 };
   const second = { ...pointer, run_id: "run-two", role: "user" as const };
