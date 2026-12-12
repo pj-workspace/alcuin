@@ -1,9 +1,11 @@
 "use client";
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Search } from "lucide-react";
 import { useI18n } from "@/shared/lib/i18n";
 import { selectVisibleRange, useQuoteField } from "./use-quote-field";
+import { ReplyQuoteFind } from "./reply-quote-find";
+import { useQuoteViewport } from "./use-quote-viewport";
 import { sentenceSelection } from "./message-source-selection";
 import type { CitationSource } from "./citations/citation-model";
 import { replyPickerSource } from "./citations/portable-citations";
@@ -17,7 +19,7 @@ export { replyQuoteLimit };
 function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?: Range): Range {
   const { text, offsets } = source;
   if (initial?.start === 0 && initial.end === 0) return { start: 0, end: 0 };
-  if (initial && initial.start >= 0 && initial.end > initial.start && initial.end - initial.start <= replyQuoteLimit) {
+  if (initial && initial.start >= 0 && initial.end > initial.start) {
     const start = offsets.indexOf(initial.start);
     const end = offsets.indexOf(initial.end);
     if (start >= 0 && end > start && text.slice(start, end).trim()) return { start, end };
@@ -36,8 +38,8 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save }: {
-  text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
+export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save }: {
+  text: string; initialRange?: Range; initialQuery?: string; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
   onBack?: () => void;
   step?: "original" | "revised";
@@ -49,6 +51,11 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const zh = useI18n().locale === "zh";
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  useQuoteViewport(dialog);
+  const [finding, setFinding] = useState(!!initialQuery);
+  const [findQuery, setFindQuery] = useState(initialQuery);
+  const findInput = useRef<HTMLInputElement>(null);
+  const canFind = !!initialQuery || text.length > 240;
   const submitting = useRef(false);
   const closing = useRef(false);
   const closeTimer = useRef<number | undefined>(undefined);
@@ -66,6 +73,26 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  // Native textarea selections disappear when the search field takes focus.
+  // Keep the read-only highlight aligned while scrolling or opening the keyboard.
+  useLayoutEffect(() => {
+    const input = field.current;
+    const layer = backdrop.current;
+    if (!finding || !input || !layer) return;
+    const sync = () => {
+      layer.style.width = input.clientWidth + "px";
+      layer.scrollTop = input.scrollTop;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(input);
+    input.addEventListener("scroll", sync);
+    return () => {
+      observer.disconnect();
+      input.removeEventListener("scroll", sync);
+    };
+  }, [finding]);
   useQuoteField(field, true, (start, end) => {
     if (submitting.current || closing.current || (selection.start === start && selection.end === end)) return;
     setSelection({ start, end });
@@ -90,7 +117,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     };
     fit();
     const observer = new ResizeObserver(fit);
-    observer.observe(input.parentElement!, { box: "content-box" });
+    observer.observe(dialog.current!, { box: "content-box" });
     return () => observer.disconnect();
   }, [source, field]);
   useLayoutEffect(() => {
@@ -98,6 +125,24 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     selectVisibleRange(input, initial.start, initial.end);
     setSelection({ start: initial.start, end: initial.end });
   }, [source, initial.start, initial.end, field]);
+  function selectMatch(match: Range) {
+    if (submitting.current || closing.current || !field.current) return;
+    const next = initialSelection(source, match);
+    selectVisibleRange(field.current, next.start, next.end, false);
+    setSelection(next);
+    setError("");
+  }
+  function openFind() {
+    if (finding) {
+      findInput.current?.focus({ preventScroll: true });
+      findInput.current?.select();
+    } else setFinding(true);
+  }
+  function closeFind() {
+    setFinding(false);
+    setFindQuery(undefined);
+    if (field.current) selectVisibleRange(field.current, selection.start, selection.end);
+  }
   function selectSentence() {
     const input = field.current;
     if (!input || submitting.current) return;
@@ -164,6 +209,14 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     : step === "revised" ? (zh ? "引用这两段" : "Quote both")
     : answer ? answerQuoteLabel(answer, zh) : zh ? "添加引用" : "Add quote";
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || busy || closing.current) return;
+      if (canFind && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        event.stopPropagation();
+        openFind();
+      }
+    }}
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
     onCancel={event => { event.preventDefault(); close(false); }}>
     <div className={styles.heading}>
@@ -171,15 +224,26 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
         <ChevronLeft size={19} aria-hidden />
       </button>}
       <h2 id={id}>{title}</h2>
+      {canFind && !finding && <button className={styles.openFind} type="button" disabled={busy}
+        aria-label={zh ? "查找回复内容" : "Find in reply"} aria-keyshortcuts="Control+f Meta+f" onClick={openFind}>
+        <Search size={18} aria-hidden />
+      </button>}
     </div>
     {taskStep && <p className={styles.step}>{taskStep}</p>}
-    <p id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
+    {finding && <ReplyQuoteFind text={text} input={findInput} zh={zh} initialQuery={findQuery}
+      start={start} disabled={busy} selectMatch={selectMatch} close={closeFind} />}
+    <p className={finding ? styles.findHint : undefined} id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
       <span className={styles.keyboardHint}>{zh ? "拖选文字，或用 Shift + 方向键调整选区。"
         : "Drag to select. Adjust with Shift + arrow keys."}</span>
       <span className={styles.touchHint}>{zh ? "长按选取文字，或轻点一句后选中当前句。"
         : "Touch and hold to select, or tap a sentence and choose Select sentence."}</span></p>
-    <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
-      aria-describedby={id + "-help"} />
+    <div className={styles.source}>
+      <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
+        aria-describedby={id + "-help"} />
+      {finding && <div ref={backdrop} className={styles.highlight} aria-hidden="true">
+        {source.text.slice(0, selection.start)}<mark>{source.text.slice(selection.start, selection.end)}</mark>{source.text.slice(selection.end)}
+      </div>}
+    </div>
     <div className={styles.selectionTools}>
     <button type="button" disabled={busy} onClick={selectSentence}>{zh ? "选中当前句" : "Select sentence"}</button>
     <p role="status" data-invalid={!valid && !(requireSelection && !length)}>{requireSelection && !length

@@ -1,6 +1,6 @@
 .dialog {
-  position: fixed; inset: 0; margin: auto; box-sizing: border-box;
-  width: min(38rem, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+  position: fixed; inset: 0 0 var(--visible-bottom, 0px); margin: auto; box-sizing: border-box;
+  width: min(38rem, calc(100vw - 24px)); max-height: calc(var(--visible-height, 100dvh) - 24px);
   overflow: auto; overscroll-behavior: contain; padding: 20px;
   color: var(--ink); background: var(--surface-strong); border: 1px solid var(--line);
   border-radius: 16px; box-shadow: 0 18px 80px #0003;
@@ -15,7 +15,8 @@
 .dialog .heading button:enabled:hover { background: var(--panel-hover); color: var(--ink); }
 .dialog p { margin: 10px 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
 .dialog .step { color: var(--ink); overflow-wrap: anywhere; margin: 8px 0; font-weight: 550; }
-.dialog textarea {
+.source { position: relative; }
+.dialog textarea, .highlight {
   display: block; box-sizing: border-box; width: 100%; max-height: min(40dvh, 19rem); overflow-wrap: anywhere;
   resize: none; padding: 12px; border: 1px solid var(--line); border-radius: 8px;
   font: inherit; font-size: 16px; line-height: 1.6; color: var(--ink); background: var(--panel);
@@ -56,8 +57,73 @@
 .dialog [role="alert"] { border-inline-start: 2px solid var(--danger); padding-inline-start: 8px; }
 @media (max-width: 600px) {
   .dialog {
-    inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; max-height: 92dvh;
+    top: auto; margin: 0; width: 100%; max-width: 100%; max-height: min(92dvh, calc(var(--visible-height, 100dvh) - 10px));
     border-radius: 18px 18px 0 0; padding: 20px 16px calc(12px + env(safe-area-inset-bottom));
   }
   .dialog textarea { max-height: 44dvh; }
 }
+
+.dialog .heading .openFind { margin: -6px -10px -6px auto; }
+.find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 10px 0;
+  padding: 0 2px 0 12px;
+  border-radius: 10px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.find:focus-within { border-color: var(--ultramarine); }
+.find input {
+  font: inherit;
+  font-size: 16px;
+  outline: none;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 6px;
+}
+.find input::-webkit-search-cancel-button { display: none; }
+.find span { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dialog .find button {
+  display: grid;
+  place-items: center;
+  border: 0;
+  width: 40px;
+  min-height: 42px;
+  padding: 0;
+  color: var(--muted);
+}
+.find button:enabled:is(:hover, :focus-visible) { background: var(--panel-hover); color: var(--ink); }
+.dialog .findHint { display: none; }
+.dialog[data-short] { padding-block: 8px; }
+.dialog[data-short] .find, .dialog[data-short] .selectionTools { margin: 4px 0; }
+.dialog[data-short] textarea { max-height: max(80px, calc(var(--visible-height) - 214px)); }
+@media (max-width: 600px) {
+  .dialog:has(.find) textarea { max-height: min(42dvh, max(80px, calc(var(--visible-height, 100dvh) - 285px))); }
+  .dialog[data-short]:has(.find) textarea { max-height: max(80px, calc(var(--visible-height) - 214px)); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .find { animation: findIn 160ms ease-out; transition: border-color 140ms ease; }
+  .find button { transition: background-color 140ms ease; }
+  @keyframes findIn { from { opacity: 0; transform: translateY(-4px); } }
+}
+
+.dialog .highlight {
+  position: absolute;
+  pointer-events: none;
+  inset: 1px;
+  max-height: none;
+  border: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: normal;
+  user-select: none;
+}
+.highlight mark { color: var(--ink); border-radius: 3px; box-shadow: inset 0 -2px var(--ultramarine); background: color-mix(in srgb, var(--ultramarine) 33%, var(--panel)); }
+.source textarea:is(:focus, :disabled) + .highlight { visibility: hidden; }

@@ -19,8 +19,8 @@ export function useQuoteField(field: RefObject<HTMLTextAreaElement | null>, acti
 
 // Native selection APIs do not consistently scroll readonly textareas on mobile.
 // Measure the same wrapped text without touching scroll positions outside the field.
-export function selectVisibleRange(input: HTMLTextAreaElement, start: number, end: number) {
-  input.focus({ preventScroll: true });
+export function selectVisibleRange(input: HTMLTextAreaElement, start: number, end: number, focus = true) {
+  if (focus) input.focus({ preventScroll: true });
   input.setSelectionRange(start, end);
   if (input.scrollHeight <= input.clientHeight) return;
   const computed = getComputedStyle(input);

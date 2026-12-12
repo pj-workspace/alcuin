@@ -1,14 +1,13 @@
 "use client";
 
 import type { MessageReferencePart } from "@alcuin/contracts";
-import { ChevronRight, Quote } from "lucide-react";
-import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Quote } from "lucide-react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { CorrectionSources } from "../approvals/correction-sources";
-import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
+import { EarlierReplyList, type ReplyChoice } from "./earlier-reply-list";
 import { collectCitationSources } from "../citations/citation-model";
-import { replyExcerptPreview } from "../citations/portable-citations";
 import { ReplyQuotePicker, replyQuoteLimit } from "../reply-quote-picker";
 import { earlierReplyOptions, type EarlierReply } from "./earlier-reply-options";
 import type { QuestionDraftScope } from "./question-draft";
@@ -36,7 +35,9 @@ export function EarlierReplyQuote(props: Props) {
 function QuoteAction({ scope, disabled, part, onPick, replies }: Props & { replies: EarlierReply[] }) {
   const zh = useI18n().locale === "zh";
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
-  const [selected, setSelected] = useState<EarlierReply | null>(null);
+  const [choice, setChoice] = useState<ReplyChoice | null>(null);
+  const [browsing, setBrowsing] = useState(true);
+  const selected = !browsing && choice?.reply;
   const active = selected && replies.some(reply =>
     reply.runId === selected.runId && reply.assistantText === selected.assistantText);
   const label = part ? (zh ? "更换引用" : "Change quote") : (zh ? "引用上文" : "Quote earlier reply");
@@ -44,7 +45,8 @@ function QuoteAction({ scope, disabled, part, onPick, replies }: Props & { repli
   function finish() {
     flushSync(() => {
       setTrigger(null);
-      setSelected(null);
+      setChoice(null);
+      setBrowsing(true);
     });
     trigger?.focus({ preventScroll: true });
   }
@@ -54,55 +56,21 @@ function QuoteAction({ scope, disabled, part, onPick, replies }: Props & { repli
       onClick={event => setTrigger(event.currentTarget)}>
       <Quote size={14} aria-hidden />{label}
     </button>
-    {trigger && !disabled && createPortal(active
-      ? <Passage reply={selected} threadId={scope.threadId} part={part} onPick={onPick} finish={finish}
-          onBack={replies.length > 1 ? () => setSelected(null) : undefined} />
-      : <ReplyList trigger={trigger} replies={replies} part={part} select={setSelected} finish={finish} />, document.body)}
+    {trigger && !disabled && createPortal(active && choice
+      ? <Passage reply={choice.reply} threadId={scope.threadId} part={part} onPick={onPick} finish={finish}
+          choice={choice} onBack={() => setBrowsing(true)} />
+      : <EarlierReplyList trigger={trigger} replies={replies} part={part} previous={choice}
+          select={next => { setChoice(next); setBrowsing(false); }} finish={finish} />, document.body)}
   </>;
 }
 
-// Bound Markdown parsing for long conversations. Only the list uses this
-// preview; the picker always receives the untouched source text.
-function replyPreview(text: string, zh: boolean) {
-  const prefix = text.trimStart().slice(0, 420).replace(/[\uD800-\uDBFF]$/u, "");
-  return replyExcerptPreview(prefix).replace(/\[\[cite:[a-zA-Z0-9_-]*(?:\]\]|\]?$)/g, zh ? "[引用]" : "[Citation]");
-}
-
-function ReplyList({ trigger, replies, part, select, finish }: Pick<Props, "part"> & {
-  trigger: HTMLButtonElement; replies: EarlierReply[]; select(reply: EarlierReply): void; finish(): void;
-}) {
-  const zh = useI18n().locale === "zh";
-  const id = useId();
-  const { dialog, close, closing } = useAttachmentDialog(trigger, finish);
-  return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id} data-closing={closing || undefined}
-    onCancel={event => { event.preventDefault(); close(); }}>
-    <header>
-      <h2 id={id}>{zh ? "选择上文" : "Choose an earlier reply"}</h2>
-      <button type="button" onClick={close}>{zh ? "取消" : "Cancel"}</button>
-    </header>
-    <ol>
-      {replies.map(reply => <li key={reply.runId}>
-        <button type="button" data-earlier-reply={reply.runId} aria-current={part?.run_id === reply.runId || undefined}
-          onClick={() => { if (!closing) select(reply); }}>
-          <span>
-            <bdi>{part?.run_id === reply.runId && <strong>{zh ? "当前引用" : "Current quote"}</strong>}
-              {reply.input.trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/u, "") || reply.webQuery || reply.attachments[0]?.name ||
-              (zh ? "此前的提问" : "Earlier question")}</bdi>
-            <bdi>{replyPreview(part?.run_id === reply.runId ? part.excerpt : reply.assistantText, zh)}</bdi>
-          </span>
-          <ChevronRight size={16} aria-hidden />
-        </button>
-      </li>)}
-    </ol>
-  </dialog>;
-}
-
-function Passage({ reply, threadId, part, onPick, finish, onBack }: Pick<Props, "part" | "onPick"> & {
-  reply: EarlierReply; threadId: string; finish(): void; onBack?: () => void;
+function Passage({ reply, threadId, part, onPick, finish, onBack, choice }: Pick<Props, "part" | "onPick"> & {
+  reply: EarlierReply; threadId: string; finish(): void; onBack: () => void; choice: ReplyChoice;
 }) {
   const zh = useI18n().locale === "zh";
   const request = useRef<AbortController | null>(null);
   const [initialRange] = useState(() => {
+    if (choice.range) return choice.range;
     if (!part || part.run_id !== reply.runId) return undefined;
     return [...reply.assistantText].slice(part.start, part.end).join("") === part.excerpt
       ? { start: part.start, end: part.end } : { start: 0, end: 0 };
@@ -128,6 +96,6 @@ function Passage({ reply, threadId, part, onPick, finish, onBack }: Pick<Props, 
     }
   }
   return <ReplyQuotePicker text={reply.assistantText} sources={sources} answer={part ? "replace" : "attach"}
-    initialRange={initialRange} onBack={onBack}
+    initialRange={initialRange} initialQuery={choice.range ? choice.query.trim() : undefined} onBack={onBack}
     onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />;
 }

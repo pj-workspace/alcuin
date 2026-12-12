@@ -17,10 +17,10 @@
 .trigger:enabled:hover, .dialog header button:hover { color: var(--ink); }
 .dialog {
   position: fixed;
-  inset: 0;
+  inset: 0 0 var(--visible-bottom, 0px);
   margin: auto;
   width: min(34rem, calc(100vw - 24px));
-  max-height: min(74dvh, 38rem);
+  max-height: min(76dvh, 38rem, calc(var(--visible-height, 100dvh) - 12px));
   padding: 0;
   overflow: hidden;
   color: var(--ink);
@@ -79,7 +79,7 @@
 @media (max-width: 600px) {
   .trigger { min-height: 44px; }
   .dialog {
-    inset: auto 0 0;
+    top: auto;
     width: 100%;
     max-width: 100%;
     border-radius: 18px 18px 0 0;
@@ -96,4 +96,60 @@
   @keyframes hide { to { opacity: 0; transform: translateY(6px); } }
   @keyframes fade { from { opacity: 0; } }
   @keyframes fadeOut { to { opacity: 0; } }
+}
+
+.dialog[data-searchable] header { border: none; padding-bottom: 0; }
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 16px 0;
+  padding: 0 12px;
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.search:focus-within { border-color: var(--ultramarine); }
+.search input {
+  font: inherit;
+  font-size: 16px;
+  min-width: 0;
+  height: 42px;
+  flex: 1;
+  background: transparent;
+  border: none;
+  padding: 0;
+  outline: none;
+  color: var(--ink);
+}
+.search input::-webkit-search-cancel-button { display: none; }
+.search span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.search button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 42px;
+  margin: 0 -10px;
+  border-radius: 10px;
+}
+.dialog ol:empty { padding: 0; }
+.dialog ol { scroll-padding: 8px; }
+.dialog li + li { margin-top: 2px; }
+.dialog bdi:has(mark) { display: block; }
+.dialog mark {
+  background: color-mix(in srgb, var(--ultramarine) 17%, transparent);
+  color: var(--ink);
+  border-radius: 3px;
+  font-weight: 600;
+}
+.search:focus-within + ol:not(:has(button:hover)) [aria-selected=true] { background: var(--ultramarine-soft); }
+.dialog .more { min-height: 44px; color: var(--ultramarine); border-top: 1px solid var(--line); }
+.empty { text-align: center; font-size: 14px; color: var(--muted); padding: 36px 16px; }
+.dialog[data-short] header { padding-top: 0; }
+.dialog[data-short] .search { margin-top: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .search { transition: border-color 150ms ease; }
+  .empty { animation: fade 160ms ease-out; }
 }
