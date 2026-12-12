@@ -104,6 +104,33 @@ test("a selected part of an earlier chat reply survives encrypted recovery and o
   await passage.locator("mark").scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("receipt.png"), animations: "disabled", scale: "css" });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // This fixture supplied both records but cited neither. Don't invent a marker.
+  const output = page.locator(".assistant-output").last();
+  await expect(output.locator(".citation-inline")).toHaveCount(0);
+  const list = output.locator(".citation-sources");
+  await activate(list.locator(".citation-sources-toggle"));
+  await expect(list.locator(".citation-group-label")).toHaveText(zh ? "其他来源" : "Other sources");
+  const quoted = list.locator(".citation-source-row").filter({ hasText: zh ? "你回答时引用的片段" : "Passage quoted in your answer" });
+  const detail = list.locator("[data-answer-quote-evidence]");
+  await expect(detail).toHaveCount(0);
+  await activate(quoted);
+  await expect(detail.locator("[data-quote-excerpt]")).toHaveText(excerpt);
+  await activate(detail.locator("[data-view-quoted-reply]"));
+  await activate(page.getByRole("link", { name: zh ? "返回提问" : "Back to question" }));
+  await expect(card.locator("h3")).toBeFocused();
+  if (zh) await activate(page.getByRole("tab", { name: "画布", exact: true }));
+  else await activate(page.getByRole("button", { name: "Open canvas", exact: true }));
+  await activate(page.getByRole("tab", { name: zh ? "执行过程" : "Activity", exact: true }));
+  const activity = page.getByRole("list", { name: zh ? "本轮执行过程" : "Activity for this turn" });
+  const row = activity.locator('li[data-event="citation.created"]').filter({
+    hasText: zh ? "将你选的 AI 回复列为来源" : "Added the AI reply you quoted",
+  });
+  await expect(row).toBeVisible();
+  await expect(row.locator("[data-answer-quote-evidence]")).toHaveCount(0);
+  await activate(row.locator("summary").first());
+  await expect(row.locator("[data-quote-excerpt]")).toHaveText(excerpt);
+  await activate(row.locator("summary").first());
+  await expect(row.locator("[data-answer-quote-evidence]")).toHaveCount(0);
   expect(posted).toHaveLength(1);
 });
 

@@ -381,6 +381,25 @@ At 5:15 pm remind visitors to collect their bookmarks and bags. When the fair cl
 }
 
 
+def book_fair_brief(envelope: dict[str, Any], *, zh: bool) -> str:
+    # The user's request and the earlier reply support different claims.
+    ids = {}
+    for row in envelope.get("evidence", []):
+        kind = row.get("source")
+        if kind not in ("human_answer", "answer_quote") or row.get("metadata", {}).get("kind") != kind:
+            continue
+        if kind == "human_answer" and row.get("snippet") != envelope["answer"]:
+            continue
+        if re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", ""))):
+            ids[kind] = row["citation_id"]
+    if len(set(ids.values())) != 2:
+        return "Expected separate sources for the audience and the handover."
+    audience = "给管理层的书市简报" if zh else "Book fair brief for management"
+    handover = ("志愿者将于下午三点半在钟楼东门交接剩余书箱。" if zh else
+                "Volunteers will hand over the remaining boxes at the east gate of the clock tower at 3:30 pm.")
+    return f"{audience} [[cite:{ids['human_answer']}]]\n\n{handover} [[cite:{ids['answer_quote']}]]"
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
     if fair_reply := BOOK_FAIR_REPLIES.get(last_user.partition("\n")[0]):
@@ -601,10 +620,10 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
         excerpt = reference.get("excerpt", "")
         audience = envelope.get("answer", "")
         if excerpt == "下午三点半，志愿者在钟楼东门交接剩余书箱。" and audience.startswith("管理层"):
-            return "请管理层安排志愿者下午三点半在钟楼东门交接剩余书箱。"
+            return book_fair_brief(envelope, zh=True)
         if (excerpt == "At 3:30 pm, volunteers hand over the remaining boxes at the east gate of the clock tower."
                 and audience.startswith("Management")):
-            return "Management should arrange the box handover at the east gate of the clock tower at 3:30 pm."
+            return book_fair_brief(envelope, zh=False)
         if "提前十分钟到服务台登记" in excerpt and audience.startswith("管理层"):
             return "给管理层的开放安排简报\n\n阅读室周五下午两点开放。请安排服务台提前十分钟开始办理登记。"
         if "Register at the desk ten minutes beforehand." in excerpt and audience.startswith("Management"):

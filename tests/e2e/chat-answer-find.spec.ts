@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import type { ThreadDetail } from "../../packages/contracts/src/index";
 
 test("find a repeated phrase in an older reply and return to the question before and after answering", async ({ page }, info) => {
   test.setTimeout(75_000);
@@ -105,11 +106,8 @@ test("find a repeated phrase in an older reply and return to the question before
   await expect(answer).toHaveValue(draft);
   await expect(composer).toHaveValue(next);
 
-  async function review(state: "pending" | "answered") {
-    await activate(passage.locator("[data-show-passage]"));
-    await expect(passage.locator("mark")).toHaveText(excerpt);
-    await activate(passage.getByRole("link", { name: zh ? "查看完整回复" : "View full reply" }));
-    const message = page.locator(`.conversation-turn[data-run-id="${original}"] .agent-turn`);
+  const message = page.locator(`.conversation-turn[data-run-id="${original}"] .agent-turn`);
+  async function checkOriginal() {
     await expect(message).toBeFocused();
     await expect.poll(() => message.evaluate(node => {
       const matches: string[] = [];
@@ -118,6 +116,13 @@ test("find a repeated phrase in an older reply and return to the question before
       });
       return matches;
     })).toEqual([excerpt]);
+  }
+
+  async function review(state: "pending" | "answered") {
+    await activate(passage.locator("[data-show-passage]"));
+    await expect(passage.locator("mark")).toHaveText(excerpt);
+    await activate(passage.getByRole("link", { name: zh ? "查看完整回复" : "View full reply" }));
+    await checkOriginal();
     await page.screenshot({ path: info.outputPath(state + "-original.png"), animations: "disabled", scale: "css" });
     const back = page.getByRole("link", { name: zh ? "返回提问" : "Back to question" });
     await expect(back).toBeInViewport();
@@ -138,9 +143,92 @@ test("find a repeated phrase in an older reply and return to the question before
   expect(posted).toHaveLength(0);
   await activate(card.getByRole("button", { name: zh ? "回答并继续" : "Answer and continue", exact: true }));
   await expect(card.locator(".agent-question-receipt")).toHaveText(draft);
-  await expect(page.locator(".assistant-output").last()).toContainText(zh ? "请管理层安排志愿者下午三点半在钟楼东门交接剩余书箱。"
-    : "Management should arrange the box handover at the east gate of the clock tower at 3:30 pm.");
+  const brief = page.locator(`.conversation-turn[data-run-id="${run}"] .agent-turn .assistant-output`);
+  const markers = brief.locator(".citation-inline");
+  await expect(markers).toHaveCount(2, { timeout: 15_000 });
+  const claims = brief.locator("p").filter({ has: page.locator(".citation-inline") });
+  await expect(claims).toContainText(zh ? ["给管理层的书市简报", "志愿者将于下午三点半在钟楼东门交接剩余书箱。"]
+    : ["Book fair brief for management", "Volunteers will hand over the remaining boxes at the east gate of the clock tower at 3:30 pm."]);
   await review("answered");
+  const response = await page.request.get(`http://localhost:8100/v1/threads/${thread}`, {
+    headers: { "X-Alcuin-Workspace": "ws_demo" },
+  });
+  expect(response.ok()).toBeTruthy();
+  const detail = await response.json() as ThreadDetail;
+  const events = detail.citation_events?.filter(event => event.run_id === run && event.type === "citation.created") ?? [];
+  expect(events).toHaveLength(2);
+  expect(JSON.stringify(events)).not.toContain(excerpt);
+  const human = events.find(event => event.payload.source === "human_answer");
+  const quote = events.find(event => event.payload.source === "answer_quote");
+  expect(human?.payload).toMatchObject({ snippet: draft, metadata: { kind: "human_answer" } });
+  expect(quote?.payload.metadata).toEqual({ kind: "answer_quote", thread_id: thread, run_id: run, input_id: question });
+  expect(quote?.payload.snippet).toBeFalsy();
+  expect(JSON.stringify(quote)).not.toContain(original!);
+  expect(quote?.payload.citation_id).not.toEqual(human?.payload.citation_id);
+  const humanMarker = markers.first();
+  const quoteMarker = markers.last();
+  await expect(humanMarker).toHaveAttribute("data-citation-event", human!.id);
+  await expect(quoteMarker).toHaveAttribute("data-citation-event", quote!.id);
+
+  const preview = page.getByRole("dialog");
+  const evidence = page.locator("[data-answer-quote-evidence]");
+  const view = evidence.locator("[data-view-quoted-reply]");
+  async function visitQuote(useEscape = false) {
+    await expect(evidence.locator("[data-quote-excerpt]")).toHaveText(excerpt);
+    await expect(evidence).not.toContainText(draft);
+    await expect(view).toHaveAccessibleName(zh ? "查看完整回复" : "View full reply");
+    await activate(view);
+    await checkOriginal();
+    await expect(message).toContainText(zh ? "早班带上清单" : "Bring the inventory");
+    const back = page.getByRole("link", { name: zh ? "返回引用处" : "Back to citation" });
+    await expect(back).toBeInViewport();
+    await expect(page.locator(".conversation-header")).toContainText(zh ? "返回引用处" : "Back to citation");
+    if (useEscape) await message.press("Escape");
+    else await activate(back);
+    await expect(quoteMarker).toBeFocused();
+    await expect(quoteMarker).toBeInViewport();
+  }
+  if (!zh) {
+    const reads: string[] = [];
+    page.on("request", req => {
+      if (req.url().endsWith(`/v1/runs/${run}/inputs/${question}/reply-reference`)) reads.push(req.method());
+    });
+    await quoteMarker.hover();
+    await expect(preview).toContainText("Click to see the passage you selected.");
+    await expect(preview).not.toContainText(excerpt);
+    await expect(evidence).toHaveCount(0);
+    expect(reads).toEqual([]);
+  }
+  await activate(quoteMarker);
+  await visitQuote(!zh);
+  await expect(composer).toHaveValue(next);
+  await page.reload();
+  // Let the answer card finish its own read before failing the citation's private read.
+  await expect(passage).toContainText(excerpt);
+  await expect(quoteMarker).toHaveAttribute("data-citation-event", quote!.id);
+  await page.route(`**/v1/runs/${run}/inputs/${question}/reply-reference`, route => route.fulfill({ status: 503 }), { times: 1 });
+  await activate(quoteMarker);
+  const retry = preview.getByRole("button", { name: zh ? "重试" : "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(preview).not.toContainText(excerpt);
+  await expect(preview).not.toContainText(draft);
+  await expect(view).toHaveCount(0);
+  await activate(retry);
+  await visitQuote();
+  await activate(humanMarker);
+  await expect(preview.locator("blockquote.citation-excerpt")).toHaveText(draft);
+  await expect(preview).not.toContainText(excerpt);
+  await expect(evidence).toHaveCount(0);
+  await activate(preview.getByRole("button", { name: zh ? "下一个来源" : "Next source" }));
+  await expect(evidence.locator("[data-quote-excerpt]")).toHaveText(excerpt);
+  await activate(evidence.getByRole("button", { name: zh ? "就这段追问" : "Ask about this excerpt" }));
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(next);
+  const tray = page.locator("section[data-draft-key]");
+  await expect(tray).toHaveCount(1);
+  await activate(tray.locator("summary"));
+  await expect(tray.locator("blockquote")).toHaveText(excerpt);
+  await expect(tray).not.toContainText(draft);
   // The picker indexes UTF-16 code units. The stored reference counts the leading emoji once.
   const start = [...source.slice(0, offset)].length;
   expect(posted).toEqual([{ answer: draft, skip: false, reply_reference: {

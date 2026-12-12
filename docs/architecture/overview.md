@@ -210,6 +210,24 @@ and Run read permissions. This private, non-cacheable response contains the
 server-saved passage after the source text, visibility and citation spans
 are checked again. A failed read can be retried independently of submission.
 
+When resuming ordinary chat with a saved passage, the runtime registers
+two separate sources in the current Run. `human_answer` covers the user's
+own words. `answer_quote` refers only to the earlier assistant's excerpt in
+the private tool result. Both are evidence, neither grants permission to act.
+The second `citation.created` event has an empty snippet. Its locator and
+metadata identify only the answering thread, Run and input. The receipt
+lookup allows at most one matching companion with a distinct citation ID.
+Tools cannot supply either reserved type. The quote cannot serve as an
+answer correction or a reusable retrieval record.
+
+Studio counts explicit markers in the reply. Expanding a quoted source in
+the conversation or Activity rechecks the private receipt endpoint. Hover
+alone does not request the passage. A source read can be retried without
+resubmitting the answer. The full-reply link returns to the originating
+citation occurrence or to the question if no inline citation exists.
+Copy, Markdown and Word source notes use a localized label for each of
+these private sources and omit their excerpts and internal links.
+
 The earlier-reply picker searches only the eligible turns already loaded
 in this chat. Query text and list position stay in the open picker. The
 list shows 24 rows at a time and maps each occurrence in the reply back
