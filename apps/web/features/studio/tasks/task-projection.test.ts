@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Task, TaskEvidence, TaskEvent } from "@alcuin/contracts";
+import type { Task, TaskEvidence, TaskEvent, TaskIntervention } from "@alcuin/contracts";
 
 import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
 
 import { taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
-import { initialTaskProjection, projectTaskEvents } from "./task-projection.ts";
-import { initialTaskSessionState, taskSessionReducer } from "./task-session-reducer.ts";
+import { canWithdrawGuidance, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
+import { initialTaskSessionState, taskSessionReducer, withdrawalCommand } from "./task-session-reducer.ts";
 
 const timestamp = "2026-08-30T00:00:00Z";
 
@@ -101,6 +101,68 @@ test("a later stale step event cannot move progress backwards", () => {
   assert.equal(projected.progress.percent, 50);
 });
 
+test("failure waits for retry and only an explicit retry reopens the step", () => {
+  const started = event(1, "task.started");
+  const failure = event(3, "task.step.failed", { step_id: "step_1" });
+  const queued = event(4, "task.intervention.steered", { intervention_id: "g", kind: "steer", content: "Try again" });
+  const failed = projectTaskEvents(initialTaskProjection(task()), [
+    queued, failure, started, event(2, "task.step.started", {}, "step_1"),
+  ]);
+  assert.equal(failed.task?.status, "waiting_for_user");
+  assert.equal(failed.task?.current_step_id, "step_1");
+  assert.equal(failed.task?.plan.steps[0].status, "failed");
+  const snapshot = { ...failed.task!, error: "Run failed" };
+  const replay = projectTaskEvents(initialTaskProjection(snapshot), failed.events);
+  assert.equal(replay.task?.status, "waiting_for_user");
+  const retry = event(5, "task.step.retry_requested", { step_id: "step_1", next_attempt: 2 });
+  const applied = event(6, "task.intervention.applied", { intervention_id: "g", step_id: "step_1", attempt_id: "second" });
+  const running = projectTaskEvents(replay, [applied, retry, failure]);
+  assert.equal(running.task?.status, "running");
+  assert.equal(running.task?.error, null);
+  assert.equal(running.task?.plan.steps[0].status, "running");
+  assert.equal(running.task?.plan.steps[0].completed_at, null);
+  assert.equal(running.task?.interventions[0].target_attempt_id, "second");
+  const done = event(7, "task.step.completed", {}, "step_1");
+  const completed = projectTaskEvents(projectTaskEvents(replay, [done]), [retry, applied]);
+  assert.equal(completed.task?.plan.steps[0].status, "completed");
+  assert.equal(completed.task?.plan.steps[0].completed_at, done.timestamp);
+  assert.equal(completed.progress.percent, 50);
+  for (const status of ["pause_requested", "cancel_requested"] as const) {
+    assert.equal(projectTaskEvents(initialTaskProjection(task(status)), [failure]).task?.status, status);
+  }
+});
+
+test("a continuation recalculates progress against the expanded plan even across overlapping pages", () => {
+  const base = task("running");
+  base.plan.steps.pop();
+  const done = event(1, "task.step.completed", {}, "step_1");
+  const original = projectTaskEvents(initialTaskProjection(base), [done]);
+  assert.equal(original.progress.percent, 100);
+  const continuation = event(2, "task.plan.updated", {
+    reason: "pending_intervention_continuation", intervention_id: "g",
+    steps: [{ id: "step_1", title: "Collect evidence", status: "completed" }, { id: "extra", title: "Apply guidance" }],
+  });
+  const expanded = projectTaskEvents(original, [event(3, "task.step.started", {}, "extra"), continuation, done]);
+  assert.deepEqual(expanded.progress, { completed: 1, total: 2, percent: 50 });
+  const complete = projectTaskEvents(expanded, [event(4, "task.step.completed", {}, "extra"), continuation]);
+  assert.equal(complete.progress.percent, 100);
+});
+
+test("a terminal snapshot keeps the final plan and attempts when an old page arrives", () => {
+  const base = task("completed");
+  for (const step of base.plan.steps) step.status = "completed";
+  const projected = projectTaskEvents(initialTaskProjection(base), [
+    event(1, "task.plan.updated", { steps: [{ id: "retired", title: "Earlier plan" }] }),
+    event(2, "task.step.failed", {}, "step_1"),
+    event(3, "task.step.retry_requested", {}, "step_1"),
+    event(4, "task.completed"),
+  ]);
+  assert.deepEqual(projected.task?.plan, base.plan);
+  assert.equal(projected.task?.status, "completed");
+  assert.equal(projected.terminalSequence, 4);
+  assert.equal(projected.progress.percent, 100);
+});
+
 test("terminal task state absorbs late running and waiting events", () => {
   const projected = projectTaskEvents(initialTaskProjection(task("running")), [
     event(1, "task.step.completed", {}, "step_1"),
@@ -164,6 +226,93 @@ test("evidence and interventions replay into operator-safe projections", () => {
   assert.equal(projected.task?.evidence.length, 1);
   assert.equal(projected.task?.plan.steps[0]?.evidence.length, 1);
   assert.equal(projected.task?.pending_intervention, null);
+});
+
+function guidance(id: string): TaskIntervention {
+  return { id, task_id: "tsk_1", kind: "queue", status: "pending", message: "Adjust " + id, created_at: timestamp };
+}
+
+test("ordered guidance survives out-of-order pages, sparse settlements and duplicate enqueue", () => {
+  const first = event(1, "task.intervention.queued", { intervention_id: "a", kind: "queue", content: "First", step_id: "origin" });
+  const second = event(2, "task.intervention.steered", { intervention_id: "b", kind: "steer", content: "Second" });
+  const applied = event(3, "task.intervention.applied", { intervention_id: "a", step_id: "step_2", attempt_id: "attempt" });
+  const withdrawn = event(4, "task.intervention.rejected", { intervention_id: "b", reason: "withdrawn" });
+  const queued = projectTaskEvents(initialTaskProjection(task("running")), [second, first]);
+  assert.equal(queued.task?.pending_intervention?.id, "a");
+  assert.ok(queued.task?.interventions.every(canWithdrawGuidance));
+  const advanced = projectTaskEvents(queued, [applied, first]);
+  assert.equal(advanced.task?.pending_intervention?.id, "b");
+  assert.equal(advanced.task?.interventions[0].target_step_id, "step_2");
+  assert.equal(advanced.task?.interventions[0].target_attempt_id, "attempt");
+  assert.equal(advanced.task?.interventions[0].applied_at, applied.timestamp);
+  assert.equal(queued.task?.interventions[0].status, "pending");
+  const settled = projectTaskEvents(advanced, [withdrawn, event(5, first.type, first.payload)]);
+  assert.deepEqual(settled.task?.interventions.map(item => [item.message, item.status, item.reason]), [
+    ["First", "applied", undefined], ["Second", "rejected", "withdrawn"],
+  ]);
+  assert.equal(settled.task?.pending_intervention, null);
+  const partial = projectTaskEvents(initialTaskProjection(task("running")), [withdrawn, applied]);
+  assert.deepEqual(projectTaskEvents(partial, [second, first]).task?.interventions, settled.task?.interventions);
+});
+
+test("legacy submission steps cannot stand in for delivery and missing Run links trigger a refresh", () => {
+  const snapshot = { ...task("running"), interventions: [guidance("a")] };
+  const applied = event(2, "task.intervention.applied", { intervention_id: "a", kind: "queue", step_id: "origin" });
+  assert.ok(shouldRefreshGuidance(snapshot, applied));
+  const historical = projectTaskEvents(initialTaskProjection(snapshot), [applied]);
+  assert.equal(historical.task?.interventions[0].target_step_id, null);
+  assert.equal(shouldRefreshGuidance(historical.task, applied), false);
+  const delivered = { ...guidance("a"), status: "applied" as const, target_step_id: "step_2", target_attempt_id: "attempt" };
+  const completed = event(3, "task.step.completed", {}, "step_2");
+  assert.ok(shouldRefreshGuidance({ ...snapshot, interventions: [delivered] }, completed));
+  const linked = { ...snapshot, interventions: [{ ...delivered, target_run_id: "run" }] };
+  assert.equal(shouldRefreshGuidance(linked, completed), false);
+  assert.equal(shouldRefreshGuidance(linked, applied), false);
+});
+
+test("a refreshed snapshot wins over replay and keeps the exact attempt and Run", () => {
+  const applied = { ...guidance("z"), status: "applied" as const, target_step_id: "step_2",
+    target_attempt_id: "old", target_run_id: "run", applied_at: timestamp };
+  const rejected = { ...guidance("a"), status: "rejected" as const, reason: "withdrawn" };
+  const pending = guidance("p");
+  const snapshot = { ...task("running"), revision: 4, interventions: [applied, rejected, pending] };
+  let session = taskSessionReducer(initialTaskSessionState, { type: "hydrate.completed", task: snapshot, events: [
+    event(1, "task.intervention.queued", { intervention_id: "a", kind: "queue", content: "old" }),
+    event(2, "task.intervention.applied", { intervention_id: "z", attempt_id: "new" }),
+  ] });
+  assert.deepEqual(session.projection.task?.interventions, snapshot.interventions);
+  assert.equal(session.projection.task?.pending_intervention?.id, "p");
+  for (const stale of [{ ...snapshot, id: "other" }, { ...snapshot, revision: 3 }]) {
+    assert.equal(taskSessionReducer(session, { type: "snapshot.received", task: stale }), session);
+  }
+  session = taskSessionReducer(session, { type: "events.received", events: [
+    event(3, "task.cancelled"),
+    event(4, "task.intervention.rejected", { intervention_id: "p", reason: "task_cancelled" }),
+  ] });
+  assert.equal(session.projection.task?.pending_intervention, null);
+  assert.equal(session.projection.task?.interventions[2].reason, "task_cancelled");
+  assert.equal(pending.status, "pending");
+});
+
+test("withdraw uses canonical CAS and an exact pending receipt without a message", () => {
+  const item = guidance("b");
+  const snapshot = { ...task("paused"), interventions: [guidance("a"), item], revision: 9 };
+  assert.deepEqual(withdrawalCommand(snapshot, "b", "unique"), {
+    command: "withdraw", intervention_id: "b", idempotency_key: "unique", expected_revision: 9, expected_status: "paused",
+  });
+  assert.throws(() => withdrawalCommand({ ...snapshot, status: "completed" }, "b", "unique"));
+  for (const change of [{ kind: "interrupt" }, { status: "applied" }, { status: "rejected" },
+    { task_id: "other" }, { id: "other" }, { target_step_id: "continuation" }] as const) {
+    assert.throws(() => withdrawalCommand({ ...snapshot, interventions: [{ ...item, ...change }] }, "b", "unique"));
+  }
+  const legacy = initialTaskProjection({ ...task("running"), pending_intervention: item });
+  assert.deepEqual(legacy.task?.interventions, [item]);
+  const reserved = projectTaskEvents(legacy, [event(1, "task.plan.updated", {
+    reason: "pending_intervention_continuation", intervention_id: "b",
+    steps: [{ id: "continuation", title: "Apply guidance" }],
+  })]);
+  assert.equal(reserved.task?.pending_intervention?.target_step_id, "continuation");
+  assert.equal(canWithdrawGuidance(reserved.task!.interventions[0]), false);
 });
 
 test("step completion payload evidence updates the cross-step Evidence view", () => {

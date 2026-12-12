@@ -42,7 +42,9 @@ export function TaskControls({
       {pendingCommands.map((item) => (
         <span className="task-command-pending" role="status" key={item.id}>
           <span className="task-command-pending-dot" />
-          {item.label ?? commandLabel(item.command, copy)} · {copy.queued}
+          {item.command === "withdraw" ? (locale === "zh" ? "正在撤回…" : "Withdrawing…")
+            : item.command === "queue" || item.command === "steer" ? (locale === "zh" ? "正在发送补充…" : "Sending guidance…")
+            : item.label ?? commandLabel(item.command, copy)}
         </span>
       ))}
       <div className="task-control-buttons">

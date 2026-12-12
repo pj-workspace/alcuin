@@ -8,6 +8,9 @@
 }
 
 .task-inline-status {
+  container: task-status / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   width: min(760px, calc(100% - 56px));
   margin: 0 auto 14px;
   border: 1px solid color-mix(in srgb, var(--line) 84%, transparent);
@@ -35,8 +38,8 @@
 .task-inline-summary:not(:disabled):hover { background: color-mix(in srgb, var(--panel-hover) 52%, transparent); }
 .task-inline-summary:disabled { cursor: default; }
 .task-inline-copy { min-width: 0; display: grid; gap: 3px; }
-.task-inline-copy strong { overflow: hidden; text-overflow: ellipsis; font-size: 12px; font-weight: 620; white-space: nowrap; }
-.task-inline-kicker { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .02em; }
+.task-inline-copy strong { overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 590; white-space: nowrap; }
+.task-inline-kicker { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 550; letter-spacing: .02em; }
 .task-inline-kicker i { width: 2px; height: 2px; border-radius: 50%; background: currentColor; }
 .task-inline-progress { height: 3px; overflow: hidden; border-radius: 4px; background: var(--line-soft); }
 .task-inline-progress > span,
@@ -45,11 +48,23 @@
 .task-inline-summary:hover .task-inline-chevron { color: var(--ink); transform: translateX(2px); }
 
 .task-controls { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.task-controls[data-compact] { min-height: 31px; padding: 0 10px; border-top: 1px solid var(--line-soft); background: color-mix(in srgb, var(--panel) 45%, transparent); }
+.task-controls[data-compact] { grid-row: 1; grid-column: 2; padding-inline-end: 10px; }
+@container task-status (max-width: 480px) {
+  .task-inline-summary { gap: 7px; grid-template-columns: auto minmax(0, 1fr) auto; }
+  .task-inline-progress { display: none; }
+  .task-inline-kicker { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+  .task-inline-kicker i { display: inline-block; margin: 0 4px 3px; }
+  .task-controls[data-compact] .task-command-pending { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+}
+@container task-status (max-width: 355px) {
+  .task-controls[data-compact]:has(.task-control:nth-child(2)) { grid-column: 1 / -1; grid-row: auto; padding-block-end: 5px; }
+}
+@media (pointer: coarse) {
+  .task-inline-status .task-control, .task-canvas-footer .task-control { min-height: 44px; min-width: 44px; font-size: 12px; }
+}
 .task-command-pending { min-width: 0; display: inline-flex; align-items: center; gap: 6px; margin-right: auto; overflow: hidden; color: var(--muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; animation: task-chip-enter var(--task-motion-fast) var(--task-ease-out) both; }
-.task-command-pending-dot,
-.task-intervention-chip i { width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: var(--ultramarine); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ultramarine) 12%, transparent); }
-.task-control-buttons { display: flex; align-items: center; gap: 5px; }
+.task-command-pending-dot { width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: var(--ultramarine); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ultramarine) 12%, transparent); }
+.task-control-buttons { flex-shrink: 0; display: flex; align-items: center; gap: 5px; }
 .task-control { height: 26px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: var(--surface-strong); font-size: 10px; font-weight: 620; transition: color var(--task-motion-fast) ease, background var(--task-motion-fast) ease, border-color var(--task-motion-fast) ease, transform var(--task-motion-fast) var(--task-ease-out); }
 .task-control:hover:not(:disabled) { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 20%, var(--line)); background: var(--panel-hover); transform: translateY(-1px); }
 .task-control.danger:hover:not(:disabled) { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, var(--line)); }
@@ -80,7 +95,6 @@
 .task-canvas-body { min-height: 0; flex: 1; overflow: auto; animation: task-panel-enter var(--task-motion-base) var(--task-ease-out) both; }
 .task-canvas-footer { min-height: 46px; display: flex; align-items: center; gap: 10px; padding: 8px 16px; border-top: 1px solid var(--line-soft); background: color-mix(in srgb, var(--surface-strong) 92%, transparent); }
 .task-canvas-footer .task-controls { margin-left: auto; }
-.task-intervention-chip { min-width: 0; display: flex; align-items: center; gap: 7px; overflow: hidden; color: var(--muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
 
 .task-plan-surface { min-height: 100%; }
 .task-plan-toolbar { min-height: 57px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line-soft); }
@@ -211,7 +225,6 @@
 
 @media (max-width: 760px) {
   .task-inline-status { width: calc(100% - 28px); }
-  .task-inline-summary { grid-template-columns: auto minmax(0, 1fr) 52px auto; }
   .task-plan-layout { grid-template-columns: 1fr; }
   .task-step-list { border-right: 0; border-bottom: 1px solid var(--line-soft); }
   .task-step-detail { min-height: 240px; }

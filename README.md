@@ -83,6 +83,7 @@ Alcuin is a working **pre-alpha prototype**. It currently includes:
 - Run-local citation IDs shared by tool evidence, inline answer references, source inspection, Markdown Artifacts, and Word references; sources include available snippets and metadata without invented PDF pages or claims of automatic fact verification
 - Installed native Skills, always/conditional/manual Rules, Workspace preferences, and scoped per-Run snapshots; plugin importers adapt supported declarative resources without executing arbitrary imported scripts or hooks
 - Durable sequential Tasks with explicit steps, checkpoints, approvals, and pause/resume/cancel/retry controls. A step can ask for missing information. You can answer or skip, continue the same step, and reopen its question and your response from the task or work records.
+- Send follow-up instructions while a Task is running or waiting. Open **Your guidance** to withdraw a queued message, put it back in your draft for editing, or jump to the step that received it. Each new step or retry takes one queued message in order. The current step, pending questions and approvals stay unchanged.
 - Workspace-scoped Agent creation and selection with versioned declarative definitions behind a FastAPI control plane
 - An authoritative Workspace Tool Catalog that exposes configured built-ins and installed Extension tools with runtime availability, mutation metadata, and contributing Extension ownership
 - A replaceable runtime boundary with a LangGraph ReAct demo adapter and an optional OpenAI-compatible streaming adapter
