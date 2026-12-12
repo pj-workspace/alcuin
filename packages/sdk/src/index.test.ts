@@ -1466,6 +1466,34 @@ test("task downloads send only selected identities and ignore unsafe download na
   await assert.rejects(save(), /Invalid task document/);
 });
 
+test("a report previews decisions on demand and sends only the selected receipt keys", async () => {
+  const { signal } = new AbortController();
+  const receipt = { key: "a".repeat(64), step_id: "step", run_id: "run", status: "answered",
+    prompt: "Which date?", answer: "Friday", at: null };
+  const request = { title: "Schedule", plan_id: "plan/#", locale: "en" as const, format: "md" as const,
+    steps: [{ step_id: "step", run_id: "run" }] };
+  const bodies: unknown[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://alcuin.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "workspace");
+      if (init.method === "POST") {
+        assert.equal(String(url), "https://alcuin.test/v1/tasks/t%2F1/result/download");
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response("Schedule", { headers: { "Content-Type": "text/markdown" } });
+      }
+      assert.equal(String(url), "https://alcuin.test/v1/tasks/t%2F1/result/receipts?plan_id=plan%2F%23");
+      return Response.json([receipt]);
+    },
+  });
+  assert.deepEqual(await client.getTaskReportReceipts("t/1", "plan/#", signal), [receipt]);
+  const draft = { ...request, receipts: [receipt], receipt_keys: [receipt.key] };
+  await client.downloadTaskReport("t/1", draft, signal);
+  await client.downloadTaskReport("t/1", { ...draft, receipt_keys: [] }, signal);
+  assert.deepEqual(bodies, [{ ...request, receipt_keys: [receipt.key] }, request]);
+});
+
 test("unavailable saved replies surface the API error without offering an error document", async () => {
   const client = createAlcuinClient({
     baseUrl: "https://alcuin.test", workspaceId: "ws1",

@@ -42,6 +42,7 @@ import type {
   TaskPlanUpdate,
   TaskPlanProposal,
   TaskPlanProposalRequest,
+  TaskReportReceipt,
   TaskReportRequest,
   Thread,
   ThreadBranchMessage,
@@ -299,12 +300,20 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   applyRewrite: (runId: string, signal?: AbortSignal) => request<{ artifact_id: string; applied_version: number }>(
     `/v1/runs/${resourceId(runId)}/apply-rewrite`, { method: "POST", signal }),
   getTask: (taskId: string, signal?: AbortSignal) => request<Task>(`/v1/tasks/${resourceId(taskId)}`, { signal }),
+  getTaskReportReceipts: (taskId: string, planId: string, signal?: AbortSignal, locale?: "zh" | "en") => {
+    const query = new URLSearchParams({ plan_id: planId });
+    if (locale) query.set("locale", locale);
+    return request<TaskReportReceipt[]>(`/v1/tasks/${resourceId(taskId)}/result/receipts?${query}`, { cache: "no-store", signal });
+  },
   downloadTaskReport: async (taskId: string, report: TaskReportRequest, signal?: AbortSignal) => {
-    const { plan_id, title, format, locale, steps } = report;
+    const { plan_id, title, format, locale, steps, receipt_keys } = report;
     const response = await fetchImpl(`${baseUrl}/v1/tasks/${resourceId(taskId)}/result/download`, {
       method: "POST", cache: "no-store", signal,
       headers: { "X-Alcuin-Workspace": workspaceId, "Content-Type": "application/json" },
-      body: JSON.stringify({ plan_id, title, format, locale, steps: steps.map(({ step_id, run_id }) => ({ step_id, run_id })) }),
+      body: JSON.stringify({
+        plan_id, title, format, locale, steps: steps.map(({ step_id, run_id }) => ({ step_id, run_id })),
+        ...(receipt_keys?.length ? { receipt_keys } : {}),
+      }),
     });
     if (!response.ok) throw await responseError(response);
     const blob = await response.blob();

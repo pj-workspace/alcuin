@@ -262,10 +262,23 @@ export interface TaskPlan {
   updated_at: string;
 }
 
+/** Only the display fields eligible for the optional report appendix. */
+export interface TaskReportReceipt {
+  key: string;
+  step_id: string;
+  run_id: string;
+  status: "answered" | "skipped" | "approved" | "denied" | "succeeded" | "failed";
+  prompt: string;
+  answer: string | null;
+  at: string | null;
+}
+
 /** The server resolves each full reply and its cited sources from the selected plan. */
 export interface TaskReportRequest {
   plan_id: string;
   steps: { step_id: string; run_id: string }[];
+  /** Omit to keep answers and decisions out of the document. */
+  receipt_keys?: string[];
   title: string;
   format: "docx" | "md";
   locale: "en" | "zh";
