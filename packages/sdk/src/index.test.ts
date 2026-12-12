@@ -144,6 +144,28 @@ test("listPendingRequests reads the current workspace index without caching", as
   assert.deepEqual(await client.listPendingRequests(signal), index);
 });
 
+test("previewPendingRequest only reads the selected request and rejects a mismatched owner", async () => {
+  const { signal } = new AbortController();
+  const item = { thread_id: "thread_a", run_id: "run/1", kind: "question" as const, task_id: "task_1",
+    request_id: "inp?a#1", requested_at: "2026-12-03T00:00:00Z" };
+  const preview = { ...item, question: "Who will read this?" };
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test/", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/runs/run%2F1/pending-requests/inp%3Fa%231?kind=question");
+      assert.equal(init?.method ?? "GET", "GET");
+      assert.equal(init?.body, undefined);
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
+      return Response.json(preview);
+    },
+  });
+  assert.deepEqual(await client.previewPendingRequest(item, signal), preview);
+  for (const other of [{ thread_id: "thread_b" }, { task_id: undefined }, { task_id: "task_b" }]) {
+    await assert.rejects(client.previewPendingRequest({ ...item, ...other }, signal), /does not match/);
+  }
+});
+
 test("listTaskActivity keeps the workspace, filter and opaque position on a fresh, cancellable read", async () => {
   const { signal } = new AbortController();
   const page = { open_count: 2, items: [], next_cursor: null };

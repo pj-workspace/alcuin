@@ -71,6 +71,20 @@ _BRANCHABLE_REPLY = f"""({_BRANCHABLE_RUN} AND EXISTS (
         AND part->>'type' = 'text' AND part->>'text' ~ '[^[:space:]]'))"""
 
 
+_PENDING_REQUESTS = """WITH pending AS (
+    SELECT i.workspace_id, i.run_id, r.thread_id, 'question' AS kind,
+           i.id AS request_id, i.created_at AS requested_at
+    FROM run_inputs i JOIN runs r ON r.workspace_id = i.workspace_id AND r.id = i.run_id
+    WHERE i.workspace_id = ? AND i.status = 'pending' AND i.continuation_json IS NOT NULL
+      AND r.status = 'waiting_for_input'
+    UNION ALL
+    SELECT a.workspace_id, a.run_id, r.thread_id, 'approval' AS kind,
+           a.id AS request_id, a.created_at AS requested_at
+    FROM approvals a JOIN runs r ON r.workspace_id = a.workspace_id AND r.id = a.run_id
+    WHERE a.workspace_id = ? AND a.status = 'pending' AND r.status = 'waiting_for_approval'
+)"""
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:20]}"
 
@@ -3109,18 +3123,7 @@ class SqlRepository(HumanInputStorage):
 
     def list_pending_requests(self, workspace_id: str) -> dict[str, Any]:
         rows = self._all(
-            """WITH pending AS (
-                SELECT i.workspace_id, i.run_id, r.thread_id, 'question' AS kind,
-                       i.id AS request_id, i.created_at AS requested_at
-                FROM run_inputs i JOIN runs r ON r.workspace_id = i.workspace_id AND r.id = i.run_id
-                WHERE i.workspace_id = ? AND i.status = 'pending' AND i.continuation_json IS NOT NULL
-                  AND r.status = 'waiting_for_input'
-                UNION ALL
-                SELECT a.workspace_id, a.run_id, r.thread_id, 'approval' AS kind,
-                       a.id AS request_id, a.created_at AS requested_at
-                FROM approvals a JOIN runs r ON r.workspace_id = a.workspace_id AND r.id = a.run_id
-                WHERE a.workspace_id = ? AND a.status = 'pending' AND r.status = 'waiting_for_approval'
-            )
+            _PENDING_REQUESTS + """
             SELECT p.thread_id, p.run_id, p.kind, p.request_id, p.requested_at,
                    t.id AS task_id, COUNT(*) OVER () AS total
             FROM pending p
@@ -3134,6 +3137,53 @@ class SqlRepository(HumanInputStorage):
                       for row in rows],
             "total": int(rows[0]["total"]) if rows else 0,
         }
+
+    def get_pending_request(
+        self, workspace_id: str, run_id: str, request_id: str, kind: Literal["question", "approval"],
+    ) -> dict[str, Any] | None:
+        # Recheck eligibility and project the public text in a single snapshot.
+        # Even an incomplete Task link must never fall back to its generated Run prompt.
+        row = self._one(
+            _PENDING_REQUESTS + """
+            SELECT p.thread_id, p.run_id, p.kind, p.request_id, p.requested_at, t.id AS task_id,
+                   CASE WHEN l.run_id IS NOT NULL THEN t.goal ELSE (
+                       SELECT string_agg(part->>'text', '' ORDER BY ordinal)
+                       FROM messages m
+                       CROSS JOIN LATERAL jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
+                       WHERE m.workspace_id = p.workspace_id AND m.thread_id = p.thread_id
+                         AND m.run_id = p.run_id AND m.role = 'user' AND part->>'type' = 'text'
+                         AND jsonb_typeof(part->'text') = 'string'
+                   ) END AS origin_excerpt,
+                   CASE WHEN step.step_key = 'intervention-' || (step.input_json::json->>'intervention_id')
+                        THEN 'Apply follow-up instructions' ELSE step.title END AS task_step_title,
+                   i.question_json::jsonb->'question' AS question,
+                   req.body->'tool' AS tool, req.body->'title' AS title,
+                   req.body->'approval_labels' AS approval_labels
+            FROM pending p
+            LEFT JOIN task_run_links l ON l.workspace_id = p.workspace_id AND l.run_id = p.run_id
+            LEFT JOIN tasks t ON t.workspace_id = p.workspace_id AND t.id = l.task_id AND t.thread_id = p.thread_id
+            LEFT JOIN task_steps step ON step.workspace_id = t.workspace_id AND step.task_id = t.id AND step.id = l.step_id
+            LEFT JOIN run_inputs i ON p.kind = 'question' AND i.workspace_id = p.workspace_id
+              AND i.run_id = p.run_id AND i.id = p.request_id
+            LEFT JOIN approvals a ON p.kind = 'approval' AND a.workspace_id = p.workspace_id
+              AND a.run_id = p.run_id AND a.id = p.request_id
+            LEFT JOIN LATERAL (
+                SELECT COALESCE((
+                    SELECT e.payload_json::jsonb FROM events e WHERE e.workspace_id = a.workspace_id
+                      AND e.run_id = a.run_id AND e.type = 'approval.required'
+                      AND e.payload_json::jsonb->>'approval_id' = a.id ORDER BY e.sequence LIMIT 1
+                ), a.request_json::jsonb) AS body
+            ) req ON true
+            WHERE p.run_id = ? AND p.request_id = ? AND p.kind = ?""",
+            (workspace_id, workspace_id, run_id, request_id, kind),
+        )
+        if not row:
+            return None
+        result: dict[str, Any] = {key: value for key, value in row.items()
+                                  if key != "approval_labels" and isinstance(value, str)}
+        if labels := approval_display_labels(row["approval_labels"], {}):
+            result["approval_labels"] = labels
+        return result
 
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,

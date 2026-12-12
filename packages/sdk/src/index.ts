@@ -28,6 +28,8 @@ import type {
   MessageReferencePointer,
   ReplyCorrectionInput,
   PendingRequestIndex,
+  PendingRequestItem,
+  PendingRequestPreview,
   PluginInspection,
   PluginInstallResult,
   Rule,
@@ -252,6 +254,18 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   },
   listPendingRequests: (signal?: AbortSignal) =>
     request<PendingRequestIndex>("/v1/pending-requests", { signal, cache: "no-store" }),
+  async previewPendingRequest(item: PendingRequestItem, signal?: AbortSignal) {
+    const query = new URLSearchParams({ kind: item.kind });
+    const preview = await request<PendingRequestPreview>(
+      `/v1/runs/${resourceId(item.run_id)}/pending-requests/${resourceId(item.request_id)}?${query}`,
+      { signal, cache: "no-store" },
+    );
+    if (preview.run_id !== item.run_id || preview.request_id !== item.request_id || preview.kind !== item.kind
+      || preview.thread_id !== item.thread_id || preview.task_id !== item.task_id) {
+      throw new Error("Preview does not match the selected request");
+    }
+    return preview;
+  },
   listTaskActivity: (options: { scope?: TaskActivityScope; limit?: number; cursor?: string; signal?: AbortSignal } = {}) => {
     const { scope = "all", limit = 20, cursor, signal } = options;
     const query = new URLSearchParams({ scope, limit: String(limit) });

@@ -731,6 +731,20 @@ export interface PendingRequestIndex {
   total: number;
 }
 
+/** Only fetched when an operator asks to see one outstanding request. */
+export type PendingRequestPreview = PendingRequestItem & {
+  origin_excerpt?: string;
+  task_step_title?: string;
+} & (
+  | { kind: "question"; question: string }
+  | {
+      kind: "approval";
+      title?: string;
+      tool?: string;
+      approval_labels?: Partial<Record<"zh" | "en", { title: string }>>;
+    }
+);
+
 export interface Run {
   can_revise_question?: boolean;
   /** A saved, completed chat reply with a branchable transcript. */

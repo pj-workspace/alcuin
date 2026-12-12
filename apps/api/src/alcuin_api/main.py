@@ -1911,6 +1911,39 @@ def create_app(
         require_workspace_operator(scope)
         return repository.list_pending_requests(scope.workspace_id)
 
+    @app.get("/v1/runs/{run_id}/pending-requests/{request_id}")
+    def get_pending_request(
+        run_id: str, request_id: str, kind: Literal["question", "approval"], scope: ScopeDependency, response: Response,
+    ) -> dict:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        item = repository.get_pending_request(scope.workspace_id, run_id, request_id, kind)
+        if not item or (kind == "question" and not item.get("question")):
+            raise HTTPException(404, "Pending request not found", headers={"Cache-Control": "private, no-store"})
+
+        def preview(text: str) -> str:
+            if correction_contains_credentials(text, settings):
+                return "[REDACTED]"
+            text = text.strip()
+            return text if len(text) <= 240 else text[:239] + "…"
+
+        result = {key: item[key] for key in ("thread_id", "run_id", "kind", "request_id", "requested_at", "task_id")
+                  if key in item}
+        for key in ("origin_excerpt", "task_step_title"):
+            if item.get(key):
+                result[key] = preview(item[key])
+        if kind == "question":
+            result["question"] = preview(item["question"])
+        else:
+            for key in ("title", "tool"):
+                if item.get(key):
+                    result[key] = preview(item[key])
+            if labels := item.get("approval_labels"):
+                result["approval_labels"] = {locale: {"title": preview(label["title"])}
+                                             for locale, label in labels.items()}
+        return result
+
     @app.get("/v1/runs")
     async def list_runs(
         scope: ScopeDependency, needs_attention: bool = False, before: str | None = None

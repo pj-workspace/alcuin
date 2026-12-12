@@ -1094,6 +1094,10 @@ class ControlPlaneRepository(
 
     def list_pending_requests(self, workspace_id: str) -> Record: ...
 
+    def get_pending_request(
+        self, workspace_id: str, run_id: str, request_id: str, kind: Literal["question", "approval"],
+    ) -> Record | None: ...
+
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
     ) -> list[Record]: ...
