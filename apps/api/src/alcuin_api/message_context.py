@@ -1,7 +1,40 @@
-"""Bounded reading window around a resolved, authorized message excerpt."""
+"""Shared visibility and marker rules for message excerpts and reading windows."""
 
-from alcuin_core.contracts import MessageReference, MessageReferenceContext
+from alcuin_core.contracts import MessageReference, MessageReferenceContext, MessageReferenceInput
 from alcuin_documents import citation_markers_in_range
+
+
+def overlaps_secret(text: str, start: int, end: int, secrets: tuple[str | None, ...]) -> bool:
+    # Only occurrences intersecting the half-open selection are confidential.
+    # Check each secret independently, including overlapping or nested values.
+    return any(
+        secret and text.find(secret, max(0, start - len(secret) + 1),
+                             end + len(secret) - 1) >= 0
+        for secret in secrets
+    )
+
+
+def public_reference(
+    pointer: MessageReferenceInput, source: dict, secrets: tuple[str | None, ...],
+) -> MessageReference | None:
+    text = source["source_text"]
+    if overlaps_secret(text, pointer.start, pointer.end, secrets):
+        return None
+    title = source["thread_title"]
+    if any(secret and secret in title for secret in secrets):
+        title = "[REDACTED]"
+    return MessageReference(
+        type="message_reference", **pointer.model_dump(), excerpt=text[pointer.start:pointer.end],
+        thread_title=title[:300], created_at=source["created_at"],
+    )
+
+
+def reference_snapshot(reference: MessageReference, text: str) -> dict:
+    part = reference.model_dump()
+    if reference.role == "assistant" and "[[cite:" in reference.excerpt:
+        # The selected range can start inside a code fence or link label.
+        part["citation_markers"] = citation_markers_in_range(text, reference.start, reference.end)
+    return part
 
 
 def build_message_context(

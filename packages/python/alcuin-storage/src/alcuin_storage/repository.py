@@ -1145,12 +1145,8 @@ class SqlRepository(HumanInputStorage):
             (query, quotable_only, query, guard_chars, workspace_id, thread_id, thread_id),
         )]
 
-    def resolve_message_reference(
-        self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
-    ) -> dict[str, Any] | None:
-        row = self._one(
-            """SELECT t.title AS thread_title, m.created_at,
-                      body.content AS source_text
+    _REFERENCE_SOURCES = """SELECT m.id AS message_id, m.workspace_id, m.thread_id, m.run_id,
+                      m.role, t.title AS thread_title, m.created_at, body.content AS source_text
                FROM messages m
                JOIN threads t ON t.workspace_id = m.workspace_id AND t.id = m.thread_id
                JOIN runs r ON r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id AND r.id = m.run_id
@@ -1159,15 +1155,64 @@ class SqlRepository(HumanInputStorage):
                    FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
                    WHERE part->>'type' = 'text'
                ) body
-               WHERE m.workspace_id = ? AND m.thread_id = ? AND m.run_id = ? AND m.role = ?
-                 AND m.status = 'completed'
-                 AND (m.role = 'user' OR (m.role = 'assistant' AND r.status = 'completed'))
-                 AND ? <= char_length(body.content)""",
+               WHERE m.status = 'completed'
+                 AND (m.role = 'user' OR (m.role = 'assistant' AND r.status = 'completed'))"""
+
+    def resolve_message_reference(
+        self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            f"""SELECT thread_title, created_at, source_text FROM ({self._REFERENCE_SOURCES}) source
+                WHERE workspace_id = ? AND thread_id = ? AND run_id = ? AND role = ?
+                  AND ? <= char_length(source_text)""",
             (workspace_id, thread_id, run_id, role, end),
         )
         if not row or not row["source_text"][start:end].strip():
             return None
         return dict(row)
+
+    def save_passage(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int, digest: str,
+    ) -> dict[str, Any] | None:
+        # Recheck the exact output validated by the API in the write statement.
+        row = self._one(
+            f"""INSERT INTO saved_passages
+                (id, workspace_id, thread_id, run_id, message_id, start_offset, end_offset, source_digest, saved_at)
+                SELECT ?, workspace_id, thread_id, run_id, message_id, ?, ?, ?, ?
+                FROM ({self._REFERENCE_SOURCES}) source
+                WHERE workspace_id = ? AND thread_id = ? AND run_id = ? AND role = 'assistant'
+                  AND ? <= char_length(source_text)
+                  AND encode(sha256(convert_to(source_text, 'UTF8')), 'hex') = ?
+                ON CONFLICT (workspace_id, thread_id, run_id, start_offset, end_offset)
+                DO UPDATE SET source_digest = excluded.source_digest,
+                    saved_at = CASE WHEN saved_passages.source_digest = excluded.source_digest
+                                    THEN saved_passages.saved_at ELSE excluded.saved_at END
+                RETURNING id, saved_at""",
+            (new_id("svp"), start, end, digest, utc_now(), workspace_id, thread_id, run_id, end, digest),
+        )
+        return dict(row) if row else None
+
+    def saved_passage_sources(
+        self, workspace_id: str, before: tuple[str, str] | None, limit: int,
+    ) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._all(
+            f"""SELECT p.id, p.saved_at, p.thread_id, p.run_id, p.start_offset AS start,
+                       p.end_offset AS "end", s.created_at, s.thread_title, s.source_text
+                FROM saved_passages p
+                JOIN ({self._REFERENCE_SOURCES}) s ON s.workspace_id = p.workspace_id
+                    AND s.thread_id = p.thread_id AND s.run_id = p.run_id AND s.message_id = p.message_id
+                WHERE p.workspace_id = ? AND s.role = 'assistant'
+                  AND (?::text IS NULL OR (p.saved_at, p.id) < (?, ?))
+                  AND encode(sha256(convert_to(s.source_text, 'UTF8')), 'hex') = p.source_digest
+                ORDER BY p.saved_at DESC, p.id DESC LIMIT ?""",
+            (workspace_id, before[0] if before else None, *(before or (None, None)), limit),
+        )]
+
+    def delete_saved_passage(self, workspace_id: str, passage_id: str) -> bool:
+        return self._one(
+            "DELETE FROM saved_passages WHERE workspace_id = ? AND id = ? RETURNING id",
+            (workspace_id, passage_id),
+        ) is not None
 
     def history_title_candidates(
         self, workspace_id: str, thread_ids: list[str],

@@ -17,7 +17,7 @@ import httpx
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
-from alcuin_documents import DocumentExportError, citation_markers_in_range
+from alcuin_documents import DocumentExportError
 from alcuin_knowledge import (
     DocumentParseError,
     DocumentParser,
@@ -140,7 +140,10 @@ from .knowledge_wiring import (
     knowledge_tool_definition,
 )
 from .mcp_gateway import MCPGateway
-from .message_context import build_message_context
+from .message_context import build_message_context, overlaps_secret, public_reference, reference_snapshot
+from .saved_passages import (
+    PassagePage, PassageSearch, SavedPassage, SavedPassageInput, save_passage, search_passages,
+)
 from .openapi_gateway import OpenAPIGateway
 from .plugin_install import (
     PLUGIN_INSPECTION_POLICY_REVISION,
@@ -1242,43 +1245,50 @@ def create_app(
             str(version_id),
         )
 
-    def overlaps_secret(text: str, start: int, end: int, secrets: tuple[str | None, ...]) -> bool:
-        # Only occurrences intersecting the half-open selection are confidential.
-        # Check each secret independently, including overlapping or nested values.
-        return any(
-            secret and text.find(secret, max(0, start - len(secret) + 1),
-                                 end + len(secret) - 1) >= 0
-            for secret in secrets
-        )
-
     def resolve_message_source(
         scope: RequestScope, pointer: MessageReferenceInput,
     ) -> tuple[MessageReference, str, tuple[str | None, ...]]:
         source = repository.resolve_message_reference(scope.workspace_id, **pointer.model_dump())
+        secrets = thread_title_secrets(settings)
         if source is None:
             raise missing("Message excerpt")
-        text = source["source_text"]
-        excerpt = text[pointer.start:pointer.end]
-        secrets = thread_title_secrets(settings)
-        if overlaps_secret(text, pointer.start, pointer.end, secrets):
+        reference = public_reference(pointer, source, secrets)
+        if reference is None:
             raise missing("Message excerpt")
-        title = source["thread_title"]
-        if any(secret and secret in title for secret in secrets):
-            title = "[REDACTED]"
-        reference = MessageReference(
-            type="message_reference", **pointer.model_dump(), excerpt=excerpt,
-            thread_title=title[:300], created_at=source["created_at"],
-        )
-
-        return reference, text, secrets
+        return reference, source["source_text"], secrets
 
     def snapshot_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> dict:
         reference, text, _ = resolve_message_source(scope, pointer)
-        part = reference.model_dump()
-        if reference.role == "assistant" and "[[cite:" in reference.excerpt:
-            # The selected range can start inside a code fence or link label.
-            part["citation_markers"] = citation_markers_in_range(text, pointer.start, pointer.end)
-        return part
+        return reference_snapshot(reference, text)
+
+    @app.post("/v1/saved-passages")
+    def create_saved_passage(
+        payload: SavedPassageInput, scope: ScopeDependency, response: Response,
+    ) -> SavedPassage:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        reference, text, _ = resolve_message_source(scope, payload)
+        return save_passage(repository, scope.workspace_id, reference, text)
+
+    @app.post("/v1/saved-passages/search")
+    def search_saved_passages(
+        payload: PassageSearch, scope: ScopeDependency, response: Response,
+    ) -> PassagePage:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        return search_passages(repository, scope.workspace_id, payload, thread_title_secrets(settings))
+
+    @app.delete("/v1/saved-passages/{passage_id}", status_code=204)
+    def delete_saved_passage(passage_id: str, scope: ScopeDependency) -> Response:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        if not re.fullmatch(r"svp_[a-f0-9]{20}", passage_id) or not repository.delete_saved_passage(
+            scope.workspace_id, passage_id,
+        ):
+            raise missing("Saved passage")
+        return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/v1/search/messages/context", response_model=MessageReferenceContext)
     def message_reference_context(
@@ -2135,6 +2145,9 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def safe_input_validation(request: Request, exc: RequestValidationError):
+        if request.url.path in ("/v1/saved-passages", "/v1/saved-passages/search"):
+            return JSONResponse(status_code=422, content={"detail": "Invalid saved passage request"},
+                                headers={"Cache-Control": "private, no-store"})
         if isinstance(exc.body, dict) and "updates_answer" in exc.body:
             return JSONResponse(status_code=422, content={"detail": "Invalid answer update"})
         if isinstance(exc.body, dict) and "web_query" in exc.body:
