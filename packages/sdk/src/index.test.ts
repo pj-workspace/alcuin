@@ -303,9 +303,23 @@ test("question answers preserve workspace scope and both compact question frames
   assert.throws(() => client.answerInput("run/1", "input/1", "", true, pointer));
   assert.throws(() => client.answerInput("run/1", "input/1", "Yes", false, { ...pointer, role: "user" }));
   assert.equal(calls.length, 2);
+  await client.answerInput("run/1", "input/1", "Guests", false, { reply: snapshot });
+  assert.deepEqual(JSON.parse(String(calls[2].init?.body)), {
+    answer: "Guests", skip: false, reply_reference: pointer,
+  });
+  assert.throws(() => client.answerInput("run/1", "input/1", "", true, { reply: snapshot }));
+  assert.throws(() => client.answerInput("run/1", "input/1", " ", false, { reply: snapshot }));
+  assert.throws(() => client.answerInput("run/1", "input/1", "Yes", false, { reply: { ...pointer, role: "user" } }));
+  const controller = new AbortController();
+  await client.getAnswerReplyReference("run/1", "input/1", controller.signal);
+  assert.equal(calls[3].url, calls[0].url + "/reply-reference");
+  assert.equal(calls[3].init?.cache, "no-store");
+  assert.equal(calls[3].init?.signal, controller.signal);
+  assert.equal(new Headers(calls[3].init?.headers).get("X-Alcuin-Workspace"), "ws_review");
   const common = { eventId: "e1", runId: "r1", sequence: 2, timestamp: "2026-09-22T00:00:00Z", input_id: "inp1" };
   const question = executionEventFromChatFrame({ ...common, type: "input-required", question: "Audience?", options: ["Engineering"] });
-  const answer = executionEventFromChatFrame({ ...common, type: "input-answered", answer: "Engineering", skip: false });
+  const answer = executionEventFromChatFrame({ ...common, type: "input-answered", answer: "Engineering", skip: false, has_reply_reference: true });
+  assert.equal(answer?.payload.has_reply_reference, true);
   assert.equal(question?.type, "input.required");
   assert.equal(answer?.type, "input.answered");
   assert.equal(answer?.payload.input_id, "inp1");

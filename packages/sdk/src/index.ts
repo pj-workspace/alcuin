@@ -142,6 +142,8 @@ function messagePointer({ thread_id, run_id, role, start, end }: MessageReferenc
   return { thread_id, run_id, role, start, end };
 }
 
+type AnswerQuote = MessageReferencePointer & { excerpt: string };
+
 function citationPointer({ run_id, event_id }: CitationReferencePointer): CitationReferencePointer {
   return { run_id, event_id };
 }
@@ -566,14 +568,21 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         },
       }),
     }),
+  getAnswerReplyReference: (runId: string, inputId: string, signal?: AbortSignal) =>
+    request<MessageReferencePart>(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}/reply-reference`, {
+      cache: "no-store", signal,
+    }),
+  // A bare selection retains the original Task step contract.
   answerInput: (runId: string, inputId: string, answer: string, skip = false,
-    reference?: MessageReferencePointer & { excerpt: string }) => {
-    if (reference && (skip || reference.role !== "assistant")) {
+    selection?: AnswerQuote | { reply: AnswerQuote }) => {
+    const chat = selection && "reply" in selection;
+    const reference = chat ? selection.reply : selection;
+    if (reference && (skip || !answer.trim() || reference.role !== "assistant")) {
       throw new Error("Only an answer can include an earlier assistant reply.");
     }
     return request(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}`, {
       method: "POST", body: JSON.stringify({ answer, skip,
-        step_reference: reference && { ...messagePointer(reference), excerpt: reference.excerpt },
+        [chat ? "reply_reference" : "step_reference"]: reference && { ...messagePointer(reference), excerpt: reference.excerpt },
       }),
     });
   },
