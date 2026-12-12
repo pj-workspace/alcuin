@@ -211,6 +211,25 @@ run, call and approval identity and event order before attaching an outcome.
 Legacy receipts without an approval ID require an unambiguous match. A refusal
 or ambiguous receipt never supplies a completion time.
 
+### Requesting a change before execution
+
+Ordinary Studio approvals can advertise `approval.required.can_correct` when
+the adapter can resume with a user message. The operator may submit a
+`correction` of 1–500 trimmed characters with a `denied` decision. This requires
+both approval and run creation permissions. The server validates the pending
+approval and bound continuation while holding the same transaction locks used
+to record the decision. Tasks, extension forms, embedded sessions and legacy
+checkpoints have no correction capability.
+
+The decision stores the instruction separately from the audit note. The
+resumed transcript receives the denied tool result followed by the instruction
+as a user message. The original arguments and tool budget remain in place.
+The original action never executes, and a subsequent write needs its own
+approval. If the next proposal uses the same tool, its event references the
+declined approval through `corrected_from_approval_id`. The UI only pairs
+adjacent requests in one run with a matching decision. It compares public
+previews and avoids inferring additions or removals from incomplete data.
+
 ### Composer and model selection
 
 The composer shows the effective model and, when supported, its reasoning level. Its picker reads the configured providers' catalogs, including each model's supported levels, default level and input modalities. A workspace operator can select a provider and model for a general chat. A dedicated assistant and an embedded session remain scoped to the assistant's provider. Provider and model identify a selection together, including when two providers advertise the same model ID.

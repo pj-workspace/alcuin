@@ -32,9 +32,18 @@ def public_approval_request(request: dict[str, Any], secrets: Iterable[str | Non
     return public
 
 
-def public_execution_event(event: dict[str, Any], secrets: Iterable[str | None]) -> dict[str, Any]:
+def public_execution_event(
+    event: dict[str, Any], secrets: Iterable[str | None], *, embed: bool = False,
+) -> dict[str, Any]:
     payload = event["payload"]
     kind = event["type"]
+    if embed and kind in {EventType.APPROVAL_REQUIRED, EventType.APPROVAL_DECIDED}:
+        payload = {key: value for key, value in payload.items()
+                   if key not in {"can_correct", "correction", "corrected_from_approval_id"}}
+        event = {**event, "payload": payload}
+    if kind == EventType.APPROVAL_DECIDED and isinstance(payload.get("correction"), str):
+        # History may predate the operator's current credential configuration.
+        return {**event, "payload": {**payload, "correction": redact_text(payload["correction"], secrets)}}
     # tool.requested can stream before the approval is recorded, or alone on cursor replay.
     if kind == EventType.APPROVAL_REQUIRED or (
         kind == EventType.TOOL_REQUESTED and (

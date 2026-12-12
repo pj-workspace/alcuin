@@ -342,9 +342,18 @@ def test_embed_cannot_cancel_even_with_access_to_the_run():
         embed = {"Authorization": f"Bearer {session.json()['token']}", "Origin": "http://localhost:3000"}
         visible = client.get(f"/v1/runs/{run['id']}", headers=embed)
         assert visible.status_code == 200, visible.text
-        before = visible.json()
+        before = client.get(f"/v1/runs/{run['id']}", headers=HEADERS).json()
+        # An embedded viewer cannot request a correction. Every other field
+        # must still match, and cancellation must leave both views untouched.
+        embedded = visible.json()
+        projected = visible.json()
+        assert "can_correct" not in visible.text
+        request = next(event for event in projected["events"] if event["type"] == "approval.required")
+        request["payload"]["can_correct"] = True
+        assert projected == before
         response = client.post(f"/v1/runs/{run['id']}/cancel", headers=embed)
         assert response.status_code == 403, response.text
+        assert client.get(f"/v1/runs/{run['id']}", headers=embed).json() == embedded
         assert client.get(f"/v1/runs/{run['id']}", headers=HEADERS).json() == before
 
 

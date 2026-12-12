@@ -598,6 +598,20 @@ class KnowledgeDocumentCreate(StrictModel):
 class ApprovalDecision(StrictModel):
     decision: Literal["approved", "denied"]
     note: str | None = Field(default=None, max_length=500)
+    correction: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @field_validator("correction", mode="before")
+    @classmethod
+    def trim_correction(cls, value: Any) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("Provide text when requesting a correction")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def validate_correction(self) -> "ApprovalDecision":
+        if self.correction is not None and self.decision != "denied":
+            raise ValueError("Only a denial can include a correction")
+        return self
 
 
 class ExecutionEvent(StrictModel):

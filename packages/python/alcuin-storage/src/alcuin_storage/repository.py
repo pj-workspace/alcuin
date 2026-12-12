@@ -15,6 +15,7 @@ from alcuin_core.contracts import (
     PUBLIC_RUN_FAILURE_CODES,
     AgentCreate,
     AgentDefinition,
+    ApprovalDecision,
     ArtifactSelection,
     AttachmentPassage,
     CitationReference,
@@ -3572,21 +3573,52 @@ class SqlRepository(HumanInputStorage):
             "payload": json.loads(row["payload_json"]),
         }
 
+    @classmethod
+    def _correction_binding(
+        cls, workspace_id: str, run_id: str, approval_id: str, request: dict[str, Any], checkpoint: dict[str, Any]
+    ) -> str:
+        # Bind the adapter's capability to this exact snapshot, including its
+        # remaining budget. Keep the fingerprint out of all public projections.
+        return hashlib.sha256(cls._json([workspace_id, run_id, approval_id, request, checkpoint]).encode()).hexdigest()
+
     def suspend_run_for_approval(
-        self, workspace_id: str, run_id: str, request: dict[str, Any], checkpoint: dict[str, Any]
+        self, workspace_id: str, run_id: str, request: dict[str, Any], checkpoint: dict[str, Any],
+        *, can_correct: bool = False,
     ) -> dict[str, Any]:
         self._validate_no_raw_secrets(request)
         self._validate_no_raw_secrets(checkpoint)
+        approval_id, created_at = new_id("apr"), utc_now()
+        public = {**request, "approval_id": approval_id}
         serialized = self._json(checkpoint)
         if len(serialized.encode()) > 2_000_000:
             raise ValueError("Approval continuation exceeds the safe size limit")
-        approval_id, created_at = new_id("apr"), utc_now()
+        if can_correct:
+            binding = self._correction_binding(workspace_id, run_id, approval_id, request, checkpoint)
+            bound = self._json({**checkpoint, "_correction_binding": binding})
+            # Near the existing storage limit, keep ordinary decisions usable.
+            if len(bound.encode()) <= 2_000_000:
+                public["can_correct"] = True
+                serialized = bound
         with self.lock, self.connection:
             run = self._one("SELECT status FROM runs WHERE workspace_id = ? AND id = ? FOR UPDATE", (workspace_id, run_id))
             if not run or run["status"] != "running":
                 raise RepositoryConflict("Run is not available for approval")
             if self._one("SELECT 1 FROM task_run_links WHERE workspace_id = ? AND run_id = ?", (workspace_id, run_id)):
                 raise RepositoryConflict("Task continuation requires a Task suspension boundary")
+            # Only the immediately preceding decision can explain a revision.
+            # Filtering by tool or correction before LIMIT would revive older ones.
+            previous = self._one(
+                """SELECT payload_json FROM events WHERE workspace_id = ? AND run_id = ?
+                   AND type = 'approval.decided' ORDER BY sequence DESC LIMIT 1""",
+                (workspace_id, run_id),
+            )
+            if previous:
+                decision = self._decoded_json(previous["payload_json"])
+                if (
+                    decision.get("decision") == "denied" and decision.get("correction")
+                    and decision.get("tool") == request.get("tool")
+                ):
+                    public["corrected_from_approval_id"] = decision["approval_id"]
             self.connection.execute(
                 "INSERT INTO approvals (id, workspace_id, run_id, status, request_json, created_at) VALUES (?, ?, ?, 'pending', ?, ?)",
                 (approval_id, workspace_id, run_id, self._json(request), created_at),
@@ -3596,7 +3628,7 @@ class SqlRepository(HumanInputStorage):
                 (approval_id, workspace_id, run_id, serialized),
             )
             self.connection.execute("UPDATE runs SET status = 'waiting_for_approval' WHERE workspace_id = ? AND id = ?", (workspace_id, run_id))
-            return self._append_event_locked(workspace_id, run_id, "approval.required", {**request, "approval_id": approval_id})
+            return self._append_event_locked(workspace_id, run_id, "approval.required", public)
 
     def has_approval_continuation(self, workspace_id: str, run_id: str, approval_id: str) -> bool:
         return self._one("SELECT 1 FROM approval_continuations WHERE workspace_id = ? AND run_id = ? AND approval_id = ?", (workspace_id, run_id, approval_id)) is not None
@@ -3616,7 +3648,9 @@ class SqlRepository(HumanInputStorage):
             if row["checkpoint_json"] is None:
                 raise RepositoryConflict("Approval continuation was already consumed")
             self.connection.execute("UPDATE approval_continuations SET checkpoint_json = NULL WHERE workspace_id = ? AND run_id = ? AND approval_id = ?", (workspace_id, run_id, approval_id))
-            return json.loads(row["checkpoint_json"])
+            checkpoint = json.loads(row["checkpoint_json"])
+            checkpoint.pop("_correction_binding", None)
+            return checkpoint
 
     def create_approval(
         self, workspace_id: str, run_id: str, request: dict[str, Any]
@@ -3652,11 +3686,15 @@ class SqlRepository(HumanInputStorage):
         return result
 
     def decide_approval(
-        self, workspace_id: str, approval_id: str, decision: str, note: str | None
+        self, workspace_id: str, approval_id: str, decision: str, note: str | None,
+        *, correction: str | None = None,
     ) -> dict[str, Any] | None:
         if decision not in {"approved", "denied"}:
             raise ValueError("Approval decision must be approved or denied")
         self._validate_no_raw_secrets(note)
+        if correction is not None:
+            correction = ApprovalDecision(decision=decision, correction=correction).correction
+            self._validate_no_raw_secrets(correction)
         decided_at = utc_now()
         with self.lock, self.connection:
             approval = self._one(
@@ -3671,16 +3709,41 @@ class SqlRepository(HumanInputStorage):
             )
             if not run or run["status"] != "waiting_for_approval":
                 raise RepositoryConflict("Run is no longer waiting for approval")
+            if correction is not None:
+                self._require_correction_checkpoint_locked(approval)
             cursor = self.connection.execute(
                 """UPDATE approvals SET status = ?, note = ?, decided_at = ?
                 WHERE workspace_id = ? AND id = ? AND status = 'pending'""",
                 (decision, note, decided_at, workspace_id, approval_id),
             )
-            self._record_approval_decision_locked(approval, decision, note, decided_at)
+            self._record_approval_decision_locked(approval, decision, note, decided_at, correction=correction)
         return self.get_approval(workspace_id, approval_id) if cursor.rowcount else None
 
+    def _require_correction_checkpoint_locked(self, approval: Mapping[str, Any]) -> None:
+        workspace_id, run_id, approval_id = approval["workspace_id"], approval["run_id"], approval["id"]
+        row = self._one(
+            """SELECT checkpoint_json FROM approval_continuations c
+               WHERE c.workspace_id = ? AND c.run_id = ? AND c.approval_id = ?
+                 AND c.checkpoint_json IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM task_run_links l WHERE l.workspace_id = c.workspace_id AND l.run_id = c.run_id
+                 ) FOR UPDATE""",
+            (workspace_id, run_id, approval_id),
+        )
+        try:
+            checkpoint = json.loads(row["checkpoint_json"]) if row else None
+        except (ValueError, RecursionError):
+            checkpoint = None
+        if isinstance(checkpoint, dict):
+            binding = checkpoint.pop("_correction_binding", None)
+            if binding and binding == self._correction_binding(
+                workspace_id, run_id, approval_id, self._decoded_json(approval["request_json"]), checkpoint,
+            ):
+                return
+        raise RepositoryConflict("This approval has no available correction checkpoint")
+
     def _record_approval_decision_locked(
-        self, approval: Mapping[str, Any], decision: str, note: str | None, decided_at: str
+        self, approval: Mapping[str, Any], decision: str, note: str | None, decided_at: str,
+        *, correction: str | None = None,
     ) -> None:
         request = self._decoded_json(approval["request_json"])
         self._append_event_locked(
@@ -3688,6 +3751,7 @@ class SqlRepository(HumanInputStorage):
             {
                 "approval_id": approval["id"], "decision": decision,
                 "note": note, "decided_at": decided_at,
+                **({"correction": correction} if correction is not None else {}),
                 "tool": request.get("tool"), "call_id": request.get("call_id"),
             },
         )

@@ -73,6 +73,15 @@ def public_query_contains_credentials(query: str, settings: Settings) -> bool:
     return bool(_PUBLIC_QUERY_CREDENTIAL.search(query) or contains_credentials(query, secrets))
 
 
+def correction_contains_credentials(text: str, settings: Settings) -> bool:
+    # Recognize pasted JSON fields and English credential labels directly
+    # following CJK text. Only the detection copy is normalized.
+    if public_query_contains_credentials(text, settings):
+        return True
+    normalized = re.sub(r"""["'](?=\s*[:：=])|(?<=[^\x00-\x7f])(?=[a-zA-Z])""", " ", text).replace("：", ":")
+    return normalized != text and public_query_contains_credentials(normalized, settings)
+
+
 _BRANCH_CITATION = re.compile(r"\[\[cite:[^\]\r\n]+\]\]", re.IGNORECASE)
 _BRANCH_LOCATOR = re.compile(
     r"(?:answer://|attachment://|conversation://|knowledge://|alcuin-citation:|#alcuin-citation-)[^\s)<>\]\x22\x27]*",

@@ -161,6 +161,8 @@ class RuntimeEmission:
     payload: dict[str, Any]
     # Adapter-private state; never serialized into an ExecutionEvent.
     continuation: dict[str, Any] | None = None
+    # Opt in only at a model boundary which can accept another user turn.
+    can_correct: bool = False
 
 
 def _provider_failure(reason: str) -> RuntimeEmission:
@@ -940,6 +942,7 @@ class OpenAICompatibleRuntime:
                                     "risk": "high",
                                 },
                                 continuation=checkpoint,
+                                can_correct=checkpoint is not None and not request.task_step,
                             )
                             return
                         if policy == "deny":
@@ -1403,6 +1406,8 @@ class RuntimeOrchestrator:
                     preview = approval_display_arguments(arguments, self.sensitive_values)
                     payload.update(display_arguments=preview, arguments_partial=arguments != preview)
                 if emission.type == EventType.APPROVAL_REQUIRED:
+                    payload.pop("can_correct", None)
+                    payload.pop("corrected_from_approval_id", None)
                     self._snapshot_approval_labels(payload)
                     if request.interactive and emission.continuation:
                         checkpoint = prepare_continuation(emission.continuation, {
@@ -1413,7 +1418,10 @@ class RuntimeOrchestrator:
                             "current_message_id": request.current_message_id,
                             "attachments": [asdict(attachment) for attachment in request.attachments],
                         }, self.sensitive_values)
-                        self.store.suspend_run_for_approval(request.workspace_id, request.run_id, payload, checkpoint)
+                        self.store.suspend_run_for_approval(
+                            request.workspace_id, request.run_id, payload, checkpoint,
+                            can_correct=emission.can_correct,
+                        )
                         return
                     approval = self.store.create_approval(
                         request.workspace_id, request.run_id, payload
@@ -1681,6 +1689,7 @@ class RuntimeOrchestrator:
     async def _resume_checkpoint(
         self, workspace_id: str, run_id: str, checkpoint: dict[str, Any], call_id: str,
         response: dict[str, Any], *, confirmed_answer: bool = False, answered_at: str | None = None,
+        correction: str | None = None,
     ) -> None:
         self.run_controls.checkpoint(workspace_id, run_id)
         try:
@@ -1708,6 +1717,12 @@ class RuntimeOrchestrator:
                 "role": "tool", "tool_call_id": call_id,
                 "content": json.dumps(response, ensure_ascii=False),
             })
+            if correction is not None:
+                if not self.settings.provider(profile["effective_provider"]).api_key:
+                    raise RuntimeError("The model is unavailable for correction")
+                # Finish the outstanding tool call before supplying user intent.
+                # Retain the exact transcript, policy, step and tool budgets.
+                checkpoint["messages"].append({"role": "user", "content": correction})
             attachments = tuple(RuntimeAttachmentRef(**ref) for ref in profile.pop("attachments"))
             await self.execute(RuntimeRequest(
                 workspace_id=workspace_id, run_id=run_id, prompt=run["input"],
@@ -1715,20 +1730,30 @@ class RuntimeOrchestrator:
                 attachments=attachments, interactive=not profile.get("task_step"), continuation=checkpoint, **profile,
             ))
         except Exception as exc:
+            if correction is not None:
+                # Use the approval failure boundary and keep private inputs out of diagnostics.
+                raise
             partial = "".join(str(event["payload"].get("delta") or "") for event in self.store.list_events(workspace_id, run_id) if event["type"] == "message.delta")
             self._finalize_terminal(workspace_id, run_id, "failed", partial, EventType.RUN_FAILED, {
                 "code": "input_resume_failed", "message": redact_text(str(exc), self.sensitive_values)[:500],
             })
 
-    async def continue_approval_in_background(self, workspace_id: str, run_id: str, approved: bool, request_payload: dict[str, Any], approval_id: str) -> None:
+    async def continue_approval_in_background(
+        self, workspace_id: str, run_id: str, approved: bool, request_payload: dict[str, Any],
+        approval_id: str, *, correction: str | None = None,
+    ) -> None:
         try:
-            await self.resume_after_approval(workspace_id, run_id, approved, request_payload, approval_id)
+            await self.resume_after_approval(
+                workspace_id, run_id, approved, request_payload, approval_id, correction=correction,
+            )
         except Exception:
             # Never retry a possibly completed external write. Keep the durable
             # decision and show a verification boundary if receipt storage fails.
             partial = "".join(str(event["payload"].get("delta") or "") for event in self.store.list_events(workspace_id, run_id) if event["type"] == "message.delta")
             self._finalize_terminal(workspace_id, run_id, "failed", partial, EventType.RUN_FAILED, {
-                "code": "approval_resume_failed", "message": "The approved operation could not be fully reconciled. Verify its result before retrying.",
+                "code": "approval_resume_failed",
+                "message": ("The approved operation could not be fully reconciled. Verify its result before retrying."
+                            if approved else "The operation was denied but the model could not resume."),
             })
 
     async def resume_after_approval(
@@ -1738,9 +1763,15 @@ class RuntimeOrchestrator:
         approved: bool,
         request_payload: dict[str, Any],
         approval_id: str | None = None,
+        *,
+        correction: str | None = None,
     ) -> None:
         self.run_controls.checkpoint(workspace_id, run_id)
+        if correction is not None and approved:
+            raise ValueError("A correction cannot authorize execution")
         checkpoint = self.store.take_approval_continuation(workspace_id, run_id, approval_id) if approval_id else None
+        if correction is not None and not checkpoint:
+            raise RuntimeError("The approval correction checkpoint is unavailable")
         tool = request_payload.get("tool", "external.tool")
         if approved:
             self.store.set_run_status(workspace_id, run_id, "running")
@@ -1905,7 +1936,11 @@ class RuntimeOrchestrator:
                 },
             )
             if checkpoint:
-                await self._resume_checkpoint(workspace_id, run_id, checkpoint, str(request_payload["call_id"]), {"status": "denied", "message": "The user declined this operation. No changes were made. Do not retry it without a new user instruction."})
+                await self._resume_checkpoint(
+                    workspace_id, run_id, checkpoint, str(request_payload["call_id"]),
+                    {"status": "denied", "message": "The user declined this operation. No changes were made. Do not retry it without a new user instruction."},
+                    correction=correction,
+                )
                 return
             visible_summary = (
                 "No external changes were made because the approval request was denied."

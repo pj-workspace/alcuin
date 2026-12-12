@@ -225,6 +225,10 @@ test("approval notes and compact decision/receipt frames preserve exact call ide
   } });
   await client.decideApproval("run1", "apr1", "denied", "  Wrong target  ");
   assert.deepEqual(sent, { decision: "denied", note: "Wrong target" });
+  await client.decideApproval("run1", "apr1", "denied", " Wrong target ", "  Use the second item.  ");
+  assert.deepEqual(sent, { decision: "denied", note: "Wrong target", correction: "Use the second item." });
+  assert.throws(() => client.decideApproval("run1", "apr1", "approved", undefined, "Try again"));
+  assert.throws(() => client.decideApproval("run1", "apr1", "denied", undefined, "  "));
   const common = { eventId: "evt1", runId: "run1", sequence: 4, timestamp: "2026-09-22T00:00:00Z" };
   const decision = executionEventFromChatFrame({ ...common, type: "approval-decided", approval_id: "apr1", call_id: "call1", decision: "denied", note: "Wrong target" });
   assert.equal(decision?.type, "approval.decided");

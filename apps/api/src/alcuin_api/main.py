@@ -153,7 +153,10 @@ from .context_composition import (
     public_context_assembly,
 )
 from .public_events import public_approval_request, public_execution_event
-from .security import RequestScope, branch_history_text, configured_secrets, public_query_contains_credentials, issue_embed_token, redact_text, resolve_scope, thread_title_secrets
+from .security import (
+    RequestScope, branch_history_text, configured_secrets, correction_contains_credentials,
+    issue_embed_token, public_query_contains_credentials, redact_text, resolve_scope, thread_title_secrets,
+)
 from .chat_sse import project_execution_event
 from .tools import ToolExecutor, ToolRegistry
 from .tasks import (
@@ -204,8 +207,8 @@ def create_app(
     settings = settings or get_settings()
     preview_secrets = thread_title_secrets(settings)
 
-    def public_events(events: list[dict]) -> list[dict]:
-        return [public_execution_event(event, preview_secrets) for event in events]
+    def public_events(events: list[dict], scope: RequestScope) -> list[dict]:
+        return [public_execution_event(event, preview_secrets, embed=scope.embed) for event in events]
 
     repository = store or open_repository(
         database_url=settings.database_url,
@@ -1536,7 +1539,7 @@ def create_app(
             "citation_events": citation_events,
             "approval_events": public_events(repository.list_thread_approval_events(
                 scope.workspace_id, thread_id, run_ids[-50:]
-            )),
+            ), scope),
             "input_events": repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:]),
             "web_lookup_events": repository.list_thread_web_lookup_events(
                 scope.workspace_id, thread_id,
@@ -1834,7 +1837,7 @@ def create_app(
         require_run_agent(scope, run)
         if run["status"] in {"completed", "failed", "cancelled"}:
             run["can_revise_question"] = run_id in revisable_questions(scope, run["thread_id"], [run_id])
-        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id, after))}
+        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id, after), scope)}
 
     def saved_reply(
         thread_id: str, run_id: str, scope: RequestScope, *, allow_partial: bool,
@@ -1931,7 +1934,7 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not run:
             raise missing("Run")
-        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id))}
+        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id), scope)}
 
     @app.get("/v1/runs/{run_id}/citations")
     async def get_run_citations(run_id: str, scope: ScopeDependency) -> list[dict]:
@@ -2057,7 +2060,7 @@ def create_app(
                 events = repository.list_events(scope.workspace_id, run_id, cursor)
                 if events:
                     idle_ticks = 0
-                    for event in public_events(events):
+                    for event in public_events(events, scope):
                         cursor = event["sequence"]
                         if protocol == "chat":
                             for payload in project_execution_event(event):
@@ -2113,6 +2116,9 @@ def create_app(
         if re.fullmatch(r"/v1/tasks/[^/]+/commands", request.url.path):
             # Pydantic model errors can include the entire submitted guidance.
             return JSONResponse(status_code=422, content={"detail": "Invalid Task command"})
+        if re.fullmatch(r"/v1/runs/[^/]+/approvals/[^/]+", request.url.path):
+            # Model-level validation errors can quote the entire submitted body.
+            return JSONResponse(status_code=422, content={"detail": "Invalid approval decision. Only a denial can include a correction of 1 to 500 characters."})
         if re.fullmatch(r"/v1/runs/[^/]+/inputs/[^/]+", request.url.path):
             # Validation errors can include the raw submitted body. An invalid
             # answer must not echo accidentally pasted credentials to clients.
@@ -2162,6 +2168,13 @@ def create_app(
             raise missing("Approval")
         require_run_agent(scope, run)
         task_link = repository.get_task_run_link(scope.workspace_id, run_id)
+        if payload.correction is not None:
+            require_workspace_operator(scope)
+            scope.require("run:create")
+            if task_link is not None:
+                raise HTTPException(status_code=409, detail="Task approvals cannot accept corrections")
+            if correction_contains_credentials(payload.correction, settings):
+                raise HTTPException(status_code=422, detail="Do not include credentials in a correction")
         note = redact_text(payload.note.strip(), configured_secrets(settings)) if payload.note else None
         resumed_task = None
         if task_link is not None:
@@ -2189,20 +2202,30 @@ def create_app(
         else:
             try:
                 decided = repository.decide_approval(
-                    scope.workspace_id, approval_id, payload.decision, note
+                    scope.workspace_id, approval_id, payload.decision, note, correction=payload.correction,
                 )
             except RepositoryConflict as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
-                raise HTTPException(status_code=422, detail="Do not include credentials in a decision note") from exc
+                raise HTTPException(status_code=422, detail="Do not include credentials in a decision note or correction") from exc
             if not decided:
                 raise HTTPException(status_code=409, detail="Approval already decided")
 
         public_decision = {**decided, "request": public_approval_request(decided["request"], preview_secrets)}
-        if task_link is None and repository.has_approval_continuation(scope.workspace_id, run_id, approval_id):
-            task = app.state.runtime.run_controls.schedule(scope.workspace_id, run_id, lambda: app.state.runtime.continue_approval_in_background(
-                scope.workspace_id, run_id, payload.decision == "approved", approval["request"], approval_id,
-            ))
+        if payload.correction is not None:
+            public_decision["correction"] = payload.correction
+        # A corrected denial already verified its checkpoint under the Run lock.
+        # Never fall back to the legacy finalizer if cancellation intervenes.
+        if task_link is None and (
+            payload.correction is not None or repository.has_approval_continuation(scope.workspace_id, run_id, approval_id)
+        ):
+            task = app.state.runtime.run_controls.schedule(
+                scope.workspace_id, run_id,
+                lambda: app.state.runtime.continue_approval_in_background(
+                    scope.workspace_id, run_id, payload.decision == "approved", decided["request"], approval_id,
+                    correction=payload.correction,
+                ),
+            )
             app.state.tasks.add(task)
             task.add_done_callback(app.state.tasks.discard)
             return public_decision

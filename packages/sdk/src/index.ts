@@ -501,11 +501,15 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     request(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}`, {
       method: "POST", body: JSON.stringify({ answer, skip }),
     }),
-  decideApproval: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) =>
-    request(`/v1/runs/${runId}/approvals/${approvalId}`, {
+  decideApproval: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => {
+    if (correction !== undefined && (decision !== "denied" || !correction.trim())) {
+      throw new Error("A change request requires a denial and a non-empty instruction.");
+    }
+    return request(`/v1/runs/${resourceId(runId)}/approvals/${resourceId(approvalId)}`, {
       method: "POST",
-      body: JSON.stringify({ decision, ...(note?.trim() ? { note: note.trim() } : {}) }),
-    }),
+      body: JSON.stringify({ decision, ...(note?.trim() ? { note: note.trim() } : {}), correction: correction?.trim() }),
+    });
+  },
   createAgentVersion: (agentId: string, definition: Agent["definition"]) =>
     request<Agent>(`/v1/agents/${resourceId(agentId)}/versions`, {
       method: "POST",

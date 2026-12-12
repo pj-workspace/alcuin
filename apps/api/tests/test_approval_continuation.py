@@ -14,6 +14,7 @@ from alcuin_storage import RepositoryConflict
 from support import create_test_store
 from test_attachments import upload
 from test_conversation_context import _wait_for_run
+from test_task_hardening_races import _waiting_approval_fixture
 
 HEADERS = {"X-Alcuin-Workspace": "ws_demo"}
 
@@ -27,7 +28,7 @@ def stream_response(calls=(), content="Approval decision incorporated into the f
                           headers={"content-type": "text/event-stream"})
 
 
-def approval_client(request_sibling_again=False):
+def approval_client(request_sibling_again=False, *, request_revision=False):
     store = create_test_store()
     seed_operations_demo(store)
     payloads, executions = [], []
@@ -58,6 +59,8 @@ def approval_client(request_sibling_again=False):
         if len(payloads) == 3 and request_sibling_again:
             # A new model request, not automatic execution of the suspended sibling.
             return stream_response([("fresh-read", "ops_search_incidents", {"query": "verify after decision"})])
+        if len(payloads) == 3 and request_revision:
+            return stream_response([("revision", "ops_update_ticket", {"ticket_id": "INC-104", "status": "monitoring"})])
         return stream_response()
 
     app = create_app(Settings(deepseek_api_key="test-provider-key", deepseek_base_url="http://provider.test/v1",
@@ -98,7 +101,7 @@ def test_studio_approval_resumes_same_model_loop_without_replaying_tools(decisio
         public = json.dumps(client.get(f"/v1/runs/{run['id']}", headers=HEADERS).json())
         public += json.dumps(client.get(f"/v1/threads/{thread['id']}", headers=HEADERS).json())
         public += client.get(f"/v1/runs/{run['id']}/events", headers=HEADERS).text
-        for private_key in ("checkpoint_json", "continuation", "next_step", "tool_call_counts"):
+        for private_key in ("checkpoint_json", "continuation", "next_step", "tool_call_counts", "_correction_binding"):
             assert private_key not in public
         response = client.post(url, headers=HEADERS, json=body)
         assert response.status_code == 200, response.text
@@ -106,6 +109,10 @@ def test_studio_approval_resumes_same_model_loop_without_replaying_tools(decisio
         assert done["status"] == "completed", done
         assert done["id"] == run["id"]
         assert len(payloads) == 3 + int(request_sibling_again)
+        assert payloads[2]["messages"][-1]["role"] == "tool"
+        assert body["note"] not in json.dumps(payloads)
+        decided, = [e["payload"] for e in done["events"] if e["type"] == "approval.decided"]
+        assert "correction" not in decided
         results = {m["tool_call_id"]: json.loads(m["content"]) for m in payloads[2]["messages"] if m["role"] == "tool"}
         assert set(results) == {"read", "mutation", "deferred"}
         assert results["deferred"]["status"] == "deferred"
@@ -130,6 +137,174 @@ def test_studio_approval_resumes_same_model_loop_without_replaying_tools(decisio
         assert store._one("SELECT checkpoint_json FROM approval_continuations WHERE approval_id = ?", (approval["approval_id"],))["checkpoint_json"] is None
         assert client.post(url, headers=HEADERS, json=body).status_code == 409
         assert executions == expected
+
+
+def test_correction_follows_denial_and_a_revised_write_requires_fresh_approval():
+    client, payloads, executions = approval_client(request_revision=True)
+    with client:
+        thread, run, original = start_approval(client)
+        assert original["can_correct"] is True
+        assert "corrected_from_approval_id" not in original
+        run_url = f"/v1/runs/{run['id']}"
+        url = f"{run_url}/approvals/{original['approval_id']}"
+        correction = "先改为 monitoring，暂时不要关闭。"
+        body = {"decision": "denied", "note": "Private audit note", "correction": f"  {correction}\n"}
+        response = client.post(url, headers=HEADERS, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "denied"
+        pending = _wait_for_run(client, run["id"], HEADERS, terminal={"waiting_for_approval", "completed", "failed"})
+        assert pending["status"] == "waiting_for_approval", pending
+        assert len(payloads) == 3
+        messages = payloads[-1]["messages"]
+        denied, instruction = messages[-2:]
+        assert denied["role"] == "tool" and denied["tool_call_id"] == "mutation"
+        assert json.loads(denied["content"])["status"] == "denied"
+        assert instruction == {"role": "user", "content": correction}
+        assert correction not in json.dumps(messages[:-1], ensure_ascii=False)
+        assert body["note"] not in json.dumps(payloads)
+        first, revised = [e["payload"] for e in pending["events"] if e["type"] == "approval.required"]
+        assert first["approval_id"] == revised["corrected_from_approval_id"] == original["approval_id"]
+        assert revised["approval_id"] != original["approval_id"]
+        assert revised["can_correct"] is True
+        assert first["display_arguments"]["status"] == "resolved"
+        assert revised["display_arguments"]["status"] == "monitoring"
+        assert client.post(url, headers=HEADERS, json=body).status_code == 409
+        assert executions == [("ops.search_incidents", {"query": "current incident"})]
+
+        revised_url = f"{run_url}/approvals/{revised['approval_id']}"
+        assert client.post(revised_url, headers=HEADERS, json={"decision": "approved"}).status_code == 200
+        done = _wait_for_run(client, run["id"], HEADERS)
+        assert done["status"] == "completed", done
+        assert sum(e["type"] == "run.started" for e in done["events"]) == 1
+        assert len(payloads) == 4
+        assert body["note"] not in json.dumps(payloads)
+        assert payloads[-1]["messages"].count(instruction) == 1
+        assert executions == [
+            ("ops.search_incidents", {"query": "current incident"}),
+            ("ops.update_ticket", {"ticket_id": "INC-104", "status": "monitoring"}),
+        ]
+        thread_url = f"/v1/threads/{thread['id']}"
+        history = client.get(thread_url, headers=HEADERS).json()["approval_events"]
+        assert [e["type"] for e in history] == ["approval.required", "approval.decided", "tool.completed"] * 2
+        assert {e["run_id"] for e in history} == {run["id"]}
+        _, decision, receipt, replacement, accepted, result = [e["payload"] for e in history]
+        assert decision["approval_id"] == receipt["approval_id"] == original["approval_id"]
+        assert decision["decision"] == receipt["status"] == "denied"
+        assert decision["correction"] == correction and decision["note"] == body["note"]
+        assert replacement["corrected_from_approval_id"] == original["approval_id"]
+        assert accepted["approval_id"] == result["approval_id"] == revised["approval_id"]
+        assert "correction" not in accepted and result["status"] == "succeeded"
+        stream = client.get(f"{run_url}/events?protocol=chat", headers=HEADERS)
+        frames = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: {")]
+        assert next(f for f in frames if f["type"] == "approval-decided")["correction"] == correction
+        linked = [f for f in frames if f["type"] == "approval-required" and "corrected_from_approval_id" in f]
+        assert [f["approval_id"] for f in linked] == [revised["approval_id"]]
+        assert linked[0]["corrected_from_approval_id"] == original["approval_id"]
+
+
+def test_correction_validation_and_scope_preserve_pending_approval():
+    client, payloads, executions = approval_client()
+    with client:
+        thread, run, approval = start_approval(client)
+        store = client.app.state.store
+        run_url = f"/v1/runs/{run['id']}"
+        url = f"{run_url}/approvals/{approval['approval_id']}"
+        before = store.list_events("ws_demo", run["id"])
+        for invalid in (
+            None, 42, "", " \t\n", "a\x00b", "字" * 501, "sk-" + "a" * 30, "Use test-provider-key",
+            '{"api_key":"sample-not-a-key"}', "请使用Bearer abcdefg", "改成这个密码：example",
+        ):
+            response = client.post(url, headers=HEADERS, json={"decision": "denied", "correction": invalid})
+            assert response.status_code == 422
+            assert "sk-" not in response.text and "test-provider-key" not in response.text
+        body = {"decision": "denied", "correction": "  " + "观望" * 250 + "\n"}
+        assert client.post(url, headers=HEADERS, json={**body, "decision": "approved"}).status_code == 422
+        assert client.post(url, headers={"X-Alcuin-Workspace": "ws_other"}, json=body).status_code == 404
+        other = store.create_thread("ws_demo", "agt_operations", "Other", {})
+        other_run = store.create_run("ws_demo", other["id"], other["agent_version_id"], "Other")
+        wrong = f"/v1/runs/{other_run['id']}/approvals/{approval['approval_id']}"
+        assert client.post(wrong, headers=HEADERS, json=body).status_code == 404
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={
+            "agent_id": "agt_operations", "origin": "http://localhost:3000",
+            "allowed_actions": ["run:read", "approval:decide"],
+        }).json()
+        embed = {"Authorization": f"Bearer {session['token']}", "Origin": "http://localhost:3000"}
+        assert client.post(url, headers=embed, json=body).status_code == 403
+        assert store.get_approval("ws_demo", approval["approval_id"])["status"] == "pending"
+        assert store.list_events("ws_demo", run["id"]) == before
+        assert len(payloads) == 2
+        assert client.post(url, headers=HEADERS, json=body).status_code == 200
+        assert _wait_for_run(client, run["id"], HEADERS)["status"] == "completed"
+        assert payloads[-1]["messages"][-1] == {"role": "user", "content": body["correction"].strip()}
+        assert executions == [("ops.search_incidents", {"query": "current incident"})]
+        for path in (run_url, f"/v1/threads/{thread['id']}", f"{run_url}/events?protocol=chat"):
+            view = client.get(path, headers=embed)
+            assert view.status_code == 200
+            assert "can_correct" not in view.text and '"correction"' not in view.text
+            assert "观望" not in view.text
+
+
+@pytest.mark.parametrize("damage", ["consumed", "incomplete", "changed_budget", "legacy"])
+def test_correction_requires_a_live_checkpoint_even_when_originally_offered(damage):
+    client, payloads, executions = approval_client()
+    with client:
+        _, run, approval = start_approval(client)
+        assert approval["can_correct"] is True
+        store = client.app.state.store
+        row = store._one("SELECT checkpoint_json FROM approval_continuations WHERE approval_id = ?",
+                         (approval["approval_id"],))
+        checkpoint = json.loads(row["checkpoint_json"])
+        if damage == "changed_budget":
+            checkpoint["next_step"] = 0
+        elif damage == "legacy":
+            checkpoint.pop("_correction_binding")
+        elif damage == "incomplete":
+            checkpoint = {}
+        store.connection.execute("UPDATE approval_continuations SET checkpoint_json = ? WHERE approval_id = ?",
+                                 (None if damage == "consumed" else json.dumps(checkpoint), approval["approval_id"]))
+        url = f"/v1/runs/{run['id']}/approvals/{approval['approval_id']}"
+        response = client.post(url, headers=HEADERS, json={"decision": "denied", "correction": "Revise"})
+        assert response.status_code == 409, response.text
+        assert store.get_approval("ws_demo", approval["approval_id"])["status"] == "pending"
+        assert store.get_run("ws_demo", run["id"])["status"] == "waiting_for_approval"
+        assert len(payloads) == 2 and len(executions) == 1
+        if damage == "legacy":
+            # An old, still usable checkpoint must retain the ordinary denial flow.
+            assert client.post(url, headers=HEADERS, json={"decision": "denied"}).status_code == 200
+            assert _wait_for_run(client, run["id"], HEADERS)["status"] == "completed"
+            assert payloads[-1]["messages"][-1]["role"] == "tool"
+
+
+def test_correction_cannot_decide_a_task_form_or_legacy_approval():
+    client, payloads, executions = approval_client()
+    with client:
+        store = client.app.state.store
+        task = _waiting_approval_fixture(store)
+        thread = store.create_thread("ws_demo", "agt_operations", "Legacy", {})
+        legacy = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], "Legacy request")
+        request = {"tool": "ops.update_ticket", "call_id": "old", "arguments": {}}
+        old = store.create_approval("ws_demo", legacy["id"], request)
+        store.append_event("ws_demo", legacy["id"], "approval.required", {**request, "approval_id": old["id"]})
+        store.set_run_status("ws_demo", legacy["id"], "waiting_for_approval")
+        thread = client.post("/v1/threads", headers=HEADERS, json={"agent_id": "agt_operations"}).json()
+        form = client.post(f"/v1/threads/{thread['id']}/runs", headers=HEADERS, json={
+            "input": "Update from form",
+            "requested_tool": {
+                "name": "ops.update_ticket", "arguments": {"ticket_id": "INC-104", "status": "resolved"},
+                "extension_manifest_id": "ops-toolkit", "ui_block_id": "update-incident",
+            },
+        }).json()
+        for run in (task["run"], legacy, form):
+            snapshot = _wait_for_run(client, run["id"], HEADERS, terminal={"waiting_for_approval", "failed"})
+            required, = [e["payload"] for e in snapshot["events"] if e["type"] == "approval.required"]
+            assert not required.get("can_correct")
+            url = f"/v1/runs/{run['id']}/approvals/{required['approval_id']}"
+            response = client.post(url, headers=HEADERS, json={"decision": "denied", "correction": "Revise"})
+            assert response.status_code == 409, response.text
+            assert store.get_approval("ws_demo", required["approval_id"])["status"] == "pending"
+            assert store.get_run("ws_demo", run["id"])["status"] == "waiting_for_approval"
+        assert store.get_task("ws_demo", task["task"]["id"]) == task["task"]
+        assert not payloads and not executions
 
 
 def test_attachment_selection_preserves_source_id_after_tool_approval():
@@ -173,6 +348,29 @@ def test_attachment_selection_preserves_source_id_after_tool_approval():
         passage = client.post(base + "/citation-passage", headers=HEADERS,
                               json={"run_id": run["id"], "event_id": original["id"]})
         assert passage.json()["excerpt"] == "Ticket A"
+
+
+def test_near_limit_checkpoint_preserves_an_ordinary_decision_without_offering_edits():
+    store = create_test_store()
+    try:
+        agent = store.list_agents("ws_demo")[0]
+        thread = store.create_thread("ws_demo", agent["id"], "Large checkpoint", {})
+        run = store.create_run("ws_demo", thread["id"], agent["current_version_id"], "Update")
+        store.set_run_status("ws_demo", run["id"], "running")
+        checkpoint = {"adapter": "openai-chat-v1", "messages": [{"role": "user", "content": ""}]}
+        checkpoint["messages"][0]["content"] = "a" * (2_000_000 - len(store._json(checkpoint).encode()))
+        event = store.suspend_run_for_approval(
+            "ws_demo", run["id"], {"tool": "ops.update_ticket", "call_id": "mutation"}, checkpoint,
+            can_correct=True,
+        )
+        assert "can_correct" not in event["payload"]
+        approval_id = event["payload"]["approval_id"]
+        with pytest.raises(RepositoryConflict):
+            store.decide_approval("ws_demo", approval_id, "denied", None, correction="Use a different record")
+        assert store.decide_approval("ws_demo", approval_id, "denied", None)["status"] == "denied"
+        assert store.take_approval_continuation("ws_demo", run["id"], approval_id) == checkpoint
+    finally:
+        store.close()
 
 
 def test_approval_suspend_is_atomic_and_checkpoint_claim_is_scoped_one_shot(monkeypatch):
