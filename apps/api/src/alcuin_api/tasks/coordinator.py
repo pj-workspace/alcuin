@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from alcuin_core.contracts import AgentDefinition, ReasoningEffort, RunCreate
+from alcuin_core.tasks import next_task_guidance
 from alcuin_storage import (
     ControlPlaneRepository,
     RepositoryConflict,
@@ -316,7 +317,7 @@ class TaskCoordinator:
                 if attempt is None:
                     raise RepositoryConflict("Task Step has no active Attempt")
 
-                # Claim one FIFO message per fresh attempt. An unlinked attempt
+                # Claim one eligible message per fresh attempt. An unlinked attempt
                 # may already own one if dispatch resumed before Run creation.
                 received = next(
                     (item for item in task.get("interventions", [])
@@ -324,12 +325,11 @@ class TaskCoordinator:
                      and item["status"] == "applied"),
                     None,
                 )
-                intervention = task.get("pending_intervention")
+                intervention = next_task_guidance(task.get("interventions", []), step["id"])
                 if (
                     not attempt.get("run_id")
                     and not received
-                    and isinstance(intervention, dict)
-                    and intervention.get("kind") in {"queue", "steer"}
+                    and intervention is not None
                 ):
                     task = self.repository.apply_task_intervention(
                         workspace_id,

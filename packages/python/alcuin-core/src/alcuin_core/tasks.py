@@ -282,6 +282,7 @@ class TaskIntervention(StrictModel):
     kind: TaskInterventionKind
     status: TaskInterventionStatus = TaskInterventionStatus.PENDING
     message: str = Field(min_length=1, max_length=40_000)
+    requested_step_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_step_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_attempt_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_run_id: str | None = Field(default=None, min_length=1, max_length=160)
@@ -296,6 +297,25 @@ class TaskIntervention(StrictModel):
         return self
 
 
+def next_task_guidance(
+    interventions: Iterable[dict[str, Any]], step_id: str
+) -> dict[str, Any] | None:
+    """Choose from chronological history without consuming another step's reservation."""
+    reserved = generic = None
+    for item in interventions:
+        if item["status"] != "pending" or item["kind"] not in {"queue", "steer"}:
+            continue
+        if item.get("target_step_id"):
+            if item["target_step_id"] == step_id:
+                return item
+        elif item.get("requested_step_id"):
+            if item["requested_step_id"] == step_id and reserved is None:
+                reserved = item
+        elif generic is None:
+            generic = item
+    return reserved or generic
+
+
 class TaskCommand(StrictModel):
     command: TaskCommandName
     idempotency_key: str = Field(
@@ -306,6 +326,7 @@ class TaskCommand(StrictModel):
     expected_revision: int = Field(ge=0)
     expected_status: TaskStatus | None = None
     step_id: str | None = Field(default=None, min_length=1, max_length=160)
+    requested_step_id: str | None = Field(default=None, min_length=1, max_length=160)
     intervention_id: str | None = Field(default=None, min_length=1, max_length=160)
     message: str | None = Field(default=None, max_length=40_000)
 
@@ -315,6 +336,11 @@ class TaskCommand(StrictModel):
             raise ValueError("retry commands require step_id")
         if self.command is not TaskCommandName.RETRY and self.step_id is not None:
             raise ValueError("step_id is only valid for retry commands")
+        if self.requested_step_id is not None:
+            if self.command not in {TaskCommandName.QUEUE, TaskCommandName.STEER}:
+                raise ValueError("requested_step_id is only valid for queue and steer commands")
+            if not self.requested_step_id.strip():
+                raise ValueError("requested_step_id cannot be blank")
         if self.command is TaskCommandName.WITHDRAW:
             if not self.intervention_id or not self.intervention_id.strip():
                 raise ValueError("withdraw commands require intervention_id")

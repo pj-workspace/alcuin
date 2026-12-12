@@ -255,6 +255,8 @@ export interface TaskIntervention {
   kind: TaskInterventionKind;
   status: TaskInterventionStatus;
   message: string;
+  /** The user's choice, before assignment. A request alone is not proof of delivery. */
+  requested_step_id?: string | null;
   target_step_id?: string | null;
   target_attempt_id?: string | null;
   target_run_id?: string | null;
@@ -269,10 +271,12 @@ export type TaskCommand = {
   expected_revision: number;
   expected_status?: TaskStatus | null;
 } & (
-  | { command: "withdraw"; intervention_id: string; step_id?: never; message?: never }
+  | { command: "withdraw"; intervention_id: string; step_id?: never; message?: never; requested_step_id?: never }
+  | { command: "queue" | "steer"; message: string; requested_step_id?: string | null; intervention_id?: never; step_id?: never }
   | {
-      command: Exclude<TaskCommandName, "withdraw">;
+      command: Exclude<TaskCommandName, "withdraw" | "queue" | "steer">;
       intervention_id?: never;
+      requested_step_id?: never;
       step_id?: string | null;
       message?: string | null;
     }

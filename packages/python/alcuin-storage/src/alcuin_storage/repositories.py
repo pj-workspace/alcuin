@@ -890,6 +890,7 @@ class TaskRepository(Protocol):
         kind: Literal["queue", "steer", "interrupt"],
         content: str,
         step_id: str | None = None,
+        requested_step_id: str | None = None,
         payload: Record | None = None,
     ) -> Record: ...
 

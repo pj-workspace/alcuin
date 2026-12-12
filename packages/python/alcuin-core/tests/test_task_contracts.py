@@ -22,6 +22,7 @@ from alcuin_core.tasks import (
     TaskStepStatus,
     can_complete_task,
     can_transition_task,
+    next_task_guidance,
     transition_task_status,
 )
 
@@ -365,3 +366,33 @@ def test_approval_labels_reject_unsafe_text(unsafe: Any) -> None:
 
     labels = {"en": {"title": unsafe, "fields": {"name": unsafe}}}
     assert approval_display_labels(labels, {"name": "Example"}) == {}
+
+
+def test_requested_step_is_only_valid_for_guidance() -> None:
+    payload = {
+        "idempotency_key": "guide-1",
+        "expected_revision": 3,
+        "message": "Use a table",
+        "requested_step_id": "step_2",
+    }
+    for name in ("queue", "steer"):
+        assert TaskCommand(command=name, **payload).requested_step_id == "step_2"
+    for invalid in (
+        {"command": "queue", "requested_step_id": " "},
+        {"command": "interrupt"},
+        {"command": "retry", "step_id": "step_1"},
+        {"command": "withdraw", "message": None, "intervention_id": "tint_1"},
+    ):
+        with pytest.raises(ValidationError, match="requested_step_id"):
+            TaskCommand.model_validate({**payload, **invalid})
+
+
+def test_next_guidance_prioritizes_assignment_then_request_then_fifo() -> None:
+    first = {"kind": "queue", "status": "pending"}
+    later = {**first, "kind": "steer"}
+    reserved = {**first, "requested_step_id": "step_2"}
+    assigned = {**first, "target_step_id": "step_2"}
+    assert next_task_guidance([reserved, assigned], "step_1") is None
+    assert next_task_guidance([reserved, first, later], "step_1") is first
+    assert next_task_guidance([first, later, reserved], "step_2") is reserved
+    assert next_task_guidance([first, reserved, assigned], "step_2") is assigned
