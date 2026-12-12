@@ -134,5 +134,14 @@ test("guidance can be withdrawn before dispatch and traced to the step that used
   await expect(note).toBeInViewport({ ratio: 0.95 });
   await expect(canvas.locator(".task-step-detail")).not.toContainText(first);
   await page.screenshot({ path: info.outputPath("receipt.png"), animations: "disabled", scale: "css" });
+  await canvas.getByRole("tab", { name: zh ? /结果/ : /Result/ }).click();
+  const result = canvas.locator(`.task-result [data-step-reply="${attempt.run_id}"]`);
+  const notes = result.getByRole("button", { name: zh ? /这一步收到的补充/ : /Guidance for this step/ });
+  await expect(notes).toHaveAttribute("aria-expanded", "false");
+  await notes.click();
+  await expect(result.locator(".task-result-notes p")).toHaveText(second);
+  await expect(result).not.toContainText(first);
+  await expect(result.getByRole("button", { name: zh ? "引用追问" : "Quote and ask", exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("result-guidance.png"), animations: "disabled", scale: "css" });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

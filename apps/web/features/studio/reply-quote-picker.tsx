@@ -56,9 +56,10 @@ function revealInitialSelection(input: HTMLTextAreaElement, start: number, end: 
   }
 }
 
-export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFinish, step }: {
+export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFinish, step, taskStep }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   step?: "original" | "revised";
+  taskStep?: string;
 }) {
   const zh = useI18n().locale === "zh";
   const id = useId();
@@ -72,10 +73,10 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
   const rangeEnd = initialRange?.end;
   const initial = useMemo(() => {
     // Pair selection never pre-accepts a clipped prefix of a long reply.
-    if (step && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
+    if ((step || (taskStep && rangeStart === undefined)) && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
     return initialSelection(source, rangeStart !== undefined && rangeEnd !== undefined
       ? { start: rangeStart, end: rangeEnd } : undefined);
-  }, [source, rangeStart, rangeEnd, step]);
+  }, [source, rangeStart, rangeEnd, step, taskStep]);
   const [selection, setSelection] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -166,6 +167,7 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
     onCancel={event => { event.preventDefault(); close(false); }}>
     <h2 id={id}>{title}</h2>
+    {taskStep && <p className={styles.step}>{taskStep}</p>}
     <p id={id + "-help"}>{zh ? "拖选或长按选取文字，也可用 Shift + 方向键调整。"
       : "Drag or touch and hold to select. Adjust with Shift + arrow keys."}</p>
     <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
@@ -177,7 +179,7 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
       }} />
     <div className={styles.selectionTools}>
     <button type="button" disabled={busy} onClick={selectSentence}>{zh ? "选中当前句" : "Select sentence"}</button>
-    <p role="status" data-invalid={!valid && !(step && !length)}>{step && !length
+    <p role="status" data-invalid={!valid && !((step || taskStep) && !length)}>{(step || taskStep) && !length
       ? (zh ? "请选择一段，最多 1,200 字" : "Select up to 1,200 characters")
       : rangeStart === 0 && rangeEnd === 0 && length === 0
       ? (zh ? "请在原文中重新选择要引用的文字。" : "Select the text to quote again in the reply source.")

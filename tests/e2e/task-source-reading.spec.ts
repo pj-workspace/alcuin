@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type APIRequestContext } from "@playwright/test";
-import type { ExecutionEvent, Task } from "../../packages/contracts/src/index";
+import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
+import type { ExecutionEvent, Run, Task, ThreadMessage } from "../../packages/contracts/src/index";
 
 const api = "http://localhost:8100/v1";
 const headers = { "X-Alcuin-Workspace": "ws_demo" };
 
-async function createCompletedTask(request: APIRequestContext, zh: boolean) {
+async function createCompletedTask(request: APIRequestContext, zh: boolean, scenario: "base" | "unicode" | "extended" = "base") {
   async function post(path: string, data?: unknown) {
     const response = await request.post(api + path, { headers, data });
     expect(response.ok(), await response.text()).toBe(true);
@@ -14,7 +14,7 @@ async function createCompletedTask(request: APIRequestContext, zh: boolean) {
   const source = await post("/knowledge/sources", { name: "Handover " + randomUUID() });
   const doc = await post(`/knowledge/sources/${source.id}/documents`, {
     title: zh ? "周六交班手册" : "Saturday handover handbook",
-    content: zh ? "周六交班由值班负责人签字确认。" : "The duty lead signs the Saturday handover log.",
+    content: (scenario === "unicode" ? "📋 " : "") + (zh ? "周六交班由值班负责人签字确认。" : "The duty lead signs the Saturday handover log."),
     metadata: { page_number: 1 },
   });
   expect(doc.indexed).toBe(true);
@@ -36,7 +36,8 @@ async function createCompletedTask(request: APIRequestContext, zh: boolean) {
   const thread = await post("/threads", { agent_id: agent.id, title: goal });
   const created: Task = await post(`/threads/${thread.id}/tasks`, {
     goal, steps: [
-      { title: zh ? "核对交班要求" : "Check the handover requirements", description: "Look up the Saturday handover policy." },
+      { title: zh ? "核对交班要求" : "Check the handover requirements",
+        description: "Look up the Saturday handover policy." + (scenario === "extended" ? " [extended-handbook]" : "") },
       { title: zh ? "确认平台能力" : "Confirm platform capabilities", description: "Cite the public platform overview." },
     ],
   });
@@ -161,4 +162,196 @@ test("reads each Task step's own citation and returns to its evidence row", asyn
   }
   await expect(canvas.locator(".task-canvas-footer")).toBeHidden();
   await capture("task-step-results");
+});
+
+test("quotes the task result and an earlier step in one follow-up", async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  const zh = info.project.name === "mobile";
+  const activate = (control: Locator) => zh ? control.tap() : control.click();
+  // A supplementary character makes the earlier step's Unicode offset differ from selectionStart.
+  const { task, records } = await createCompletedTask(request, zh, "unicode");
+  const threadUrl = api + "/threads/" + task.thread_id;
+  async function messages(): Promise<ThreadMessage[]> {
+    const response = await request.get(threadUrl, { headers });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).messages;
+  }
+  const history = await messages();
+  const quotes = [records[1], records[0]].map(({ runId, title }, index) => {
+    const source = history.find(message => message.run_id === runId && message.role === "assistant");
+    if (!source) throw new Error("Missing saved task reply for " + runId);
+    const original = source.parts.flatMap(part => part.type === "text" ? [part.text] : []).join("");
+    const excerpt = index === 0 ? "governed tools" : zh ? "值班负责人" : "duty lead";
+    const offset = original.indexOf(excerpt);
+    expect(offset).toBeGreaterThan(0);
+    const start = [...original.slice(0, offset)].length;
+    if (index === 1) expect(start).toBeLessThan(offset);
+    const pointer = { thread_id: task.thread_id, run_id: runId, role: "assistant", start, end: start + [...excerpt].length };
+    return { title, original, excerpt, offset, pointer, created_at: source.created_at };
+  });
+
+  await page.addInitScript(mobile => {
+    localStorage.setItem("alcuin-locale", mobile ? "zh" : "en");
+    localStorage.setItem("alcuin-theme", mobile ? "light" : "dark");
+  }, zh);
+  if (zh) await page.emulateMedia({ reducedMotion: "reduce" });
+  const submitted: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && /\/v1\/threads\/[^/]+\/runs$/.test(req.url())) submitted.push(req.url());
+  });
+  await page.goto("/studio?thread=" + task.thread_id);
+  const question = zh ? "这两条信息对交班有什么影响？" : "How do these two details affect the handover?";
+  const editor = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
+  await editor.fill(question);
+  await activate(page.getByRole("button", { name: zh ? "查看任务结果" : "View task result", exact: true }));
+  const result = page.locator(".task-result");
+  const picker = page.getByRole("dialog", { name: zh ? "引用回复片段" : "Quote a reply" });
+  const raw = picker.getByRole("textbox", { name: zh ? "回复原文" : "Reply source" });
+  const tray = page.locator("section[data-draft-key]");
+  for (const [i, quote] of quotes.entries()) {
+    if (i === 1) {
+      if (zh) await page.locator("#mobile-canvas-tab").tap();
+      const disclosure = result.locator(".task-result-step").getByRole("button", { name: new RegExp(quote.title) });
+      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      await activate(disclosure);
+    }
+    const trigger = result.locator(`[data-step-reply="${quote.pointer.run_id}"]`)
+      .getByRole("button", { name: zh ? "引用追问" : "Quote and ask", exact: true });
+    await activate(trigger);
+    await expect(raw).toHaveValue(quote.original);
+    if (i === 0) {
+      await activate(picker.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }));
+      await expect(picker).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await expect(tray).toHaveCount(0);
+      await activate(trigger);
+      await expect(raw).toHaveValue(quote.original);
+    }
+    await raw.evaluate((el: HTMLTextAreaElement, pos) => el.setSelectionRange(pos, pos), quote.offset);
+    for (const _ of quote.excerpt) await raw.press("Shift+ArrowRight");
+    await expect(picker.getByRole("status")).toContainText([...quote.excerpt].length + " /");
+    await activate(picker.getByRole("button", { name: zh ? "添加引用" : "Add quote", exact: true }));
+    await expect(picker).toBeHidden();
+    if (zh) await expect(page.locator("#mobile-conversation-tab")).toHaveAttribute("aria-selected", "true");
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue(question);
+    await expect(tray.locator("blockquote")).toHaveText(quotes.slice(0, i + 1).map(item => item.excerpt));
+    expect(submitted).toEqual([]);
+  }
+
+  const receipt = page.waitForResponse(res => res.url() === threadUrl + "/runs" && res.request().method() === "POST");
+  await activate(page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }));
+  const accepted = await receipt;
+  expect(accepted.status()).toBe(202);
+  const payload = accepted.request().postDataJSON();
+  expect(payload.input).toBe(question);
+  expect(payload.message_references).toEqual(quotes.map(item => item.pointer));
+  const followup: Run = await accepted.json();
+  expect(followup.thread_id).toBe(task.thread_id);
+  await expect.poll(async () => {
+    const response = await request.get(api + "/runs/" + followup.id, { headers });
+    expect(response.ok()).toBe(true);
+    return (await response.json() as Run).status;
+  }, { timeout: 30_000 }).toBe("completed");
+  expect(submitted).toEqual([threadUrl + "/runs"]);
+  const sent = (await messages()).find(message => message.run_id === followup.id && message.role === "user");
+  expect(sent?.parts.filter(part => part.type === "message_reference")).toMatchObject(
+    quotes.map(({ pointer, excerpt, created_at }) => ({ ...pointer, excerpt, created_at })),
+  );
+
+  await page.reload();
+  const turn = page.locator(`.conversation-turn[data-run-id="${followup.id}"] .user-turn`);
+  await expect(turn).toContainText(question);
+  for (const [i, { pointer, excerpt }] of quotes.entries()) {
+    const details = turn.locator("details").nth(i);
+    await activate(details.locator("summary"));
+    await expect(details.locator("blockquote")).toHaveText(excerpt);
+    const link = details.getByRole("link", { name: zh ? "查看原消息" : "Open original message" });
+    await expect(link).toBeVisible();
+    const href = await link.evaluate((el: HTMLAnchorElement) => el.href);
+    expect(Object.fromEntries(new URL(href).searchParams)).toMatchObject({
+      thread: task.thread_id, run: pointer.run_id, speaker: "assistant", start: String(pointer.start), end: String(pointer.end),
+    });
+  }
+});
+
+test("reads and quotes the cited tail of a long step only when opened", async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  const zh = info.project.name === "mobile";
+  const { task, records } = await createCompletedTask(request, zh, "extended");
+  const [earlier] = records;
+  const stored = (task.result?.steps as { summary: string; summary_truncated: boolean }[])[0];
+  const passage = zh ? "值班负责人" : "duty lead";
+  expect(stored.summary_truncated).toBe(true);
+  expect([...stored.summary]).toHaveLength(4_000);
+  expect(stored.summary).not.toContain(passage);
+  await page.addInitScript(mobile => {
+    localStorage.setItem("alcuin-locale", mobile ? "zh" : "en");
+    localStorage.setItem("alcuin-theme", mobile ? "dark" : "light");
+  }, zh);
+  const requests: string[] = [];
+  let fullText = "";
+  await page.route("**/v1/threads/*/runs/*/reply", async route => {
+    requests.push(route.request().url());
+    const response = await route.fetch();
+    const original = await response.json();
+    fullText = original.text;
+    // Even a matching prefix is insufficient if the response belongs to a different reply.
+    if (requests.length === 1) {
+      await route.fulfill({ response, json: { ...original, message_id: "wrong-message", text: fullText + "Unrelated" } });
+    } else await route.fulfill({ response });
+  });
+  const editor = page.getByRole("textbox", { name: zh ? "消息输入" : "Message input" });
+  await page.goto("/studio?thread=" + task.thread_id);
+  await page.getByRole("button", { name: zh ? "查看任务结果" : "View task result", exact: true }).click();
+  const result = page.locator(".task-result");
+  const expand = result.locator(".task-result-step > button");
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  expect(requests).toEqual([]);
+  await expand.click();
+  const step = result.locator(`[data-step-reply="${earlier.runId}"]`);
+  const retry = step.getByRole("button", { name: zh ? "重试加载全文" : "Retry full reply" });
+  await expect(retry).toBeVisible();
+  await expect(step).not.toContainText("Unrelated");
+  await expect(step.locator("[data-reply-quote-trigger]")).toHaveCount(0);
+  await retry.click();
+  await expect(step).toContainText(passage);
+  expect(requests).toEqual(Array(2).fill(api + "/threads/" + task.thread_id + "/runs/" + earlier.runId + "/reply"));
+  await expect(step.locator(".citation-inline")).toHaveAttribute("data-citation-event", earlier.event.id);
+  await step.locator("[data-reply-quote-trigger]").click();
+  const picker = page.getByRole("dialog", { name: zh ? "引用回复片段" : "Quote a reply" });
+  await expect(picker.getByRole("textbox")).toHaveValue(fullText);
+  await expect(picker.getByRole("button", { name: zh ? "添加引用" : "Add quote" })).toBeDisabled();
+  await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
+  await expect(picker).toHaveCount(0);
+  const line = step.locator(".markdown-artifact p").filter({ hasText: passage });
+  await line.scrollIntoViewIfNeeded();
+  await line.evaluate((el, excerpt) => {
+    const text = el.firstChild as Text;
+    const offset = text.data.indexOf(excerpt);
+    const range = new Range();
+    range.setStart(text, offset);
+    range.setEnd(text, offset + excerpt.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  }, passage);
+  const shortcut = page.getByRole("button", { name: zh ? "引用选段" : "Quote selection", exact: true });
+  await expect(shortcut).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("selection.png"), animations: "disabled", scale: "css" });
+  const pending = page.waitForResponse(res => res.url().endsWith("/search/messages/preview"));
+  if (zh) await shortcut.tap();
+  else await shortcut.click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  const start = [...fullText.slice(0, fullText.indexOf(passage))].length;
+  expect(start).toBeGreaterThan(4_000);
+  expect(response.request().postDataJSON()).toEqual({
+    thread_id: task.thread_id, run_id: earlier.runId, role: "assistant", start, end: start + [...passage].length,
+  });
+  await expect(editor).toBeFocused();
+  const tray = page.locator("section[data-draft-key]");
+  await tray.locator("summary").click();
+  await expect(tray.locator("blockquote")).toHaveText(passage);
+  await expect(editor).toHaveValue("");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

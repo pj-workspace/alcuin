@@ -13,7 +13,7 @@ import styles from "./reply-quote-action.module.css";
 type QuoteRange = { start: number; end: number };
 
 export function selectedSourceRange(trigger: HTMLButtonElement, text: string): QuoteRange | undefined {
-  const root = trigger.closest(".citation-response")?.querySelector(":scope > .markdown-answer");
+  const root = trigger.closest(".citation-response")?.querySelector(":scope > :is(.markdown-answer, .markdown-artifact)");
   const selection = trigger.ownerDocument.getSelection();
   if (!root || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
   const chosen = selection.getRangeAt(0);
@@ -35,7 +35,7 @@ export function replySelectionRange(root: Element, text: string, chosen: Range):
   return { start, end: start + length };
 }
 
-type ActionProps = { threadId: string; runId: string; text: string; savedRangeRef?: RefObject<QuoteRange | undefined>; onOpen?(): void; onCancel?(): void };
+type ActionProps = { threadId: string; runId: string; text: string; taskStep?: string; savedRangeRef?: RefObject<QuoteRange | undefined>; onOpen?(): void; onCancel?(): void };
 
 export function ReplyQuoteAction(props: ActionProps) {
   const context = useContext(ReplyQuoteContext);
@@ -43,11 +43,13 @@ export function ReplyQuoteAction(props: ActionProps) {
   return <AvailableQuoteAction {...props} context={context} />;
 }
 
-function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, onOpen, onCancel }: ActionProps & {
+function AvailableQuoteAction({ text, runId, threadId, context, taskStep, savedRangeRef, onOpen, onCancel }: ActionProps & {
   context: NonNullable<React.ContextType<typeof ReplyQuoteContext>>;
 }) {
   const { locale } = useI18n();
-  const label = locale === "zh" ? "引用回复" : "Quote reply";
+  const label = taskStep ? (locale === "zh" ? "引用追问" : "Quote and ask")
+    : (locale === "zh" ? "引用回复" : "Quote reply");
+  const trigger = useRef<HTMLButtonElement>(null);
   const pointerRange = useRef<QuoteRange | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
   const [picker, setPicker] = useState<{ initialRange?: QuoteRange } | null>(null);
@@ -57,6 +59,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, o
   function finish(added: boolean) {
     flushSync(() => setPicker(null));
     if (added) context.focusComposer();
+    else if (taskStep) trigger.current?.focus({ preventScroll: true });
     else onCancel?.();
   }
 
@@ -76,7 +79,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, o
   }
 
   return <>
-    <button data-reply-quote-trigger className={styles.quote} type="button" aria-label={label} title={label} aria-haspopup="dialog"
+    <button ref={trigger} data-reply-quote-trigger className={styles.quote} type="button" aria-label={label} title={label} aria-haspopup="dialog"
       onPointerDown={event => { pointerRange.current = selectedSourceRange(event.currentTarget, text); }}
       onClick={event => {
         const initialRange = event.detail ? pointerRange.current : selectedSourceRange(event.currentTarget, text);
@@ -86,6 +89,6 @@ function AvailableQuoteAction({ text, runId, threadId, context, savedRangeRef, o
       }}>
       <Quote size={16} aria-hidden /><span>{label}</span>
     </button>
-    {picker && createPortal(<ReplyQuotePicker text={text} initialRange={picker.initialRange} onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
+    {picker && createPortal(<ReplyQuotePicker text={text} taskStep={taskStep} initialRange={picker.initialRange} onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
   </>;
 }

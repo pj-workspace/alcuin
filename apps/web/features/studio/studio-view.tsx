@@ -334,6 +334,17 @@ export function StudioView({
     conversationModel.pending || conversationModel.failed) || planning || confirmingPlan;
   const stageEnabled = Boolean(passageThreadId && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
   const replyQuoteActions = useReplyQuoteActions(draftKey, stageEnabled ? passageThreadId : null, locale, promptRef);
+  const taskQuoteActions = useMemo(() => {
+    if (!replyQuoteActions || canvasSession.task?.workspace_id !== workspace.id
+        || canvasSession.task.thread_id !== replyQuoteActions.threadId) return null;
+    return {
+      ...replyQuoteActions,
+      focusComposer() {
+        flushSync(showConversation);
+        replyQuoteActions.focusComposer();
+      },
+    };
+  }, [replyQuoteActions, canvasSession.task?.workspace_id, canvasSession.task?.thread_id, workspace.id, showConversation]);
   const messageStageEnabled = Boolean(agent && (passageThreadId || !activeThreadId) && !composerBlocked && !activeTask && !hasProposal && composerMode === "chat");
   useLayoutEffect(() => {
     onMessageDraftChange?.(messageStageEnabled ? draftKey : null);
@@ -1482,27 +1493,29 @@ export function StudioView({
             <ArtifactCanvas onResourcesChange={setCanvasResources} onRewriteLookup={setLocatingRewrite} workspaceId={workspace.id} citationReturnRef={citationReturnRef} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled || taskReader.hasOrigin} readingTaskDocument={backToTask} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
           {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
-            {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
-              session={canvasSession.state}
-              landing={taskLanding}
-              onOpenArtifact={taskReader.open}
-              openingArtifactId={taskReader.openingId}
-              approvalBusy={canvasSession.decidingApproval}
-              onDecision={canvasSession.decideApproval}
-              onAnswer={canvasSession.answerClarification}
-              onRestoreGuidance={taskCanAcceptGuidance && activeTask?.id === canvasSession.task?.id
-                && passageThreadId === activeTask?.thread_id ? restoreGuidance : undefined}
-              onWithdraw={(id) => { void canvasSession.withdrawGuidance(id).catch(() => {
-                // The scoped session refreshes the task and displays the error inline.
-              }); }}
-              onSelectStep={canvasSession.selectStep}
-              onBeginPlanEdit={canvasSession.beginPlanEdit}
-              onPlanDraftChange={canvasSession.changePlanDraft}
-              onSavePlan={() => { void canvasSession.savePlan().catch((error) => showToast(error instanceof Error ? error.message : (locale === "zh" ? "保存任务计划失败" : "Unable to save Task plan"))); }}
-              onCancelPlanEdit={canvasSession.cancelPlanEdit}
-              onCommand={(command, stepId) => { void canvasSession.sendCommand(command, stepId).catch(error => showToast(error instanceof Error ? error.message : (locale === "zh" ? "任务操作失败" : "Task action failed"))); }}
-              onDismissError={canvasSession.clearError}
-            />}
+            <ReplyQuoteContext.Provider value={taskQuoteActions}>
+              {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan} confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()} /> : <TaskCanvas
+                session={canvasSession.state}
+                landing={taskLanding}
+                onOpenArtifact={taskReader.open}
+                openingArtifactId={taskReader.openingId}
+                approvalBusy={canvasSession.decidingApproval}
+                onDecision={canvasSession.decideApproval}
+                onAnswer={canvasSession.answerClarification}
+                onRestoreGuidance={taskCanAcceptGuidance && activeTask?.id === canvasSession.task?.id
+                  && passageThreadId === activeTask?.thread_id ? restoreGuidance : undefined}
+                onWithdraw={(id) => { void canvasSession.withdrawGuidance(id).catch(() => {
+                  // The scoped session refreshes the task and displays the error inline.
+                }); }}
+                onSelectStep={canvasSession.selectStep}
+                onBeginPlanEdit={canvasSession.beginPlanEdit}
+                onPlanDraftChange={canvasSession.changePlanDraft}
+                onSavePlan={() => { void canvasSession.savePlan().catch((error) => showToast(error instanceof Error ? error.message : (locale === "zh" ? "保存任务计划失败" : "Unable to save Task plan"))); }}
+                onCancelPlanEdit={canvasSession.cancelPlanEdit}
+                onCommand={(command, stepId) => { void canvasSession.sendCommand(command, stepId).catch(error => showToast(error instanceof Error ? error.message : (locale === "zh" ? "任务操作失败" : "Task action failed"))); }}
+                onDismissError={canvasSession.clearError}
+              />}
+            </ReplyQuoteContext.Provider>
           </div>}
           {hasActivity && <div id="canvas-panel-trace" role="tabpanel" aria-labelledby="canvas-tab-trace" aria-hidden={canvasTab !== "trace"} className={clsx("canvas-panel", canvasTab === "trace" && "active")}>
             {canvasOpen && canvasTab === "trace" && <ConversationActivity events={activeEvents} />}

@@ -163,10 +163,6 @@
 
 .task-result,
 .task-result-empty { margin: 16px; animation: task-result-enter var(--task-motion-slow) var(--task-ease-out) both; }
-.task-result > header { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 14px; padding-bottom: 11px; border-bottom: 1px solid var(--line-soft); }
-.task-result > header > span { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--success); background: var(--success-soft); }
-.task-result > header small { color: var(--faint); text-transform: uppercase; letter-spacing: .08em; font-size: 8px; font-weight: 720; }
-.task-result > header h3 { margin: 2px 0 0; font-family: var(--font-serif); font-size: 20px; font-weight: 430; }
 .task-result pre { padding: 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 9px; line-height: 1.5; }
 .task-result-plain { white-space: pre-wrap; }
 .task-result-meta { display: flex; align-items: center; gap: 6px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 8.5px; }

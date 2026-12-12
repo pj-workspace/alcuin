@@ -1,13 +1,22 @@
-import type { Task } from "@alcuin/contracts";
+import type { Task, ThreadReply } from "@alcuin/contracts";
 
-type StepResult = {
+export type StepResult = {
   id: string;
   ordinal: number;
   title: string;
   content: string;
   runId: string | null;
+  messageId: string | null;
+  completedReply: boolean;
+  needsFullText: boolean;
   hasSources: boolean;
 };
+
+export function matchesStepReply(step: Pick<StepResult, "completedReply" | "content" | "messageId" | "runId">, threadId: string, reply: ThreadReply) {
+  return step.completedReply && reply.thread_id === threadId && reply.run_id === step.runId
+    && Boolean(reply.message_id) && (!step.messageId || reply.message_id === step.messageId)
+    && typeof reply.text === "string" && reply.text.startsWith(step.content);
+}
 
 export function taskResultModel(task: Task) {
   const result = task.result;
@@ -21,9 +30,16 @@ export function taskResultModel(task: Task) {
     const attempt = typeof saved.run_id === "string" && saved.run_id
       ? step.attempts.find(item => item.run_id === saved.run_id && item.step_id === step.id && item.task_id === task.id)
       : undefined;
+    const completedReply = task.status === "completed" && step.status === "completed"
+      && attempt?.status === "completed" && attempt === step.attempts.at(-1);
     steps.push({
       id: step.id, ordinal: step.ordinal, title: step.title, content: saved.summary,
       runId: attempt?.run_id ?? null,
+      messageId: typeof saved.message_id === "string" ? saved.message_id : null,
+      completedReply,
+      // Existing results predate the truncation flag. Python sliced at 4,000 code points.
+      needsFullText: saved.summary_truncated === true
+        || (saved.summary_truncated == null && [...saved.summary].length === 4000),
       hasSources: Boolean(attempt && step.evidence.some(item => item.kind === "citation" && item.attempt_id === attempt.id)),
     });
   }

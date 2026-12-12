@@ -5,7 +5,7 @@ import type { Task, TaskEvidence, TaskEvent, TaskIntervention } from "@alcuin/co
 
 import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
 
-import { taskResultModel } from "./task-result-model.ts";
+import { matchesStepReply, taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
 import { canWithdrawGuidance, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
 import { initialTaskSessionState, taskSessionReducer, withdrawalCommand } from "./task-session-reducer.ts";
@@ -396,6 +396,34 @@ test("citation evidence uses its own step attempt across retries", () => {
   }
   step.attempts[0].run_id = null;
   assert.equal(taskCitationPointer(record, citation), null);
+});
+
+test("only complete task replies from the last attempt can supply a full original", () => {
+  const record = task("completed");
+  const step = record.plan.steps[0];
+  step.status = "completed";
+  step.attempts = ["old", "new"].map((id, index) => ({
+    id, task_id: record.id, step_id: step.id, number: index + 1, status: "completed", run_id: `run_${id}`,
+  }));
+  const summary = "🌍".repeat(4_000);
+  const saved = { step_id: step.id, run_id: "run_new", summary, message_id: "msg", summary_truncated: undefined as boolean | undefined };
+  record.result = { steps: [saved], summary, summary_run_id: "run_new" };
+  const source = () => taskResultModel(record)!.source!;
+  const reply = { run_id: "run_new", message_id: "msg", thread_id: record.thread_id, text: summary + "Full ending" };
+  assert.equal(source().needsFullText, true);
+  assert.equal(matchesStepReply(source(), record.thread_id, reply), true);
+  for (const change of [{ text: "unrelated" }, { run_id: "different" }, { thread_id: "other" }, { message_id: "old" }]) {
+    assert.equal(matchesStepReply(source(), record.thread_id, { ...reply, ...change }), false);
+  }
+  saved.summary_truncated = false;
+  assert.equal(source().needsFullText, false);
+  step.status = "skipped";
+  assert.equal(source().completedReply, false);
+  step.status = "completed";
+  step.attempts[1].status = "failed";
+  assert.equal(source().completedReply, false);
+  saved.run_id = "run_old";
+  assert.equal(taskResultModel(record)!.steps[0].completedReply, false);
 });
 
 test("a Task summary resolves citations in the exact originating step", () => {

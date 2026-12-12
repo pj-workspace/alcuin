@@ -1,7 +1,7 @@
 "use client";
 
 import { Quote } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { ReplyQuoteContext } from "./reply-quote-context";
@@ -9,28 +9,33 @@ import { replySelectionRange } from "./reply-quote-action";
 import type { ConversationTurn } from "./thread-session-reducer";
 import styles from "./reply-selection-shortcut.module.css";
 
-type Props = { turns: readonly ConversationTurn[]; timelineRef: RefObject<HTMLElement | null> };
+type Sources = { turns: readonly ConversationTurn[] } | { stepReplies: ReadonlyMap<string, string> };
+type Props = Sources & { timelineRef: RefObject<HTMLElement | null> };
 type Target = {
   runId: string; start: number; end: number; expected: string; top: number; left: number;
   source: Element; trigger: HTMLButtonElement;
 };
 
-function readTarget(timeline: HTMLElement, turns: readonly ConversationTurn[]): Target | null {
+function readTarget(timeline: HTMLElement, sources: Sources): Target | null {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount !== 1 || selection.isCollapsed || document.querySelector("dialog:modal")) return null;
   const range = selection.getRangeAt(0);
   const node = range.commonAncestorContainer;
-  const source = (node instanceof Element ? node : node.parentElement)?.closest(".markdown-answer");
-  if (!source || !timeline.contains(source)) return null;
+  const inTask = "stepReplies" in sources;
+  const source = (node instanceof Element ? node : node.parentElement)?.closest(inTask ? ".markdown-artifact" : ".markdown-answer");
+  if (!source || !timeline.contains(source) || source.closest('[inert], [aria-hidden="true"]')) return null;
   const answer = source.closest(".citation-response");
   const trigger = answer?.querySelector<HTMLButtonElement>(":scope > .assistant-actions [data-reply-quote-trigger]");
-  const runId = answer?.closest(".conversation-turn")?.getAttribute("data-run-id");
-  const turn = turns.find(item => item.runId === runId);
-  if (!trigger || !runId || !turn || turn.status !== "completed" || turn.optimistic) return null;
-  const { start, end } = replySelectionRange(source, turn.assistantText, range);
+  const runId = inTask ? answer?.closest("[data-step-reply]")?.getAttribute("data-step-reply")
+    : answer?.closest(".conversation-turn")?.getAttribute("data-run-id");
+  if (!trigger || !runId) return null;
+  const text = inTask ? sources.stepReplies.get(runId)
+    : sources.turns.find(turn => turn.runId === runId && turn.status === "completed" && !turn.optimistic)?.assistantText;
+  if (!text) return null;
+  const { start, end } = replySelectionRange(source, text, range);
   if (end <= start) return null;
 
-  const panel = timeline.getBoundingClientRect();
+  const panel = (timeline.closest(".task-canvas-body") ?? timeline).getBoundingClientRect();
   const viewport = window.visualViewport;
   const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
   const right = Math.min(panel.right, x + (viewport?.width ?? window.innerWidth));
@@ -46,18 +51,18 @@ function readTarget(timeline: HTMLElement, turns: readonly ConversationTurn[]): 
   if (below + height > bottom && above < topEdge) return null;
   const top = below + height <= bottom ? below : above;
   const left = Math.max(leftEdge + 4, Math.min(last.right - width / 2, right - width - 4));
-  return { runId, start, end, expected: [...turn.assistantText].slice(start, end).join(""), top, left, source, trigger };
+  return { runId, start, end, expected: [...text].slice(start, end).join(""), top, left, source, trigger };
 }
 
 function sameTarget(a: Target | null, b: Target | null) {
   return !!a && !!b && a.source === b.source && a.runId === b.runId && a.start === b.start && a.end === b.end && a.expected === b.expected;
 }
 
-export function ReplySelectionShortcut({ turns, timelineRef }: Props) {
+export function ReplySelectionShortcut({ timelineRef, ...sources }: Props) {
   const context = useContext(ReplyQuoteContext);
   const { locale } = useI18n();
   const zh = locale === "zh";
-  const latestTurns = useRef(turns);
+  const latestSources = useRef(sources);
   const current = useRef<Target | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -76,12 +81,13 @@ export function ReplySelectionShortcut({ turns, timelineRef }: Props) {
   }
 
   useLayoutEffect(() => {
-    latestTurns.current = turns;
+    latestSources.current = sources;
     const prior = current.current;
-    if (prior && !sameTarget(prior, timelineRef.current && readTarget(timelineRef.current, turns))) clear();
-  }, [turns, timelineRef]);
+    if (prior && !sameTarget(prior, timelineRef.current && readTarget(timelineRef.current, sources))) clear();
+  }, [sources, timelineRef]);
 
-  useLayoutEffect(() => {
+  // The enclosing reader's ref is attached after its children's layout effects.
+  useEffect(() => {
     clear();
     const timeline = timelineRef.current;
     if (!context || !timeline) return;
@@ -90,7 +96,7 @@ export function ReplySelectionShortcut({ turns, timelineRef }: Props) {
     let selectingPointer: number | null = null;
     const refresh = () => {
       if (dismissed || selectingPointer !== null) return;
-      const next = readTarget(timeline, latestTurns.current);
+      const next = readTarget(timeline, latestSources.current);
       const previous = current.current;
       if (!previous && !next) return;
       if (previous && next && sameTarget(previous, next)) {
@@ -132,7 +138,7 @@ export function ReplySelectionShortcut({ turns, timelineRef }: Props) {
     const keyDown = (event: KeyboardEvent) => {
       if (!current.current) return;
       if (event.key === "Escape") {
-        const answer = current.current.source.closest<HTMLElement>(".agent-turn");
+        const answer = current.current.source.closest<HTMLElement>(".agent-turn, [data-step-reply]");
         const returnFocus = panel.current?.contains(document.activeElement);
         dismiss();
         if (returnFocus) { event.preventDefault(); answer?.focus({ preventScroll: true }); }
@@ -175,7 +181,7 @@ export function ReplySelectionShortcut({ turns, timelineRef }: Props) {
   async function quote() {
     const active = current.current;
     if (!context || !active || pending.current || !timelineRef.current) return;
-    if (!sameTarget(active, readTarget(timelineRef.current, latestTurns.current))) { clear(); return; }
+    if (!sameTarget(active, readTarget(timelineRef.current, latestSources.current))) { clear(); return; }
     if (error) {
       active.trigger.click();
       clear();
