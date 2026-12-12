@@ -15,6 +15,7 @@ from alcuin_core.contracts import (
     PUBLIC_RUN_FAILURE_CODES,
     AgentCreate,
     AgentDefinition,
+    AnswerUpdate,
     ApprovalDecision,
     ArtifactSelection,
     AttachmentPassage,
@@ -186,6 +187,8 @@ class SqlRepository(HumanInputStorage):
                 # Only these two verified scalar strings are document text. All
                 # identifiers/metadata still pass the ordinary recursive check.
                 checked = {key: value for key, value in part.items() if key not in {"content", "title"}}
+            elif part.get("type") == "answer_update":
+                AnswerUpdate.model_validate(part)
             elif part.get("type") == "question_revision":
                 QuestionRevision.model_validate(part)
             elif part.get("type") == "message_reference":
@@ -1005,12 +1008,12 @@ class SqlRepository(HumanInputStorage):
             if not boundary:
                 raise RepositoryConflict("A completed conversation reply is required")
             rows = self._all(
-                f"""SELECT m.id, m.run_id, m.role, body.content FROM messages m JOIN runs r
+                f"""SELECT m.id, m.run_id, m.role, body.content, body.updated_question FROM messages m JOIN runs r
                    ON r.id = m.run_id AND r.thread_id = m.thread_id AND r.workspace_id = m.workspace_id
                    CROSS JOIN LATERAL (
-                       SELECT string_agg(part->>'text', '' ORDER BY ordinal) AS content
+                       SELECT string_agg(part->>'text', '' ORDER BY ordinal) FILTER (WHERE part->>'type' = 'text') AS content,
+                              max(part->>'question') FILTER (WHERE part->>'type' = 'answer_update') AS updated_question
                        FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
-                       WHERE part->>'type' = 'text'
                    ) body
                    WHERE m.workspace_id = ? AND m.thread_id = ? AND m.sequence <= ?
                      AND m.status = 'completed' AND {_BRANCHABLE_REPLY}
@@ -1029,8 +1032,12 @@ class SqlRepository(HumanInputStorage):
                    SELECT ?, sequence, role, text, source_thread_id, source_run_id, source_message_id
                    FROM branch_history WHERE thread_id = ?""", (child_id, source_id),
             ).rowcount
+            # Keep the clarification understandable in the child's text-only history.
             projected = [
-                {"sequence": sequence, "role": row["role"], "text": sanitize_text(row["content"]),
+                {"sequence": sequence, "role": row["role"], "text": sanitize_text(
+                    f"Updated answer to {row['updated_question']}\n{row['content']}"
+                    if row["updated_question"] else row["content"]
+                ),
                  "run_id": row["run_id"], "message_id": row["id"]}
                 for sequence, row in enumerate(rows, inherited + 1)
             ]
@@ -1073,6 +1080,13 @@ class SqlRepository(HumanInputStorage):
             (workspace_id, thread_id),
         )
         return self._thread(row) if row else None
+
+    def thread_has_answer_updates(self, workspace_id: str, thread_id: str) -> bool:
+        return self._one(
+            """SELECT 1 FROM messages WHERE workspace_id = ? AND thread_id = ? AND role = 'user'
+               AND parts_json::jsonb @> '[{"type":"answer_update"}]'::jsonb LIMIT 1""",
+            (workspace_id, thread_id),
+        ) is not None
 
     def list_threads(self, workspace_id: str) -> list[dict[str, Any]]:
         rows = self._all(
@@ -3457,6 +3471,7 @@ class SqlRepository(HumanInputStorage):
                CROSS JOIN LATERAL jsonb_array_elements(m.parts_json::jsonb) text_part(value)
                WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ANY(?)
                  AND text_part.value->>'type' = 'text' AND text_part.value->>'source' IS NULL
+                 AND NOT (m.parts_json::jsonb @> '[{"type":"answer_update"}]'::jsonb)
                  AND r.status IN ('completed', 'failed', 'cancelled')
                  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.workspace_id = r.workspace_id AND t.thread_id = r.thread_id
                     AND t.status != ALL(?))
@@ -3536,26 +3551,37 @@ class SqlRepository(HumanInputStorage):
         rows = self._all(
             f"""SELECT e.id, e.run_id, e.sequence, e.type, e.created_at,
                   jsonb_build_object('approval_corrections',
-                    e.payload_json::jsonb->'approval_corrections')::text AS payload_json
+                    e.payload_json::jsonb->'approval_corrections', 'answer_updates',
+                    e.payload_json::jsonb->'answer_updates')::text AS payload_json
                 FROM events e JOIN runs r
                   ON r.id = e.run_id AND r.workspace_id = e.workspace_id
                 WHERE e.workspace_id = ? AND r.thread_id = ?
                   AND e.run_id IN ({placeholders}) AND e.type = 'context.assembled'
-                  AND jsonb_typeof(e.payload_json::jsonb->'approval_corrections') = 'array'
+                  AND (jsonb_typeof(e.payload_json::jsonb->'approval_corrections') = 'array'
+                       OR jsonb_typeof(e.payload_json::jsonb->'answer_updates') = 'array')
                 ORDER BY e.run_id, e.sequence""",
             (workspace_id, thread_id, *selected_ids),
         )
         result = []
-        keys = ("run_id", "approval_id", "event_id")
+        projections = (
+            ("approval_corrections", ("run_id", "approval_id", "event_id"), 6),
+            ("answer_updates", ("run_id", "source_run_id", "input_id"), 8),
+        )
         for row in rows:
             event = self._execution_event_projection(row)
-            pointers = event["payload"]["approval_corrections"]
-            refs = [
-                {key: ref[key] for key in keys} for ref in pointers[-6:]
-                if isinstance(ref, dict) and all(isinstance(ref.get(k), str) and ref[k].strip() for k in keys)
-            ]
-            if refs:
-                result.append({**event, "payload": {"approval_corrections": refs}})
+            payload = {}
+            for name, keys, limit in projections:
+                pointers = event["payload"].get(name)
+                if not isinstance(pointers, list):
+                    continue
+                refs = [
+                    {key: ref[key] for key in keys} for ref in pointers[-limit:]
+                    if isinstance(ref, dict) and all(isinstance(ref.get(k), str) and ref[k].strip() for k in keys)
+                ]
+                if refs:
+                    payload[name] = refs
+            if payload:
+                result.append({**event, "payload": payload})
         return result
 
     def list_thread_approval_events(

@@ -120,3 +120,39 @@ def test_thread_adjustment_receipt_only_contains_context_event_pointers():
     ):
         with pytest.raises(ValidationError):
             ThreadDetail.model_validate({**detail, "correction_context_events": [{**event, **invalid}]})
+
+
+def test_answer_update_requires_only_a_pointer_and_plain_answer():
+    pointer = {"run_id": "source", "event_id": "citation"}
+    data = {"updates_answer": pointer, "input": "  " + "答" * 4000 + "\n", "thinking": True}
+    assert RunCreate.model_validate(data).input == "答" * 4000
+    for extra in [
+        {"input": " "}, {"input": "a" * 4001}, {"input": "abc\x00"}, {"input": "data:text/plain,inline"},
+        {"updates_answer": {**pointer, "question": "forged"}},
+        {"revises_run_id": "source"}, {"web_query": "search"}, {"followup_to_run_id": "source"},
+        {"attachment_ids": ["a"]}, {"citation_references": [pointer]},
+        {"message_references": [{"thread_id": "t", "run_id": "r", "role": "user", "start": 0, "end": 1}]},
+        {"passage_reference": {"attachment_id": "a", "start": 0, "end": 1}},
+        {"artifact_references": [{"artifact_id": "a", "expected_version": 1}]},
+        {"requested_tool": {"name": "operate", "extension_manifest_id": "some.ext", "ui_block_id": "entry"}},
+    ]:
+        with pytest.raises(ValidationError):
+            RunCreate.model_validate({**data, **extra})
+
+
+def test_answer_context_updates_can_coexist_with_approval_corrections():
+    update = {"run_id": "current", "source_run_id": "before", "input_id": "input"}
+    payload = {"answer_updates": [update], "approval_corrections": [
+        {"run_id": "before", "approval_id": "a", "event_id": "decision"},
+    ]}
+    event = {"id": "ctx", "run_id": "current", "sequence": 2, "type": "context.assembled",
+             "timestamp": "2026-12-12T12:00:00Z", "payload": payload}
+    detail = {"thread": {}, "messages": [], "runs": [{"id": "current"}, {"id": "before"}],
+              "correction_context_events": [event]}
+    assert ThreadDetail.model_validate(detail).correction_context_events[0].payload == payload
+    for refs in [[], [update] * 9, [{**update, "source_run_id": "current"}], [{**update, "run_id": "missing"}],
+                 [{**update, "source_run_id": "missing"}], [{**update, "answer": "text"}]]:
+        with pytest.raises(ValidationError):
+            ThreadDetail.model_validate({**detail, "correction_context_events": [
+                {**event, "payload": {**payload, "answer_updates": refs}},
+            ]})

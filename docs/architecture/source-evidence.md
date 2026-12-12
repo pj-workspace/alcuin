@@ -154,3 +154,43 @@ and describes the excerpt to the model as prior user input. This grants no
 permission to execute tools. Revising the follow-up requires selecting the
 source again. Copy and download still omit private receipt details from the
 source list.
+
+### Updating a clarification
+
+**Update answer** starts a new chat turn in the same thread. The editor starts
+with the latest accepted text. It keeps edits in memory and leaves the main
+composer draft and attachments alone. The original question, answer and
+citations stay unchanged. **Quote original answer** still selects the historical
+excerpt.
+
+An operator sends `POST /v1/threads/{thread_id}/runs` with
+`updates_answer: {run_id, event_id}` (SDK `updatesAnswer`) pointing to the
+original `citation.created` and the replacement in `input` (1–4,000 Unicode
+code points after trimming). Model controls are optional. The API rejects
+re-citations, skipped answers, credentials, mixed input modes and sources
+outside a completed ordinary turn in this workspace and thread. The saved
+`answer_update` message part contains the verified pointer, question and
+input ID. The adjacent text part contains the replacement. Threads with these
+operator updates require operator access, including on subsequent reads.
+Branch snapshots carry the question and revised answer as sanitized historical
+text, without an editable reference.
+
+The latest accepted message for each question takes precedence in the original
+thread. Acceptance persists the change even if the subsequent reply fails.
+For the new reply the model receives the complete replacement and up to 1,200
+characters of the original request. The chat runtime omits mutating tools
+and denies attempted writes during that reply, including after a clarification.
+Later turns use the ordinary tool policy. Context assembly includes up to eight
+recent effective changes, counting the current change. Historical changes
+are included whole, newest first within the available budget, and replayed
+in conversation order. A compacted change can be restored from its saved
+message. Earlier summaries and replies may still discuss the old answer.
+
+`context.assembled.answer_updates` in the event payload identifies the changes
+included for that reply. Each entry contains the update Run ID, original
+Run ID and original input ID. These pointers record what was supplied to
+the model. They cannot prove how the model used the information. Studio
+checks each pointer against the accepted message and original receipt
+before showing the text. The recent 50-turn history projection can also
+restore up to eight older original receipts within its existing size limits.
+Unavailable records are identified explicitly.

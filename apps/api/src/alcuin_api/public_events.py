@@ -38,7 +38,7 @@ def public_execution_event(
     payload = event["payload"]
     kind = event["type"]
     if embed and kind == EventType.CONTEXT_ASSEMBLED:
-        return {**event, "payload": {k: v for k, v in payload.items() if k != "approval_corrections"}}
+        return {**event, "payload": {k: v for k, v in payload.items() if k not in {"approval_corrections", "answer_updates"}}}
     if embed and kind in {EventType.APPROVAL_REQUIRED, EventType.APPROVAL_DECIDED}:
         payload = {key: value for key, value in payload.items()
                    if key not in {"can_correct", "correction", "corrected_from_approval_id"}}

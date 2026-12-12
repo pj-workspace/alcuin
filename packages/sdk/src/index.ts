@@ -106,6 +106,8 @@ export interface CreateRunOptions {
   /** Send only if this is still the thread's most recent, settled reply. */
   followupToRunId?: string;
   revisesRunId?: string;
+  /** Replace the answer to a recorded clarification for future context in this thread. */
+  updatesAnswer?: CitationReferencePointer;
   artifactReferences?: ArtifactReferenceInput[];
   passageReference?: AttachmentPassagePointer;
   citationReferences?: CitationReferencePointer[];
@@ -346,6 +348,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         attachment_ids: attachmentIds,
         ...(runOptions.webQuery === undefined ? {} : { web_query: runOptions.webQuery }),
         ...(runOptions.revisesRunId === undefined ? {} : { revises_run_id: runOptions.revisesRunId }),
+        ...(runOptions.updatesAnswer === undefined ? {} : { updates_answer: citationPointer(runOptions.updatesAnswer) }),
         ...(runOptions.followupToRunId === undefined ? {} : { followup_to_run_id: runOptions.followupToRunId }),
         ...(runOptions.artifactReferences === undefined ? {} : {
           artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version, selection }) => ({

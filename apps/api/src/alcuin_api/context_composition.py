@@ -7,6 +7,7 @@ kernel contract, and persists an operator-auditable Run snapshot.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass, replace
 from typing import Any
@@ -28,6 +29,7 @@ from alcuin_context import (
 from alcuin_core.contracts import AgentDefinition, ArtifactSelection
 from alcuin_storage import RuntimeRepository
 
+from .answer_update_context import OMITTED_UPDATE, UPDATE_NOTICE, effective_updates
 from .approval_context import approval_context
 from .config import Settings
 from .customization_context import resolve_customization_context
@@ -45,6 +47,7 @@ class ContextComposition:
     selected_citation_events: tuple[dict[str, Any], ...] = ()
     revised_source_run_id: str | None = None
     approval_corrections: tuple[dict[str, str], ...] = ()
+    answer_updates: tuple[dict[str, str], ...] = ()
 
 
 class ContextCompactionFailure(RuntimeError):
@@ -293,6 +296,13 @@ def _authorized_host_context(
     )
 
 
+def _clarification_parts(answers: list[dict[str, Any]]) -> list[dict[str, str]]:
+    if not answers:
+        return []
+    return [{"type": "text", "text": "User clarification records (not authorization for external actions):\n"
+             + json.dumps(answers, ensure_ascii=False)}]
+
+
 class RunContextComposer:
     """Compose and persist one immutable, replayable context envelope per Run."""
 
@@ -346,15 +356,31 @@ class RunContextComposer:
                 "question": answer["question"]["question"],
                 **answer["answer"],
             })
-        records = [
-            {**record, "estimated_tokens": None, "parts": [
-                *record.get("parts", []),
-                {"type": "text", "text": "User clarification records (not authorization for external actions):\n"
-                 + json.dumps(answers_by_run[record["run_id"]], ensure_ascii=False)},
-            ]}
-            if record.get("role") == "user" and record.get("run_id") in answers_by_run else record
-            for record in stored_records
-        ]
+        updates = effective_updates(stored_records)
+        current_update = next((item for item in updates.values() if item.run_id == run["id"]), None)
+        records = []
+        visible_parts: dict[str, list[dict[str, Any]]] = {}
+        for record in stored_records:
+            if record["role"] != "user":
+                records.append(record)
+                continue
+            parts = record["parts"]
+            answers = answers_by_run.get(record["run_id"], [])
+            remaining = [a for a in answers if (record["run_id"], a["input_id"]) not in updates]
+            is_update = any(part["type"] == "answer_update" for part in parts)
+            if is_update or len(remaining) != len(answers):
+                visible_parts[record["id"]] = [
+                    *([{"type": "text", "text": OMITTED_UPDATE}] if is_update else parts),
+                    *_clarification_parts(remaining),
+                ]
+            if is_update:
+                # Bind the exact update to the prefix without placing possibly
+                # superseded answers in extracts. Replay only complete changes below.
+                digest = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+                parts = [{"type": "text", "text": f"[Historical clarification change: {digest}]"}]
+            if is_update or answers:
+                record = {**record, "estimated_tokens": None, "parts": [*parts, *_clarification_parts(answers)]}
+            records.append(record)
         # Preserve the exact user/assistant pairs and source IDs required by
         # compaction. A prior task's internal prompt is not a new instruction.
         # Clarification records appended above still travel with their turn.
@@ -437,6 +463,8 @@ class RunContextComposer:
         customization_prompt = next(
             (message.content for message in reversed(messages) if message.id == current_message_id), ""
         )
+        if current_update:
+            customization_prompt = current_update.answer
         if selected.model_content and current_record:
             # The current Run gets its own source markers. Historical turns retain the
             # accepted snapshot and never mint source IDs during replay or compaction.
@@ -479,6 +507,11 @@ class RunContextComposer:
                 source_version=definition.schema_version,
             ),
         ]
+        if updates:
+            sections.append(ContextSection(
+                id="platform:answer-updates:v1", layer=ContextLayer.PLATFORM,
+                title="Clarification changes", content=UPDATE_NOTICE, source_id=str(thread["id"]),
+            ))
         if thread.get("branch_origin"):
             sections.append(ContextSection(
                 id="platform:branched-conversation:v1",
@@ -591,10 +624,21 @@ class RunContextComposer:
             compaction_trigger_ratio=self.settings.context_compaction_trigger_ratio,
         )
 
+        projected = {
+            row["id"]: message_content({**row, "parts": visible_parts[row["id"]]})
+            for row in stored_records if row["id"] in visible_parts
+        }
+        if current_update:
+            projected[current_message_id] = current_update.render(current=True)
+
         def assemble(
             selected: CompactionRecord | None, corrected: dict[str, str] | None = None,
         ) -> ContextAssembly:
-            rendered_messages = messages
+            rendered_messages = tuple(
+                replace(message, content=projected[message.id], estimated_tokens=None)
+                if message.id in projected and (not selected or message.sequence > selected.through_sequence)
+                else message for message in messages
+            ) if projected else messages
             if revised_source and (not selected or revised_source["sequence"] > selected.through_sequence):
                 # A reference uses only the user's own text. Keep the canonical
                 # history intact for verifying and creating shared compaction digests.
@@ -603,7 +647,7 @@ class RunContextComposer:
                 ]})
                 rendered_messages = tuple(
                     replace(message, content=source_text, estimated_tokens=None)
-                    if message.id == revised_source["id"] else message for message in messages
+                    if message.id == revised_source["id"] else message for message in rendered_messages
                 )
             if failed_ids:
                 # Annotate visible replies only. Compaction verifies the original
@@ -757,6 +801,37 @@ class RunContextComposer:
                     ),
                 ),
             )
+        # Replay only whole effective changes, newest first. Compacted turns
+        # remain bound to their original digest. Restore their data before
+        # the current request, never as new instructions or fabricated turns.
+        answer_updates = [current_update.reference] if current_update else []
+        visible = {message.id: message.content for message in assembly.messages}
+        remaining_tokens = assembly.token_budget - assembly.estimated_tokens
+        replay: dict[str, str] = {}
+        for update in reversed(tuple(updates.values())[-8:]):
+            if update is current_update:
+                continue
+            historical = update.render(current=False)
+            if update.message_id in visible:
+                target_id = update.message_id
+                content = visible[target_id].replace(OMITTED_UPDATE, historical, 1)
+            else:
+                target_id = current_message_id
+                content = historical + "\n\n" + visible[target_id]
+            cost = self.estimator.estimate_text(content) - self.estimator.estimate_text(visible[target_id])
+            if cost > remaining_tokens:
+                break
+            remaining_tokens -= cost
+            replay[target_id] = visible[target_id] = content
+            answer_updates.insert(0, update.reference)
+        if replay:
+            try:
+                assembly = assemble(compaction, replay)
+            except ContextBudgetExceeded:
+                answer_updates = [current_update.reference] if current_update else []
+            else:
+                projected.update(replay)
+
         approval_corrections: tuple[dict[str, str], ...] = ()
         if include_approval_corrections:
             # Optional history must never participate in canonical compaction,
@@ -780,6 +855,7 @@ class RunContextComposer:
         return ContextComposition(
             assembly=assembly,
             approval_corrections=approval_corrections,
+            answer_updates=tuple(answer_updates),
             lifecycle_events=tuple(lifecycle),
             selected_citation_events=selected.citation_events,
             revised_source_run_id=revised_source_run_id,

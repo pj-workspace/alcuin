@@ -93,6 +93,7 @@ class RuntimeRequest:
     selected_citation_events: tuple[dict[str, Any], ...] = ()
 
     effective_provider: str | None = None
+    answer_update: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "effective_provider", self.effective_provider or self.definition.model.provider)
@@ -562,6 +563,8 @@ class OpenAICompatibleRuntime:
             runtime_tool_names,
             workspace_id=request.workspace_id,
         )
+        if request.answer_update:
+            tool_definitions = [tool for tool in tool_definitions if not tool.mutating]
         tool_context = ToolContext(
             workspace_id=request.workspace_id,
             run_id=request.run_id,
@@ -918,7 +921,8 @@ class OpenAICompatibleRuntime:
                         return
 
                     if definition and definition.mutating:
-                        policy = request.definition.policies.mutating_tools
+                        # Re-answering a clarification must never replay a write, even on an auto Agent.
+                        policy = "deny" if request.answer_update else request.definition.policies.mutating_tools
                         if policy == "ask":
                             if request.interactive and _step + 1 >= request.definition.runtime.max_steps:
                                 error = {"code": "approval_step_budget_exceeded", "message": "No remaining steps to continue after approval. The operation was not executed."}
@@ -1269,6 +1273,7 @@ class RuntimeOrchestrator:
                     composition.workspace_preferences_revision
                 ),
                 "entries": public_record["entries"],
+                **({"answer_updates": list(composition.answer_updates)} if composition.answer_updates else {}),
                 **({"approval_corrections": list(composition.approval_corrections)}
                    if composition.approval_corrections else {}),
             },
@@ -1391,6 +1396,7 @@ class RuntimeOrchestrator:
                         raise RuntimeError("Runtime did not supply a question continuation")
                     checkpoint = prepare_continuation(emission.continuation, {
                         "task_step": request.task_step,
+                        "answer_update": request.answer_update,
                         "effective_model": request.effective_model,
                         "effective_provider": request.effective_provider,
                         "web_query": request.web_query,

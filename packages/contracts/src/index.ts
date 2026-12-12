@@ -135,7 +135,14 @@ export interface QuestionRevisionMessagePart {
   excerpt: string;
 }
 
-export type MessagePart = QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
+/** The sibling text part is the new answer. The pointer always identifies the first receipt. */
+export interface AnswerUpdateMessagePart extends CitationReferencePointer {
+  type: "answer_update";
+  input_id: string;
+  question: string;
+}
+
+export type MessagePart = AnswerUpdateMessagePart | QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 

@@ -61,7 +61,9 @@ from .document_passages import MAX_SOURCE_CHARS, PassageRequest, PassageResult, 
 from .attachments import (
     DOCUMENT_MEDIA_TYPES, TEXT_PREVIEW_BYTES, AttachmentService, AttachmentUploadError, is_previewable_text, public_attachment,
 )
-from .citation_references import resolve_citation_origin, resolve_citation_passage, resolve_citation_reference
+from .citation_references import (
+    resolve_citation_origin, resolve_citation_passage, resolve_citation_reference, restore_updated_receipts,
+)
 from .artifact_references import resolve_artifact_references
 from .media_images import create_image_router
 from .media_routes import create_media_router
@@ -99,6 +101,7 @@ from alcuin_core.contracts import (
     RequestedToolCall,
     RunCreate,
     MessageReference,
+    AnswerUpdate,
     QuestionRevision,
     MessageReferenceContext,
     MessageReferenceInput,
@@ -362,6 +365,8 @@ def create_app(
             )
 
     def require_thread_agent(scope: RequestScope, thread: dict) -> None:
+        if scope.embed and repository.thread_has_answer_updates(scope.workspace_id, thread["id"]):
+            raise HTTPException(status_code=403, detail="This conversation requires a workspace operator")
         if scope.embed and thread.get("branch_origin"):
             raise HTTPException(status_code=403, detail="Branched conversations require a workspace operator")
         if scope.agent_id and (
@@ -1532,6 +1537,11 @@ def create_app(
         correction_context = [] if scope.embed else repository.list_thread_correction_context_events(
             scope.workspace_id, thread_id, run_ids[-50:]
         )
+        input_events = repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:])
+        if not scope.embed and len(run_ids) > 50:
+            restore_updated_receipts(
+                repository, scope.workspace_id, thread_id, messages, set(run_ids[-50:]), input_events, citation_events,
+            )
         return {
             "thread": app.state.thread_titles.public_thread(thread),
             "messages": messages,
@@ -1544,7 +1554,7 @@ def create_app(
             "approval_events": public_events(repository.list_thread_approval_events(
                 scope.workspace_id, thread_id, run_ids[-50:]
             ), scope),
-            "input_events": repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:]),
+            "input_events": input_events,
             "web_lookup_events": repository.list_thread_web_lookup_events(
                 scope.workspace_id, thread_id,
                 [message["run_id"] for message in messages if message.get("run_id") and message["role"] == "user"
@@ -1663,7 +1673,8 @@ def create_app(
                 raise HTTPException(status_code=422, detail="Provide a public search query without credentials")
             if web_search_service is None:
                 raise HTTPException(status_code=503, detail="Public web search is unavailable")
-        if payload.citation_references or payload.message_references or payload.followup_to_run_id or payload.revises_run_id:
+        if (payload.citation_references or payload.message_references or payload.followup_to_run_id
+                or payload.revises_run_id or payload.updates_answer):
             require_workspace_operator(scope)
             scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1726,6 +1737,17 @@ def create_app(
             for part in message_parts:
                 if part["type"] == "text":
                     part["source"] = "requested_tool" if payload.requested_tool else "embed"
+        if payload.updates_answer:
+            if correction_contains_credentials(payload.input, settings):
+                raise HTTPException(status_code=422, detail="Do not include credentials in an answer")
+            target = resolve_citation_reference(
+                repository, scope.workspace_id, thread_id, payload.updates_answer,
+                configured_secrets(settings), original_answer_only=True,
+            )
+            message_parts.append(AnswerUpdate(
+                run_id=target.run_id, event_id=target.event_id,
+                input_id=target.metadata["input_id"], question=target.metadata["question"],
+            ).model_dump())
         if payload.revises_run_id:
             origin = revisable_questions(scope, thread_id, [payload.revises_run_id]).get(payload.revises_run_id)
             if not origin:
@@ -1812,6 +1834,7 @@ def create_app(
             ),
             include_workspace_preferences=not scope.embed,
             interactive=not scope.embed,
+            answer_update=payload.updates_answer is not None,
         )
         task = app.state.runtime.run_controls.schedule(scope.workspace_id, run["id"], lambda: app.state.runtime.execute(runtime_request))
         app.state.tasks.add(task)
@@ -2113,6 +2136,8 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def safe_input_validation(request: Request, exc: RequestValidationError):
+        if isinstance(exc.body, dict) and "updates_answer" in exc.body:
+            return JSONResponse(status_code=422, content={"detail": "Invalid answer update"})
         if isinstance(exc.body, dict) and "web_query" in exc.body:
             return JSONResponse(status_code=422, content={"detail": "Invalid public search request"})
         if request.method == "PATCH" and re.fullmatch(r"/v1/threads/[^/]+/title", request.url.path):

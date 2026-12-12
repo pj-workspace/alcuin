@@ -417,6 +417,14 @@ class CitationReferenceInput(StrictModel):
     event_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$", strict=True)
 
 
+class AnswerUpdate(CitationReferenceInput):
+    """Server-resolved target. The new answer lives in the accompanying text part."""
+
+    type: Literal["answer_update"] = "answer_update"
+    input_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,200}$", strict=True)
+    question: str = Field(min_length=1, max_length=500, strict=True)
+
+
 class CitationReference(CitationReferenceInput):
     type: Literal["citation_reference"]
     citation_id: str | None = Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+$", strict=True)
@@ -540,6 +548,7 @@ class AttachmentPassage(PassageReferenceInput):
 
 
 class RunCreate(StrictModel):
+    updates_answer: CitationReferenceInput | None = None
     revises_run_id: str | None = Field(default=None, min_length=1, max_length=200, strict=True)
     followup_to_run_id: str | None = Field(default=None, min_length=1, max_length=200)
     message_references: list[MessageReferenceInput] = Field(default_factory=list, max_length=4)
@@ -562,6 +571,16 @@ class RunCreate(StrictModel):
 
     @model_validator(mode="after")
     def validate_content(self) -> "RunCreate":
+        if self.updates_answer is not None:
+            self.input = self.input.strip()
+            if "\x00" in self.updates_answer.run_id or "\x00" in self.updates_answer.event_id:
+                raise ValueError("Invalid answer pointer")
+            if (not 1 <= len(self.input) <= 4_000 or "\x00" in self.input
+                    or self.input.casefold().startswith("data:")
+                    or self.revises_run_id or self.followup_to_run_id or self.requested_tool or self.web_query
+                    or self.attachment_ids or self.message_references or self.citation_references
+                    or self.passage_reference or self.artifact_references):
+                raise ValueError("Answer updates require only 1 to 4000 characters of plain text")
         if self.revises_run_id is not None and (not self.input.strip() or self.requested_tool or self.followup_to_run_id):
             raise ValueError("question revisions require explicit text in a regular run")
         if self.web_query is not None and (not self.web_query.strip() or not self.input.strip() or self.requested_tool):
@@ -683,17 +702,22 @@ class ThreadDetail(StrictModel):
         ):
             raise ValueError("Thread decisions must contain only this Thread's approval records")
         for event in self.correction_context_events:
-            refs = event.payload.get("approval_corrections")
-            if (
-                event.type != EventType.CONTEXT_ASSEMBLED or event.run_id not in run_ids
-                or set(event.payload) != {"approval_corrections"} or not isinstance(refs, list)
-                or not 1 <= len(refs) <= 6 or any(
-                    not isinstance(ref, dict) or set(ref) != {"run_id", "approval_id", "event_id"}
-                    or not all(isinstance(value, str) and value.strip() for value in ref.values())
-                    or ref["run_id"] not in run_ids or ref["run_id"] == event.run_id for ref in refs
-                )
-            ):
-                raise ValueError("Invalid Thread adjustment reference")
+            if (event.type != EventType.CONTEXT_ASSEMBLED or event.run_id not in run_ids
+                    or not event.payload or event.payload.keys() - {"approval_corrections", "answer_updates"}):
+                raise ValueError("Invalid Thread adjustment event")
+            for name, refs in event.payload.items():
+                updates = name == "answer_updates"
+                keys = {"run_id", "source_run_id", "input_id"} if updates else {"run_id", "approval_id", "event_id"}
+                if not isinstance(refs, list) or not 1 <= len(refs) <= (8 if updates else 6):
+                    raise ValueError("Invalid Thread adjustment count")
+                for ref in refs:
+                    if (not isinstance(ref, dict) or ref.keys() != keys
+                            or not all(isinstance(value, str) and value.strip() for value in ref.values())
+                            or ref["run_id"] not in run_ids
+                            or (not updates and ref["run_id"] == event.run_id)
+                            or (updates and (ref["source_run_id"] not in run_ids
+                                             or ref["source_run_id"] in (ref["run_id"], event.run_id)))):
+                        raise ValueError("Invalid Thread adjustment reference")
         failed_ids = {run.get("id") for run in self.runs if run.get("status") == "failed"}
         seen_failures = set()
         for event in self.failure_events:

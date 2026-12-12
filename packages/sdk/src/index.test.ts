@@ -27,6 +27,22 @@ test("ordinary chat sends a predecessor only for an explicit follow-up", async (
   assert.equal(bodies[1]!.followup_to_run_id, "previous");
 });
 
+test("answer updates send just the original receipt pointer and the new answer", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "accepted" }, { status: 202 });
+    },
+  });
+  const receipt = { run_id: "origin", event_id: "e1", input_id: "answer", question: "Private question" };
+  await client.createRun("thread", "Team leads", [], { updatesAnswer: receipt });
+  await client.createRun("thread", "What changed?");
+  assert.deepEqual(bodies[0], { input: "Team leads", attachment_ids: [], updates_answer: { run_id: "origin", event_id: "e1" } });
+  assert.equal("updates_answer" in bodies[1]!, false);
+});
+
 test("branching sends a reply boundary and stable request ID and reads scoped transcript pages", async () => {
   const requests: { path: string; method: string; body?: unknown }[] = [];
   const { signal } = new AbortController();

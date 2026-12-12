@@ -18,6 +18,7 @@ from alcuin_knowledge import chunk_document, normalize_document
 from alcuin_knowledge.service import legacy_excerpt_start
 from alcuin_storage import ControlPlaneRepository, RuntimeRepository
 
+from .answer_update_context import ordinary_user_message
 from .document_passages import MAX_SOURCE_CHARS, citation_excerpt_offset, passage_excerpt
 from .security import contains_credentials, redact_text
 
@@ -26,9 +27,48 @@ _MAX_ORIGIN_HOPS = 64
 
 def resolve_citation_reference(
     repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
-    secrets: tuple[str | None, ...],
+    secrets: tuple[str | None, ...], *, original_answer_only: bool = False,
 ) -> CitationReference:
-    return _walk_references(repository, workspace_id, thread_id, pointer, secrets, selected=True)[0]
+    reference, hops = _walk_references(repository, workspace_id, thread_id, pointer, secrets, selected=True)
+    if original_answer_only:
+        if hops or reference.metadata.get("kind") != "human_answer":
+            raise _unavailable()
+        run = repository.get_run(workspace_id, pointer.run_id)
+        if (not run or run["status"] != "completed" or run["thread_id"] != thread_id
+                or run.get("task_step_title") is not None or not run.get("input_message_id")):
+            raise _unavailable()
+        message = repository.get_message(workspace_id, run["input_message_id"])
+        if (not message or message["thread_id"] != thread_id or message["run_id"] != pointer.run_id
+                or message["status"] != "completed" or not ordinary_user_message(message)):
+            raise _unavailable()
+    return reference
+
+
+def restore_updated_receipts(
+    repository: RuntimeRepository, workspace_id: str, thread_id: str, messages: list[dict],
+    recent: set[str], inputs: list[dict], citations: list[dict],
+) -> None:
+    """Keep recent changes traceable when their original question is outside the 50-turn preview."""
+    older: dict[tuple[str, str], str] = {}
+    for message in reversed(messages):
+        if message["role"] != "user":
+            continue
+        for part in message["parts"]:
+            if part["type"] == "answer_update" and part["run_id"] not in recent:
+                older[part["run_id"], part["input_id"]] = part["event_id"]
+        if len(older) >= 8:
+            break
+    if not older:
+        return
+    ids = list(dict.fromkeys(run_id for run_id, _ in older))
+    extra_inputs = repository.list_thread_input_events(workspace_id, thread_id, ids)
+    extra_citations = repository.list_thread_citation_events(workspace_id, thread_id, ids)
+    for (run_id, input_id), event_id in older.items():
+        pair = [e for e in extra_inputs if e["run_id"] == run_id and e["payload"].get("input_id") == input_id]
+        matches = [e for e in extra_citations if e["run_id"] == run_id and e["id"] == event_id]
+        if len(pair) == 2 and len(matches) == 1 and len(inputs) <= 398 and len(citations) < 6400:
+            inputs.extend(pair)
+            citations.extend(matches)
 
 
 def _unavailable() -> HTTPException:
