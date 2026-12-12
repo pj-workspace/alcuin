@@ -12,6 +12,10 @@ Choose **Save for later** to put the plan aside and free up the message box. Ret
 
 **Confirm & run** submits the reviewed steps. If you lose the connection, choose **Check submission**. It checks for the existing task without starting work. If the task was created, review it and choose **Start** when ready. Otherwise, review your draft and confirm again.
 
+Choose **Tasks** in the Studio sidebar to see plans across chats. **In progress** includes tasks that are paused, waiting for you, or ready to start. **Finished** includes completed, stopped and failed tasks. Unsubmitted plan drafts stay in their original chat. Opening a task takes you to its current step, pending question or confirmation, or its completed result. Nothing runs until you choose an action.
+
+If a chat has several tasks, the earlier ones keep their own results and sources. Choose **Back to current task** to see the latest plan in that chat, or **Back to draft** to resume what you were writing elsewhere. When a task loses its connection, Studio keeps the last progress visible and checks for updates again without resending your answer.
+
 To get another take in the same conversation, choose **More → Try another model** under a completed reply. Review the question, add any files or searches you need, and send when ready. Sending or canceling restores your previous draft and model settings. Choose **Compare replies** under the new answer to check each model and its sources, quote either answer, or jump back to it in the chat.
 
 On a phone, swipe between the two replies or tap their tabs. Each keeps its own reading position. Choose **Quote both replies** to bring both into your draft, or **Select passages** to pick a section from each. For replies longer than 1,200 characters, select a passage instead of quoting the whole reply. Studio checks both excerpts before adding either one. You can review the pair and edit your question before sending.

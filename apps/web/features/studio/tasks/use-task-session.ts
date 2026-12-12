@@ -12,6 +12,7 @@ import type {
 } from "@alcuin/contracts";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
+import { AlcuinApiError, SseHttpError } from "@alcuin/sdk";
 import { alcuinApi } from "@/shared/lib/api";
 import type { GuidanceTarget } from "../composer-draft-store";
 import { guidanceDestinations, isTaskTerminal, shouldRefreshGuidance } from "./task-projection";
@@ -24,6 +25,24 @@ import {
 } from "./task-session-reducer";
 
 const TASK_RECONNECT_MS = 900;
+
+function taskUnavailable(error: unknown) {
+  return (error instanceof AlcuinApiError || error instanceof SseHttpError) && [401, 403, 404, 410].includes(error.status);
+}
+
+function waitForRecovery(attempt: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = window.setTimeout(wake, Math.min(TASK_RECONNECT_MS * 2 ** attempt, 15_000));
+    function wake() {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", wake);
+      signal.removeEventListener("abort", wake);
+      resolve();
+    }
+    window.addEventListener("online", wake);
+    signal.addEventListener("abort", wake, { once: true });
+  });
+}
 
 type TaskControlCommand = Extract<TaskCommandName, "start" | "pause" | "resume" | "cancel" | "retry">;
 
@@ -47,8 +66,7 @@ export function useTaskSession({
   const decisionRef = useRef<{ taskId: string; approvalId: string } | null>(null);
   const [decidingTaskId, setDecidingTaskId] = useState<string | null>(null);
   const streamRef = useRef<{ taskId: string; controller: AbortController } | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
-  const connectRef = useRef<(task: Task, after?: number) => void>(() => undefined);
+  const lookupRef = useRef<AbortController | null>(null);
 
   useEffect(() => { stateRef.current = state; }, [state]);
   useEffect(() => {
@@ -63,11 +81,12 @@ export function useTaskSession({
   const stopStream = useCallback(() => {
     streamRef.current?.controller.abort();
     streamRef.current = null;
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
   }, []);
+
+  const baseTask = state.projection.baseTask;
+  useEffect(() => {
+    if (baseTask && isTaskTerminal(baseTask.status) && streamRef.current?.taskId === baseTask.id) stopStream();
+  }, [baseTask, stopStream]);
 
   const connect = useCallback((task: Task, after = 0) => {
     if (!mountedRef.current || isTaskTerminal(task.status)) return;
@@ -76,89 +95,115 @@ export function useTaskSession({
     const controller = new AbortController();
     const generation = generationRef.current;
     streamRef.current = { taskId: task.id, controller };
+    const current = () => mountedRef.current && generation === generationRef.current && !controller.signal.aborted;
+    const unavailable = () => {
+      stopStream();
+      commit({ type: "task.unavailable" });
+    };
+    const readSnapshot = async () => {
+      const snapshot = await alcuinApi.getTask(task.id, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+      if (current() && (snapshot.id !== task.id || snapshot.thread_id !== task.thread_id || snapshot.workspace_id !== task.workspace_id)) {
+        unavailable();
+      }
+      return snapshot;
+    };
     let detailRequest = 0;
     let retryDetail: number | undefined;
     const refreshInteractions = async () => {
       const request = ++detailRequest;
       window.clearTimeout(retryDetail);
-      const current = () => request === detailRequest && mountedRef.current && generation === generationRef.current && !controller.signal.aborted;
       try {
-        const snapshot = await alcuinApi.getTask(task.id);
-        if (current()) commit({ type: "snapshot.received", task: snapshot });
-      } catch {
-        if (current()) retryDetail = window.setTimeout(() => void refreshInteractions(), TASK_RECONNECT_MS);
+        const snapshot = await readSnapshot();
+        if (current() && request === detailRequest) commit({ type: "snapshot.received", task: snapshot });
+      } catch (error) {
+        if (!current() || request !== detailRequest) return;
+        if (taskUnavailable(error)) return unavailable();
+        retryDetail = window.setTimeout(() => void refreshInteractions(), TASK_RECONNECT_MS);
       }
     };
 
+    // Keep one read-only observer for the stream and its snapshot retries. No task
+    // command or user response is part of the recovery loop.
     void (async () => {
+      let failures = 0;
+      let cursor = after;
       try {
-        await alcuinApi.streamTask(
-          task.id,
-          (event: TaskEvent) => {
-            if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted) return;
-            commit({ type: "events.received", events: [event] });
-            const approvalStepSettled = (event.type === "task.step.completed" || event.type === "task.step.failed")
-              && stateRef.current.projection.task?.approvals?.some(item => item.step_id === event.step_id
-                && (item.state === "pending" || item.state === "approved"));
-            const refreshGuidance = shouldRefreshGuidance(stateRef.current.projection.baseTask, event);
-            if (refreshGuidance || event.type === "task.waiting_for_approval" || approvalStepSettled
-              || (event.type === "task.waiting_for_user" && typeof event.payload.input_id === "string")
-              || (event.type === "task.resumed" && (event.payload.input_id || event.payload.approval_id))) void refreshInteractions();
-          },
-          after,
-          controller.signal,
-        );
-        if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted) return;
-        const snapshot = await alcuinApi.getTask(task.id);
-        if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted) return;
-        commit({ type: "snapshot.received", task: snapshot });
-      } catch (error) {
-        if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted || isAbortError(error)) return;
-        const message = error instanceof Error ? error.message : "Task updates disconnected";
-        commit({ type: "stream.disconnected", message });
-        try {
-          const snapshot = await alcuinApi.getTask(task.id);
-          if (!mountedRef.current || generation !== generationRef.current || controller.signal.aborted) return;
-          commit({ type: "snapshot.received", task: snapshot });
-          if (!isTaskTerminal(snapshot.status)) {
-            const cursor = stateRef.current.projection.lastSequence;
-            streamRef.current = null;
-            reconnectTimerRef.current = window.setTimeout(() => {
-              reconnectTimerRef.current = null;
-              connectRef.current(snapshot, cursor);
-            }, TASK_RECONNECT_MS);
+        while (current()) {
+          try {
+            await alcuinApi.streamTask(task.id, (event: TaskEvent) => {
+              if (!current()) return;
+              failures = 0;
+              commit({ type: "events.received", events: [event] });
+              const approvalStepSettled = (event.type === "task.step.completed" || event.type === "task.step.failed")
+                && stateRef.current.projection.task?.approvals?.some(item => item.step_id === event.step_id
+                  && (item.state === "pending" || item.state === "approved"));
+              const refreshGuidance = shouldRefreshGuidance(stateRef.current.projection.baseTask, event);
+              if (refreshGuidance || event.type === "task.waiting_for_approval" || approvalStepSettled
+                || (event.type === "task.waiting_for_user" && typeof event.payload.input_id === "string")
+                || (event.type === "task.resumed" && (event.payload.input_id || event.payload.approval_id))) void refreshInteractions();
+            }, cursor, controller.signal);
+          } catch (error) {
+            if (!current()) return;
+            if (taskUnavailable(error)) return unavailable();
+            commit({ type: "stream.disconnected" });
           }
-        } catch {
-          // Keep the reconnecting state visible; a user refresh will retry hydration.
+          detailRequest += 1;
+          window.clearTimeout(retryDetail);
+          let retried = false;
+          while (current()) {
+            try {
+              const snapshot = await readSnapshot();
+              if (!current()) return;
+              commit({ type: "snapshot.received", task: snapshot });
+              if (isTaskTerminal(snapshot.status)) return;
+              cursor = stateRef.current.projection.lastSequence;
+              // A failed snapshot already waited. Resume immediately when back online.
+              if (!retried) await waitForRecovery(failures++, controller.signal);
+              break;
+            } catch (error) {
+              if (!current()) return;
+              if (taskUnavailable(error)) return unavailable();
+              commit({ type: "stream.disconnected" });
+              retried = true;
+              await waitForRecovery(failures++, controller.signal);
+            }
+          }
         }
       } finally {
         detailRequest += 1;
         window.clearTimeout(retryDetail);
-        if (streamRef.current?.controller === controller) streamRef.current = null;
+        if (streamRef.current?.controller === controller) stopStream();
       }
     })();
   }, [commit, stopStream]);
 
-  useEffect(() => { connectRef.current = connect; }, [connect]);
-
   const hydrate = useCallback(async (requestedThreadId: string) => {
     const generation = ++generationRef.current;
+    lookupRef.current?.abort();
+    const lookup = new AbortController();
+    lookupRef.current = lookup;
     stopStream();
     commit({ type: "hydrate.started" });
     try {
-      const target = targetTaskId ?? latestTaskForThread(await alcuinApi.listTasks({ threadId: requestedThreadId, limit: 50 }))?.id;
-      const detail = target ? await alcuinApi.getTask(target) : null;
-      const snapshot = detail?.thread_id === requestedThreadId && (!workspaceId || detail.workspace_id === workspaceId) ? detail : null;
+      const target = targetTaskId ?? (await alcuinApi.listTasks({
+        threadId: requestedThreadId, currentFirst: true, limit: 1, signal: lookup.signal,
+      }))[0]?.id;
+      if (!mountedRef.current || generation !== generationRef.current) return;
+      const detail = target ? await alcuinApi.getTask(target, lookup.signal) : null;
+      const snapshot = detail && detail.id === target && detail.thread_id === requestedThreadId && (!workspaceId || detail.workspace_id === workspaceId) ? detail : null;
       if (!mountedRef.current || generation !== generationRef.current) return;
       commit({ type: "hydrate.completed", task: snapshot });
       if (snapshot && !isTaskTerminal(snapshot.status)) connect(snapshot, 0);
       return snapshot;
     } catch (error) {
       if (!mountedRef.current || generation !== generationRef.current) return;
+      if (taskUnavailable(error)) return commit({ type: "task.unavailable" });
       commit({
         type: "hydrate.failed",
         message: error instanceof Error ? error.message : "Unable to load Task",
       });
+    } finally {
+      if (lookupRef.current === lookup) lookupRef.current = null;
     }
   }, [commit, connect, stopStream, targetTaskId, workspaceId]);
 
@@ -176,6 +221,7 @@ export function useTaskSession({
     return () => {
       mountedRef.current = false;
       generationRef.current += 1;
+      lookupRef.current?.abort();
       stopStream();
     };
   }, [commit, hydrate, stopStream, threadId]);
@@ -471,22 +517,10 @@ export function useTaskSession({
   };
 }
 
-export function latestTaskForThread(tasks: readonly Task[]): Task | null {
-  const ordered = [...tasks].sort((left, right) => {
-    const byCreated = Date.parse(right.created_at) - Date.parse(left.created_at);
-    return byCreated || Date.parse(right.updated_at) - Date.parse(left.updated_at) || right.id.localeCompare(left.id);
-  });
-  return ordered.find((task) => !isTaskTerminal(task.status)) ?? ordered[0] ?? null;
-}
-
 export function interventionCommandForStatus(status: TaskStatus): "steer" | "queue" | null {
   if (status === "running" || status === "waiting_for_approval" || status === "waiting_for_user") return "steer";
   if (status === "pause_requested" || status === "paused") return "queue";
   return null;
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
 
 export type TaskSessionController = ReturnType<typeof useTaskSession>;

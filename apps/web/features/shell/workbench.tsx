@@ -46,6 +46,8 @@ import { useChatSearch } from "./use-chat-search";
 import styles from "./conversation-sidebar.module.css";
 import { usePendingRequests } from "./use-pending-requests";
 import { PendingRequestsSidebar } from "./pending-requests-sidebar";
+import { TaskActivity } from "./task-activity";
+import { requestHref } from "./request-trip";
 import { RequestTripBar, useRequestTrip } from "./request-trip-bar";
 import { WorkspaceSearch } from "./workspace-search";
 import { ConversationHistoryRow } from "./conversation-history-row";
@@ -292,6 +294,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         if (commandOpen) closeSearch(); else openSearch();
       }
       if (event.key === "Escape") {
+        if (document.querySelector("dialog[open]")) return;
         closeSearch();
         setSettingsOpen(false);
         if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
@@ -337,6 +340,14 @@ export function Workbench({ surface }: { surface: Surface }) {
   const trip = useRequestTrip(surface === "studio" ? studioHref : null, workspaceId, activeThreadId,
     activeAgent?.id, Boolean(requestedAgentId && requestedAgentId === activeAgent?.id));
   const resumeDraft = trip.resume;
+  const [currentTaskStatus, setCurrentTaskStatus] = useState<string>();
+  const followRequest = trip.follow;
+  const showCurrentTask = useCallback((id: string) => {
+    if (!activeThreadId) return;
+    const target = { thread_id: activeThreadId, task_id: id };
+    followRequest(target);
+    router.replace(requestHref(target), { scroll: false });
+  }, [activeThreadId, followRequest, router]);
   const selectedAgent = data?.agents.find(agent => agent.id === selectedAgentId) ?? data?.agents[0];
   const switchTheme = () => {
     const next = theme === "light" ? "dark" : "light";
@@ -461,6 +472,8 @@ export function Workbench({ surface }: { surface: Surface }) {
           activeThreadTitle={activeThread ? threadTitleText(activeThread, locale, activePlanLabel) : undefined}
           resumeChat={resumeThread ? { id: resumeThread.id, title: threadTitleText(resumeThread, locale) } : undefined}
           onThreadActivity={refreshThreadTitle}
+          onTaskStatusChange={setCurrentTaskStatus}
+          onShowCurrentTask={showCurrentTask}
           onThreadCreated={acceptCreatedThread}
           onBranchCreated={openBranch}
           onPendingRequestsChange={refreshPendingRequests}
@@ -468,7 +481,7 @@ export function Workbench({ surface }: { surface: Surface }) {
         />
       );
     }
-  }, [activePlanLabel, resumeDraft, resumeThread, openBranch, openSearch, backToResults, searchPosition, searchRestored, acceptCreatedThread, activeAgent, selectedAgent, activeThread, activeThreadId, chatWithAgent, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, requestedAgentId, requestedThread, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, refreshPendingRequests, refreshProviders, rules, selectAgent, skills, surface]);
+  }, [activePlanLabel, resumeDraft, showCurrentTask, resumeThread, openBranch, openSearch, backToResults, searchPosition, searchRestored, acceptCreatedThread, activeAgent, selectedAgent, activeThread, activeThreadId, chatWithAgent, customizationError, data, locale, openCreateAgent, providerCatalogError, providers, studioLocation, unlistedThreadId, requestedAgentId, requestedThread, lookupFailure, setLookupAttempt, t, refresh, refreshCustomization, refreshThreadTitle, refreshPendingRequests, refreshProviders, rules, selectAgent, skills, surface]);
 
   const historyGroups = groupChatHistory(data?.threads ?? []);
   const periodLabels = locale === "zh" ? { today: "今天", week: "过去七天", earlier: "更早" } :
@@ -540,6 +553,11 @@ export function Workbench({ surface }: { surface: Surface }) {
               <SquarePen size={16} /><span>{t("Start new chat")}</span>
             </DraftThreadButton>
             {studioShell && <div className={styles.sidebarSearch}>{searchWorkspace}</div>}
+            {studioShell && data && <TaskActivity key={data.workspace.id} workspaceId={data.workspace.id}
+              currentTaskStatus={currentTaskStatus} threads={data.threads} onVisit={item => {
+                trip.follow(item);
+                if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
+              }} />}
           </nav>
           <PendingRequestsSidebar index={pendingRequests} workspaceId={data?.workspace.id} threads={data?.threads ?? []}
             onNavigate={item => {
@@ -596,7 +614,8 @@ export function Workbench({ surface }: { surface: Surface }) {
         </aside>
 
         <section className="surface">
-          {trip.current && <RequestTripBar trip={trip} index={pendingRequests} threads={data?.threads ?? []} />}
+          {trip.current && <RequestTripBar trip={trip} index={pendingRequests} threads={data?.threads ?? []}
+            visitingTask={studioLocation?.kind === "task"} />}
           {!data && loading && <div className="loading-state" role="status"><AlcuinMark className="pulse" size={36} /><p>{locale === "zh" ? "正在打开…" : "Opening…"}</p></div>}
           {!data && !loading && error && <div className={styles.offline} role="status">
             <WifiOff size={24} strokeWidth={1.5} aria-hidden />

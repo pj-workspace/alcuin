@@ -14,6 +14,10 @@ import {
   Paperclip,
   TextSearch,
   ListChecks,
+  History,
+  Blocks,
+  FileText,
+  Layers,
   X,
   MessageCircleQuestion,
   ShieldCheck,
@@ -22,7 +26,7 @@ import {
   Sparkles,
   Square,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import type { CanvasCitationHandle, CanvasCitationPosition, CanvasRewriteTarget } from "./citations/canvas-citation-position";
 import { clsx } from "clsx";
@@ -65,7 +69,7 @@ import { useConversationModel } from "./use-conversation-model";
 import { type ComposerModel, isComposerPreferenceUnavailable, modelChoiceId, modelsForAgent, runProfileFromEvents } from "@/features/studio/run-profile-model";
 import { usePinnedTurnScroll } from "@/features/studio/use-pinned-turn-scroll";
 import { useThreadSession } from "@/features/studio/use-thread-session";
-import { findTaskInteraction, requestsByRun } from "./tasks/task-interaction-location";
+import { findTaskInteraction, matchesTaskLink, requestsByRun, taskLinkLanding, taskPlanLanding } from "./tasks/task-interaction-location";
 import { useTaskDocumentNavigation } from "./tasks/use-task-document-navigation";
 import { guidanceDestinations } from "./tasks/task-projection";
 import { GuidanceAddress, GuidancePicker, guidanceFailure } from "./tasks/guidance-picker";
@@ -148,6 +152,8 @@ export function StudioView({
   onMessageDraftChange,
   resumeDraft,
   onThreadActivity,
+  onTaskStatusChange,
+  onShowCurrentTask,
   onThreadCreated,
   onBranchCreated,
   onRunCreated,
@@ -176,6 +182,8 @@ export function StudioView({
   onMessageDraftChange?: (key: string | null) => void;
   resumeDraft?: { key: string; selection?: DraftSelection; done(): void };
   onThreadActivity?: (threadId: string) => void;
+  onTaskStatusChange: (status?: string) => void;
+  onShowCurrentTask: (id: string) => void;
   onThreadCreated: (thread: Thread) => void;
   onBranchCreated: (thread: Thread) => void;
   onRunCreated: (runId: string) => Promise<void>;
@@ -291,25 +299,33 @@ export function StudioView({
   const [dismissedLocation, setDismissedLocation] = useState<StudioLocation | null>(null);
   const linkedId = destination && destination.kind !== "message" && destination.threadId === activeThreadId
     && dismissedLocation !== destination ? destination.taskId : undefined;
+  const taskRoute = destination?.kind === "task" && linkedId !== undefined ? destination : null;
+  const currentMatches = matchesTaskLink(taskSession.task, workspace.id, activeThreadId, linkedId);
+  const unavailable = taskSession.state.error === "task-unavailable";
+  const currentLoaded = !unavailable && taskSession.state.phase !== "idle" && taskSession.state.phase !== "loading";
   const linkedSession = useTaskSession({
-    threadId: linkedId && taskSession.state.phase === "ready" && linkedId !== taskSession.task?.id ? activeThreadId : null,
+    threadId: linkedId && currentLoaded && !currentMatches ? activeThreadId : null,
     targetTaskId: linkedId,
     workspaceId: workspace.id,
     ensureThread: session.ensureThread,
   });
-  const linkedTask = linkedId && linkedSession.task?.id === linkedId && linkedSession.task.thread_id === activeThreadId
-    && linkedSession.task.workspace_id === workspace.id && findTaskInteraction(linkedSession.task, destination);
+  const linkedTask = !currentMatches && matchesTaskLink(linkedSession.task, workspace.id, activeThreadId, linkedId)
+    && Boolean(taskRoute || findTaskInteraction(linkedSession.task, destination));
   const canvasSession = linkedTask ? linkedSession : taskSession;
+  const routeTask = taskRoute && (currentMatches || linkedTask) ? canvasSession.task : null;
+  const locatingTask = taskRoute && !routeTask;
+  const missingTask = locatingTask && (unavailable || !linkedId || linkedSession.state.phase === "error" || linkedSession.state.phase === "ready");
   const taskQuestions = canvasSession.task?.clarifications;
   const taskApprovals = canvasSession.task?.approvals;
   const canvasQuestions = useMemo(() => requestsByRun(taskQuestions), [taskQuestions]);
   const canvasApprovals = useMemo(() => requestsByRun(taskApprovals), [taskApprovals]);
-  const taskDestination = destination !== dismissedLocation && canvasSession.task?.workspace_id === workspace.id
+  const interaction = destination !== dismissedLocation && canvasSession.task?.workspace_id === workspace.id
     ? findTaskInteraction(canvasSession.task, destination) : undefined;
+  const taskDestination = taskRoute ?? interaction;
   const [taskLanding, setTaskLanding] = useState<TaskCanvasLanding | null>(null);
   const selectTaskStep = canvasSession.selectStep;
-  const targetRequestId = taskDestination?.id;
-  const targetStepId = taskDestination?.step_id;
+  const targetRequestId = interaction?.id;
+  const targetStepId = interaction?.step_id;
   useEffect(() => {
     if (!targetRequestId || !targetStepId) return;
     userSelectedCanvasRef.current = true;
@@ -324,6 +340,10 @@ export function StudioView({
   const threadWithInput = state.turns.length > 0 ? state.thread?.id : undefined;
   const taskThreadId = taskSession.task?.thread_id;
   const taskId = taskSession.task?.id;
+  const currentTaskStatus = taskSession.task?.status;
+  useEffect(() => {
+    onTaskStatusChange(taskId ? taskId + "/" + currentTaskStatus : undefined);
+  }, [taskId, currentTaskStatus, onTaskStatusChange]);
   useEffect(() => {
     const changedThreadId = taskThreadId ?? threadWithInput;
     if (changedThreadId) onThreadActivity?.(changedThreadId);
@@ -671,9 +691,9 @@ export function StudioView({
   }, [artifactEnabled, artifactBelongsToLatestTurn, artifactEvent]);
 
   useEffect(() => {
-    if (taskSession.task || hasProposal || canvasTab !== "task") return;
+    if (taskRoute || taskSession.task || hasProposal || canvasTab !== "task") return;
     setCanvasTab("artifact");
-  }, [canvasTab, taskSession.task, hasProposal]);
+  }, [canvasTab, taskRoute, taskSession.task, hasProposal]);
 
   useEffect(() => {
     if (!hasProposal) return;
@@ -681,6 +701,24 @@ export function StudioView({
     setCanvasOpen(true);
     setMobileSurface("canvas");
   }, [hasProposal, activeThreadId]);
+
+  // Resolve a visit once. Streaming updates must not pull someone back from another tab.
+  const revealTask = useEffectEvent(() => {
+    quoteReader.close(false);
+    userSelectedCanvasRef.current = true;
+    setCanvasTab("task");
+    setCanvasOpen(true);
+    setMobileSurface("canvas");
+    if (!routeTask) return;
+    const landing = taskLinkLanding(routeTask);
+    if ("stepId" in landing) selectTaskStep(landing.stepId);
+    else if ("documentTab" in landing && routeTask.current_step_id) selectTaskStep(routeTask.current_step_id);
+    setTaskLanding(landing);
+  });
+  const routeTaskId = routeTask?.id;
+  useEffect(() => {
+    if (taskRoute) revealTask();
+  }, [taskRoute, routeTaskId]);
 
   const extensionBlocks = useMemo(
     () => agent ? resolveExtensionUIBlocks(agent, extensions) : [],
@@ -724,17 +762,9 @@ export function StudioView({
 
   const openTaskCanvas = () => {
     setDismissedLocation(destination ?? null);
-    const pending = taskSession.task?.clarifications?.find(item => item.status === "pending");
-    const approval = taskSession.task?.approvals?.find(item => item.state === "pending");
-    if (approval) {
-      taskSession.selectStep(approval.step_id);
-      setTaskLanding({ approvalId: approval.id, stepId: approval.step_id });
-    } else if (pending) {
-      taskSession.selectStep(pending.step_id);
-      setTaskLanding({ inputId: pending.id, stepId: pending.step_id });
-    } else {
-      setTaskLanding({ documentTab: "plan" });
-    }
+    const landing = taskPlanLanding(taskSession.task);
+    if ("stepId" in landing) taskSession.selectStep(landing.stepId);
+    setTaskLanding(landing);
     selectCanvasTab("task");
     setCanvasOpen(true);
     setMobileSurface("canvas");
@@ -746,6 +776,10 @@ export function StudioView({
   };
 
   const closeCanvas = () => {
+    if (taskRoute) {
+      setDismissedLocation(taskRoute);
+      setTaskLanding({ documentTab: "plan" });
+    }
     if (quoteReader.active) quoteReader.close();
     liveArtifactRun.current = null;
     setCanvasOpen(false);
@@ -1471,6 +1505,9 @@ export function StudioView({
 
         <div className="composer-wrap">
           {entryLayout && welcome}
+          {unavailable && !taskRoute && <p role="status" className="question-location-note">
+            {locale === "zh" ? "无法继续查看这个任务，任务可能已移除或访问权限已变更。" : "The task was removed or your access changed."}
+          </p>}
           {session.connectionRecovery && !waitingForHistory && session.connectionRecovery.runId === state.activeRunId &&
             <ConnectionNotice phase={session.connectionRecovery.phase} onRetry={() => {
               timelineRef.current?.focus({ preventScroll: true });
@@ -1482,7 +1519,7 @@ export function StudioView({
             <p role="status" className="question-location-note">{destination?.kind === "approval"
               ? (locale === "zh" ? "找不到这条任务操作确认记录。" : "This task approval could not be found.")
               : (locale === "zh" ? "找不到这条任务提问记录。" : "This task question could not be found.")}</p>}
-          {destination && !linkedId && !taskDestination && dismissedLocation !== destination && (destination.kind === "message" || !taskHydrating) && <StudioLocationLanding key={JSON.stringify([workspace.id, destination.kind === "message" ? { ...destination, branchVisit: undefined } : destination])}
+          {destination && destination.kind !== "task" && !linkedId && !taskDestination && dismissedLocation !== destination && (destination.kind === "message" || !taskHydrating) && <StudioLocationLanding key={JSON.stringify([workspace.id, destination.kind === "message" ? { ...destination, branchVisit: undefined } : destination])}
             destination={destination} rawText={quoteText} ready={passageThreadId === destination.threadId && state.phase !== "loading" && state.phase !== "error"}
             history={timelineRef} holdPosition={holdPosition} showConversation={showConversation} zh={locale === "zh"} />}
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
@@ -1711,11 +1748,11 @@ export function StudioView({
         </ReplyQuoteContext.Provider>}
         <header className="canvas-header">
           <div className="canvas-tabs" role="tablist" aria-label={t("Canvas")}>
-            <button id="canvas-tab-artifact" role="tab" aria-controls="canvas-panel-artifact" aria-selected={canvasTab === "artifact"} className={clsx(canvasTab === "artifact" && "active")} onClick={() => selectCanvasTab("artifact")}>{t("Artifact")}</button>
-            {(taskSession.task || hasProposal) && <button id="canvas-tab-task" role="tab" aria-controls="canvas-panel-task" aria-selected={canvasTab === "task"} className={clsx(canvasTab === "task" && "active")} onClick={() => selectCanvasTab("task")}>{locale === "zh" ? "任务" : "Task"} {!hasProposal && <span>{canvasSession.state.projection.progress.completed}/{canvasSession.state.projection.progress.total}</span>}</button>}
-            {hasActivity && <button id="canvas-tab-trace" role="tab" aria-controls="canvas-panel-trace" aria-selected={canvasTab === "trace"} className={clsx(canvasTab === "trace" && "active")} onClick={() => selectCanvasTab("trace")}>{locale === "zh" ? "执行过程" : "Activity"}</button>}
-            {extensionBlocks.length > 0 && <button id="canvas-tab-extensions" role="tab" aria-controls="canvas-panel-extensions" aria-selected={canvasTab === "extensions"} className={clsx(canvasTab === "extensions" && "active")} onClick={() => selectCanvasTab("extensions")}>{locale === "zh" ? "扩展" : "Extensions"}</button>}
-            <button id="canvas-tab-context" role="tab" aria-controls="canvas-panel-context" aria-selected={canvasTab === "context"} className={clsx(canvasTab === "context" && "active")} onClick={() => selectCanvasTab("context")}>{t("Context")}</button>
+            <button id="canvas-tab-artifact" role="tab" aria-controls="canvas-panel-artifact" aria-selected={canvasTab === "artifact"} className={clsx(canvasTab === "artifact" && "active")} onClick={() => selectCanvasTab("artifact")} title={t("Artifact")}><FileText aria-hidden size={17} /><span className="canvas-tab-label">{t("Artifact")}</span></button>
+            {(taskRoute || taskSession.task || hasProposal) && <button id="canvas-tab-task" role="tab" aria-controls="canvas-panel-task" aria-selected={canvasTab === "task"} className={clsx(canvasTab === "task" && "active")} onClick={() => selectCanvasTab("task")} title={locale === "zh" ? "任务" : "Task"}><ListChecks aria-hidden size={17} /><span className="canvas-tab-label">{locale === "zh" ? "任务" : "Task"}</span> {!locatingTask && (!hasProposal || taskDestination) && <span>{canvasSession.state.projection.progress.completed}/{canvasSession.state.projection.progress.total}</span>}</button>}
+            {hasActivity && <button id="canvas-tab-trace" role="tab" aria-controls="canvas-panel-trace" aria-selected={canvasTab === "trace"} className={clsx(canvasTab === "trace" && "active")} onClick={() => selectCanvasTab("trace")} title={locale === "zh" ? "执行过程" : "Activity"}><History aria-hidden size={17} /><span className="canvas-tab-label">{locale === "zh" ? "执行过程" : "Activity"}</span></button>}
+            {extensionBlocks.length > 0 && <button id="canvas-tab-extensions" role="tab" aria-controls="canvas-panel-extensions" aria-selected={canvasTab === "extensions"} className={clsx(canvasTab === "extensions" && "active")} onClick={() => selectCanvasTab("extensions")} title={locale === "zh" ? "扩展" : "Extensions"}><Blocks aria-hidden size={17} /><span className="canvas-tab-label">{locale === "zh" ? "扩展" : "Extensions"}</span></button>}
+            <button id="canvas-tab-context" role="tab" aria-controls="canvas-panel-context" aria-selected={canvasTab === "context"} className={clsx(canvasTab === "context" && "active")} onClick={() => selectCanvasTab("context")} title={t("Context")}><Layers aria-hidden size={17} /><span className="canvas-tab-label">{t("Context")}</span></button>
           </div>
           <div className="canvas-actions"><button className="icon-button quiet canvas-close" title={t("Close canvas")} aria-label={t("Close canvas")} onClick={closeCanvas}><PanelRightClose size={14} /></button></div>
         </header>
@@ -1723,11 +1760,18 @@ export function StudioView({
           <div ref={artifactPanelRef} tabIndex={-1} id="canvas-panel-artifact" role="tabpanel" aria-labelledby="canvas-tab-artifact" aria-hidden={canvasTab !== "artifact"} className={clsx("canvas-panel", canvasTab === "artifact" && "active")}>
             <ArtifactCanvas onResourcesChange={setCanvasResources} onRewriteLookup={setLocatingRewrite} workspaceId={workspace.id} citationReturnRef={citationReturnRef} key={state.thread?.id ?? activeThreadId ?? "new-thread"} enabled={artifactEnabled || taskReader.hasOrigin} readingTaskDocument={backToTask} threadId={state.thread?.id ?? activeThreadId} refreshKey={JSON.stringify([taskArtifactRefreshKey(taskSession.task, state.thread?.id ?? activeThreadId), referenceRefresh])} eventArtifacts={eventArtifacts} citationEvents={artifactCitationEvents} activeRunId={state.activeRunId} running={running && artifactBelongsToLatestTurn && artifactEvent?.payload.streaming !== false} onNotify={showToast} onUseInConversation={useDocumentInConversation} canUseInConversation={!composerBlocked && !activeTask && composerMode === "chat" && state.thread?.id === activeThreadId} />
           </div>
-          {(taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
+          {(taskRoute || taskSession.task || hasProposal) && <div id="canvas-panel-task" role="tabpanel" aria-labelledby="canvas-tab-task" aria-hidden={canvasTab !== "task"} className={clsx("canvas-panel", "task-canvas-panel", canvasTab === "task" && "active")}>
             <ReplyQuoteContext.Provider value={taskQuoteActions}>
-              {hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan}
+              {missingTask ? <div className="task-canvas-error" role="status">
+                <span>{locale === "zh" ? "在这段对话中找不到该任务，或你已无权查看。" : "This task could not be found in this conversation or is no longer accessible."}</span>
+                {linkedId && <button type="button" onClick={() => void (unavailable ? taskSession : linkedSession).refresh()}>{locale === "zh" ? "重试" : "Retry"}</button>}
+              </div> : locatingTask ? <div className="panel-loading" role="status">
+                <span className="micro-loader" />{locale === "zh" ? "正在打开任务…" : "Opening task…"}
+              </div> : hasProposal && !taskDestination ? <TaskProposalPanel proposal={proposal} confirming={confirmingPlan}
                 confirmDisabled={confirmationBlocked} onConfirm={() => void confirmPlan()}
                 onPark={parkPlan} onClose={() => { proposal.cancel(); closeCanvas(); }} /> : <TaskCanvas
+                key={canvasSession.task?.id}
+                onShowCurrent={linkedTask && taskId ? () => onShowCurrentTask(taskId) : undefined}
                 session={canvasSession.state}
                 landing={taskLanding}
                 onOpenArtifact={taskReader.open}

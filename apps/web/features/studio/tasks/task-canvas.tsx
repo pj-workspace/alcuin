@@ -1,9 +1,9 @@
 "use client";
 
-import { ChevronRight, CircleAlert, FileOutput, Flag, ListChecks, MessageCircleQuestion, PencilLine, ShieldCheck } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, FileOutput, Flag, ListChecks, MessageCircleQuestion, PencilLine, ShieldCheck } from "lucide-react";
 import { clsx } from "clsx";
 import type { MessageReferencePart } from "@alcuin/contracts";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { approvalDraftKey, approvalDrafts } from "../approvals/approval-draft";
 import { ApprovalCard, approvalStateLabels } from "../approvals/approval-card";
@@ -33,9 +33,37 @@ export type TaskCanvasLanding = StepLanding | { guidanceTaskId: string } | { res
 
 export type TaskCanvasTab = "plan" | "evidence" | "result";
 
+// A long brief must leave room for the question, controls and step evidence.
+function TaskGoal({ goal }: { goal: string }) {
+  const { locale } = useI18n();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const element = heading.current;
+    if (!element || expanded) return;
+    element.scrollTop = 0;
+    const measure = () => setClipped(element.scrollHeight > element.clientHeight + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, [expanded, goal]);
+  const zh = locale === "zh";
+  return <>
+    <h2 className="task-goal" id={id} ref={heading} data-expanded={expanded} tabIndex={expanded ? 0 : undefined}>{goal}</h2>
+    {clipped && <button type="button" className="task-goal-toggle" aria-controls={id} aria-expanded={expanded}
+      onClick={() => setExpanded(value => !value)}>
+      {expanded ? (zh ? "收起目标" : "Show less") : (zh ? "查看完整目标" : "Show full goal")}<ChevronDown size={14} aria-hidden />
+    </button>}
+  </>;
+}
+
 export function TaskCanvas({
   session,
   onSelectStep,
+  onShowCurrent,
   openingArtifactId,
   onOpenArtifact,
   onAnswer,
@@ -62,6 +90,7 @@ export function TaskCanvas({
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean, reference?: MessageReferencePart) => Promise<void>;
   openingArtifactId?: string | null;
   onOpenArtifact: OpenTaskArtifact;
+  onShowCurrent?: () => void;
   onSelectStep: (stepId: string) => void;
   onBeginPlanEdit: () => void;
   onPlanDraftChange: (draft: TaskPlanDraft) => void;
@@ -106,9 +135,6 @@ export function TaskCanvas({
     return () => observer.disconnect();
   }, [pendingId, pendingStepId, isApprovalPrompt, tab, session.selectedStepId]);
   const resultLanding = landing && "resultTaskId" in landing && landing.resultTaskId === task?.id ? landing : null;
-  useLayoutEffect(() => {
-    if (landing && "documentTab" in landing) setTab(landing.documentTab);
-  }, [landing]);
   const guidanceLanding = landing && "guidanceTaskId" in landing && landing.guidanceTaskId === task?.id ? landing : null;
   const focusedGuidance = useRef<typeof guidanceLanding>(null);
   const returnToReceipt = useRef<{ id: string; from: "destination" | "reply" } | null>(null);
@@ -132,22 +158,25 @@ export function TaskCanvas({
     }
   }, [guidanceLanding, pane]);
   const focusedResult = useRef<typeof resultLanding>(null);
-  useEffect(() => {
-    if (resultLanding) setTab("result");
-    setEvidenceLanding(landing && "stepId" in landing ? landing : null);
+  useLayoutEffect(() => {
+    // Apply the destination and its tab together. A previous question must not
+    // switch a newly reopened result back to the plan on the next render.
+    const step = landing && "stepId" in landing ? landing : null;
+    setEvidenceLanding(step);
+    if (step) setTab("plan");
+    else if (resultLanding) setTab("result");
+    else if (landing && "documentTab" in landing) setTab(landing.documentTab);
   }, [landing, resultLanding]);
   useLayoutEffect(() => {
     if (!resultLanding || tab !== "result" || resultLanding === focusedResult.current) return;
     const heading = surface.current?.querySelector<HTMLElement>(".task-result > header h3, [data-step-results] > h3");
     if (heading) {
+      heading.closest(".task-canvas-body")?.scrollTo({ top: 0, behavior: "instant" });
       heading.focus({ preventScroll: true });
       focusedResult.current = resultLanding;
     }
   }, [resultLanding, tab]);
   const focusedLanding = useRef<StepLanding | null>(null);
-  useEffect(() => {
-    if (evidenceLanding) setTab("plan");
-  }, [evidenceLanding]);
   useLayoutEffect(() => {
     if (!evidenceLanding || focusedLanding.current === evidenceLanding || tab !== "plan"
       || evidenceLanding.stepId !== session.selectedStepId) return;
@@ -210,6 +239,7 @@ export function TaskCanvas({
     ...receipts.map(item => item.step_id), ...extraQuestions.map(input => input.step_id)])];
   function openStepLanding(target: StepLanding) {
     onSelectStep(target.stepId);
+    setTab("plan");
     setEvidenceLanding(target);
   }
   function openQuestion(inputId: string, stepId: string) {
@@ -225,10 +255,14 @@ export function TaskCanvas({
   return (
     <section ref={surface} className="task-canvas" data-task-canvas data-task-id={task.id} data-task-status={task.status}>
       {review.reader}
+      {onShowCurrent && !review.reader && <div className="task-history-banner">
+        {locale === "zh" ? "正在查看历史任务" : "Viewing an earlier task"}
+        <button type="button" onClick={onShowCurrent}>{locale === "zh" ? "返回当前任务" : "Back to current task"}<ChevronRight size={14} aria-hidden /></button>
+      </div>}
       <header className="task-canvas-header">
         <div className="task-canvas-heading">
           <span className="task-canvas-mark"><ListChecks size={15} /></span>
-          <div><small className={stepContext ? "task-question-step" : undefined} title={stepContext ?? undefined}>{stepContext ?? copy.task}</small><h2>{task.goal}</h2></div>
+          <div><small className={stepContext ? "task-question-step" : undefined} title={stepContext ?? undefined}>{stepContext ?? copy.task}</small><TaskGoal key={task.goal} goal={task.goal} /></div>
         </div>
         <div className="task-canvas-progress" aria-label={`${copy.progress}: ${progress.percent}%`}>
           <span><strong>{progress.completed}</strong> / {progress.total}</span>
@@ -246,6 +280,10 @@ export function TaskCanvas({
           key={JSON.stringify([task.workspace_id, task.thread_id, task.id, task.plan.id])} task={task} replies={review.replies} />}
       </div>
 
+      {session.phase === "reconnecting" && <div className="task-reconnecting" role="status">
+        <span className="micro-loader" aria-hidden />
+        {locale === "zh" ? "正在恢复连接，暂时显示上次的进度" : "Reconnecting. Showing the last task update."}
+      </div>}
       {session.error && (
         <div className="task-canvas-error" role="alert">
           <CircleAlert size={14} /><span>{session.error === "withdraw-failed"

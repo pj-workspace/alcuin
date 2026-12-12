@@ -1,4 +1,4 @@
-import type { PendingRequestItem } from "@alcuin/contracts";
+import type { PendingRequestItem, TaskActivityItem } from "@alcuin/contracts";
 import type { DraftSelection } from "@/features/studio/composer-draft-store";
 
 export type RequestOrigin = {
@@ -9,7 +9,10 @@ export type RequestOrigin = {
   selection?: DraftSelection;
 };
 
-export function requestHref(item: PendingRequestItem) {
+export type VisitTarget = PendingRequestItem | Pick<TaskActivityItem, "thread_id" | "task_id">;
+
+export function requestHref(item: VisitTarget) {
+  if (!("kind" in item)) return "/studio?" + new URLSearchParams({ thread: item.thread_id, task: item.task_id });
   const query = new URLSearchParams({ thread: item.thread_id, run: item.run_id, [item.kind]: item.request_id });
   if (item.task_id) query.set("task", item.task_id);
   return "/studio?" + query;

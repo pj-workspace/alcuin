@@ -9,11 +9,13 @@ import "./studio-location.css";
 
 export const PositionedMessageContext = createContext<string | null>(null);
 
-export type StudioLocation = { threadId: string; runId: string } & (
+type ConversationLocation = { threadId: string; runId: string } & (
   { kind: "question"; inputId: string; taskId?: string; returnTo?: MessageReturnLocation } |
   { kind: "approval"; approvalId: string; taskId?: string } |
   { kind: "message"; branchVisit?: BranchVisit; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
 );
+
+export type StudioLocation = ConversationLocation | { kind: "task"; threadId: string; taskId: string };
 
 function citationLocation(id: string | null, occurrence: string | null) {
   if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || (occurrence !== null && !/^\d{1,6}$/.test(occurrence))) return;
@@ -55,13 +57,18 @@ export function StudioRouteReader({ onRoute }: {
       reveal();
       window.addEventListener("alcuin:reveal-message", reveal);
       return () => window.removeEventListener("alcuin:reveal-message", reveal);
+    } else if (thread && task !== null) {
+      const reveal = () => onRoute(thread, { kind: "task", threadId: thread, taskId: task });
+      reveal();
+      window.addEventListener("alcuin:reveal-task", reveal);
+      return () => window.removeEventListener("alcuin:reveal-task", reveal);
     } else onRoute(thread, null, agentId);
   }, [thread, agentId, run, speaker, question, task, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
   return null;
 }
 
 export function StudioLocationLanding({ destination, ready, history, holdPosition, showConversation, rawText, zh }: {
-  destination: StudioLocation;
+  destination: ConversationLocation;
   rawText?: string;
   ready: boolean;
   history: RefObject<HTMLDivElement | null>;

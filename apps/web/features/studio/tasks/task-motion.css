@@ -72,6 +72,8 @@
 .task-control-spinner { animation: task-spin 900ms linear infinite; }
 
 .task-canvas { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--ink); background: var(--surface-strong); animation: task-canvas-enter var(--task-motion-slow) var(--task-ease-out) both; }
+.task-history-banner { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px; background: var(--ultramarine-soft); color: var(--muted); font-size: 12px; }
+.task-history-banner button { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; color: var(--ultramarine); background: transparent; border: 0; cursor: pointer; font-weight: 600; }
 .task-canvas-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 20px 20px 16px; border-bottom: 1px solid var(--line-soft); }
 .task-canvas-heading { min-width: 0; display: flex; align-items: flex-start; gap: 10px; }
 .task-canvas-mark { width: 30px; height: 30px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 9px; color: var(--ultramarine); background: var(--ultramarine-soft); }
@@ -79,6 +81,18 @@
 .task-step-detail header small,
 .task-plan-editor header small { display: block; margin: 1px 0 4px; color: var(--faint); text-transform: uppercase; letter-spacing: .09em; font-size: 8px; font-weight: 740; }
 .task-canvas-heading h2 { margin: 0; font-family: var(--font-serif); font-size: 21px; font-weight: 420; line-height: 1.13; letter-spacing: -.015em; }
+.task-canvas-heading > div { min-width: 0; }
+.task-canvas-heading .task-goal { overflow-wrap: anywhere; white-space: pre-line; line-height: 1.28; }
+.task-goal[data-expanded="false"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.task-goal[data-expanded="true"] { max-height: min(24dvh, 14rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.task-goal-toggle { display: inline-flex; align-items: center; gap: 3px; min-height: 32px; padding: 0; font-size: 13px; background: transparent; border: none; color: var(--ultramarine); }
+.task-goal-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.task-reconnecting { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--warning-soft); color: var(--ink); font-size: 13px; }
+@media (pointer: coarse) { .task-goal-toggle, .task-history-banner button { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .task-goal-toggle svg { transition: transform 180ms var(--task-ease-out); }
+  .task-goal[data-expanded="true"], .task-reconnecting { animation: task-panel-enter 180ms var(--task-ease-out) both; }
+}
 .task-canvas-progress { width: 90px; flex: 0 0 auto; display: grid; gap: 6px; color: var(--muted); text-align: right; font-size: 9px; }
 .task-canvas-progress strong { color: var(--ink); font-size: 14px; }
 .task-canvas-progress i { height: 3px; overflow: hidden; border-radius: 4px; background: var(--line-soft); }

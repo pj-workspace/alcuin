@@ -29,6 +29,14 @@ test("a return path keeps the original assistant only for an explicit new chat",
   assert.equal(originHref({ ...origin, threadId: "old&run=other" }), "/studio?thread=old%26run%3Dother");
 });
 
+test("a task visit stays tied to one task and returns to the original draft", () => {
+  const target = requestHref({ thread_id: "other&run=r", task_id: "plan?1" });
+  assert.equal(target, "/studio?thread=other%26run%3Dr&task=plan%3F1");
+  const raw = JSON.stringify({ target, origin });
+  assert.deepEqual(readRequestOrigin(raw, "ws", target), origin);
+  assert.equal(readRequestOrigin(raw, "ws", requestHref({ thread_id: "other&run=r", task_id: "plan" })), null);
+});
+
 test("a tab bookmark is bound to the exact destination and workspace", () => {
   const raw = JSON.stringify({ target, origin });
   assert.deepEqual(readRequestOrigin(raw, "ws", target), origin);

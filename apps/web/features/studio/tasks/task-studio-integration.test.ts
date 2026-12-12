@@ -9,8 +9,8 @@ const globals = readFileSync(new URL("../../../app/globals.css", import.meta.url
 
 test("Task surfaces are state-driven and absent from ordinary conversation DOM", () => {
   assert.match(inlineStatus, /if \(!task\) return null/);
-  assert.match(studio, /\{\(taskSession\.task \|\| hasProposal\) && <button id="canvas-tab-task"/);
-  assert.match(studio, /\{\(taskSession\.task \|\| hasProposal\) && <div id="canvas-panel-task"/);
+  assert.match(studio, /\{\(taskRoute \|\| taskSession\.task \|\| hasProposal\) && <button id="canvas-tab-task"/);
+  assert.match(studio, /\{\(taskRoute \|\| taskSession\.task \|\| hasProposal\) && <div id="canvas-panel-task"/);
   assert.match(studio, /hasProposal && !taskDestination \? <TaskProposalPanel/);
 });
 

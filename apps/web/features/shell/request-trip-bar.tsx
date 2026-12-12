@@ -1,13 +1,13 @@
 "use client";
 
-import type { PendingRequestIndex, PendingRequestItem, Thread } from "@alcuin/contracts";
+import type { PendingRequestIndex, Thread } from "@alcuin/contracts";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import Link from "next/link";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { composerDraftKey } from "@/features/studio/composer-draft-store";
 import { useI18n } from "@/shared/lib/i18n";
 import { useHasComposerDraft } from "./draft-thread-button";
-import { nextRequest, originHref, readRequestOrigin, requestHref, type RequestOrigin } from "./request-trip";
+import { nextRequest, originHref, readRequestOrigin, requestHref, type RequestOrigin, type VisitTarget } from "./request-trip";
 import { threadTitleText } from "./thread-title-model";
 import styles from "./request-trip-bar.module.css";
 
@@ -46,7 +46,7 @@ export function useRequestTrip(href: string | null, workspaceId: string | undefi
     setRestore(previous => previous?.workspaceId === workspaceId && originHref(previous) === href ? previous : null);
   }, [workspaceId, href]);
 
-  function follow(item: PendingRequestItem) {
+  const follow = useCallback((item: VisitTarget) => {
     if (!workspaceId || !href || window.location.pathname + window.location.search !== href) return;
     const target = requestHref(item);
     if (target === href) return;
@@ -62,7 +62,7 @@ export function useRequestTrip(href: string | null, workspaceId: string | undefi
         direction: input.selectionDirection, length: input.value.length };
     }
     arriving.current = { origin, target };
-  }
+  }, [agentId, current, explicitAssistant, href, threadId, workspaceId]);
 
   function dismiss() {
     arriving.current = null;
@@ -81,15 +81,15 @@ export function useRequestTrip(href: string | null, workspaceId: string | undefi
   };
 }
 
-export function RequestTripBar({ trip, index, threads }: {
-  trip: ReturnType<typeof useRequestTrip>; index: PendingRequestIndex | null; threads: Thread[];
+export function RequestTripBar({ trip, index, threads, visitingTask }: {
+  trip: ReturnType<typeof useRequestTrip>; index: PendingRequestIndex | null; threads: Thread[]; visitingTask: boolean;
 }) {
   const current = trip.current;
   const hasDraft = useHasComposerDraft(current ? draftKey(current.origin) : undefined);
   const { locale } = useI18n();
   if (!current) return null;
   const zh = locale === "zh";
-  const next = nextRequest(index?.items ?? [], current.target);
+  const next = visitingTask ? undefined : nextRequest(index?.items ?? [], current.target);
   function title(id: string | null) {
     const thread = threads.find(item => item.id === id);
     return thread ? threadTitleText(thread, locale) : "";
@@ -100,7 +100,8 @@ export function RequestTripBar({ trip, index, threads }: {
   const stay = zh ? "留在当前对话" : "Stay in this chat";
   const nextLabel = next?.kind === "approval" ? (zh ? "下一项确认" : "Next action") : (zh ? "下个问题" : "Next question");
 
-  return <nav className={styles.trip} data-request-trip="" aria-label={zh ? "等你回应" : "Waiting for you"}>
+  return <nav className={styles.trip} data-request-trip="" aria-label={visitingTask
+    ? (zh ? "查看任务" : "Viewing task") : (zh ? "等你回应" : "Waiting for you")}>
     <Link data-return-to-chat="" href={originHref(current.origin)} replace scroll={false} onNavigate={trip.back}
       title={previous || back} aria-label={previous ? back + " · " + previous : back}>
       <ArrowLeft size={16} aria-hidden />{back}{previous && <span>{previous}</span>}
