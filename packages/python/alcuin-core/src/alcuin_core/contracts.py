@@ -441,14 +441,21 @@ class CitationReference(CitationReferenceInput):
             # Private receipts are valid only as structured snapshots. They
             # must never become generally accepted source URLs.
             fields = {"kind", "thread_id", "run_id", "input_id", "question", "answered_at"}
+            updated = "original_run_id" in self.metadata
+            if updated:
+                fields.update({"original_run_id", "original_event_id"})
             if (self.metadata.keys() - {"truncated"} != fields
                     or self.metadata.get("truncated", True) is not True
                     or any(not isinstance(self.metadata[key], str) for key in fields)):
                 raise ValueError("Invalid human answer metadata")
             ids = [self.metadata[key] for key in ("thread_id", "run_id", "input_id")]
+            if updated:
+                if self.metadata["original_run_id"] == self.metadata["run_id"]:
+                    raise ValueError("An answer update must reference a different run")
+                ids.extend([self.metadata["original_run_id"], self.metadata["original_event_id"]])
             question = self.metadata["question"]
             if (any(not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value) for value in ids)
-                    or self.locator != human_answer_locator(*ids)
+                    or self.locator != human_answer_locator(*ids[:3])
                     or self.source != "human_answer" or not re.fullmatch(r"s[1-9][0-9]*", self.citation_id or "")
                     or self.retrieved_at != self.metadata["answered_at"]
                     or datetime.fromisoformat(self.retrieved_at).tzinfo is None

@@ -27,7 +27,7 @@ def history(monkeypatch):
             parts.append({"type": "answer_update", "run_id": source, "input_id": key,
                           "event_id": "event-" + key, "question": "Audience?"})
         rows.append({"id": role + run, "sequence": len(rows) + 1, "role": role,
-                     "run_id": run, "parts": parts, "status": "completed"})
+                     "run_id": run, "parts": parts, "status": "completed", "created_at": "2026-12-12T01:23:45Z"})
 
     append("source", "Draft a report")
     append("source", "Initial draft", role="assistant")
@@ -75,6 +75,15 @@ async def test_repeated_updates_replace_only_the_target_and_keep_original_order(
     assert "Do not perform or repeat external actions" in current
     assert json.loads(current.split("Current answer update:\n")[1]) == {
         "question": "Audience?", "answer": answer, "input_id": "audience", "original_request": "Draft a report",
+        "citation_id": "s1",
+    }
+    receipt, = result.selected_citation_events
+    assert receipt == {
+        "citation_id": "s1", "source": "human_answer", "label": "Audience?", "snippet": answer,
+        "locator": "answer://thread/second/audience",
+        "metadata": {"kind": "human_answer", "thread_id": "thread", "run_id": "second",
+                     "input_id": "audience", "question": "Audience?", "answered_at": rows[-1]["created_at"],
+                     "original_run_id": "source", "original_event_id": "event-audience"},
     }
     trace = ({"run_id": "second", "source_run_id": "source", "input_id": "audience"},)
     assert result.answer_updates == trace
@@ -82,6 +91,8 @@ async def test_repeated_updates_replace_only_the_target_and_keep_original_order(
     append("next", "What changed?")
     later = await compose()
     assert later.answer_updates == trace
+    assert not later.selected_citation_events
+    assert "citation_id" not in later.assembly.messages[-3].content
     assert later.assembly.messages[-1].content == "What changed?"
     assert "Effective prior answer update" in later.assembly.messages[-3].content
     text = str(later.assembly.normalized_input())
@@ -97,6 +108,7 @@ async def test_compacted_changes_survive_replay_and_new_updates_without_changing
     append("next", "What changed?")
     compacted = await compose()
     assert compacted.assembly.compaction_id
+    assert not compacted.selected_citation_events
     assert len(compacted.assembly.messages) == 1
     content = compacted.assembly.messages[-1].content
     assert content.startswith("Effective prior answer update") and content.endswith("What changed?")
@@ -122,7 +134,9 @@ async def test_budget_never_promotes_an_older_change_or_truncates_current_answer
     with pytest.raises(composition.ContextCompactionFailure):
         await compose(1000)
     current = await compose()
-    assert "甲" * 4000 in current.assembly.messages[-1].content
+    assert current.assembly.messages[-1].content.count("甲") == 4000
+    receipt, = current.selected_citation_events
+    assert receipt["snippet"] == "甲" * 1200 and receipt["metadata"]["truncated"] is True
     append("second", "Third draft", role="assistant")
     append("next", "What changed?")
     small = await compose(1000)
@@ -169,3 +183,24 @@ async def test_nested_update_uses_original_request_text_only(history):
     current = json.loads(result.assembly.messages[-1].content.split("Current answer update:\n")[1])
     assert current["original_request"] == "brief" * 240 + "… [truncated]"
     assert [ref["run_id"] for ref in result.answer_updates] == ["first", "second"]
+
+
+async def test_selecting_an_older_correction_does_not_supersede_the_effective_answer(history):
+    rows, _, append, compose = history
+    append("first", "staff", source="source")
+    old, = (await compose()).selected_citation_events
+    append("first", "Second draft", role="assistant")
+    append("second", "directors", source="source")
+    append("second", "Third draft", role="assistant")
+    append("next", "Compare with the earlier answer")
+    rows[-1]["parts"].append({
+        **old, "type": "citation_reference", "run_id": "first", "event_id": "first-event",
+        "retrieved_at": old["metadata"]["answered_at"],
+    })
+    result = await compose()
+    assert [ref["run_id"] for ref in result.answer_updates] == ["second"]
+    assert "directors" in result.assembly.messages[-3].content
+    selected, = result.selected_citation_events
+    assert selected["snippet"] == "staff" and selected["source_event_id"] == "first-event"
+    assert "never overrides the latest requirements" in result.assembly.messages[-1].content
+    assert "selected evidence" in result.assembly.system_prompt

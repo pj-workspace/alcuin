@@ -3499,6 +3499,16 @@ class SqlRepository(HumanInputStorage):
         if row["parts_json"] is None:
             return row["input"]
         parts = self._decoded_json(row["parts_json"])
+        # Other tools can also emit citations during an update. Its text is
+        # the full replacement answer, never the source question.
+        if any(isinstance(part, dict) and part.get("type") == "answer_update" for part in parts):
+            if len(parts) != 2 or parts[0] != {"type": "text", "text": row["input"]}:
+                return None
+            try:
+                target = AnswerUpdate.model_validate(parts[1])
+            except ValueError:
+                return None
+            return target.question if target.run_id != run_id else None
         return "\n".join(
             part["text"] for part in parts if isinstance(part, dict)
             and part.get("type") == "text" and isinstance(part.get("text"), str)

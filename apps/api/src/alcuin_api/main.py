@@ -1634,7 +1634,7 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_reference(
-            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+            repository, scope.workspace_id, thread_id, payload, thread_title_secrets(settings),
         )
 
     @app.post("/v1/threads/{thread_id}/citation-origin")
@@ -1644,7 +1644,7 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_origin(
-            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+            repository, scope.workspace_id, thread_id, payload, thread_title_secrets(settings),
         )
 
     @app.post("/v1/threads/{thread_id}/citation-passage")
@@ -1655,7 +1655,7 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_passage(
-            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+            repository, scope.workspace_id, thread_id, payload, thread_title_secrets(settings),
         )
 
     @app.post("/v1/threads/{thread_id}/runs", status_code=202)
@@ -1742,7 +1742,7 @@ def create_app(
                 raise HTTPException(status_code=422, detail="Do not include credentials in an answer")
             target = resolve_citation_reference(
                 repository, scope.workspace_id, thread_id, payload.updates_answer,
-                configured_secrets(settings), original_answer_only=True,
+                thread_title_secrets(settings), original_answer_only=True,
             )
             message_parts.append(AnswerUpdate(
                 run_id=target.run_id, event_id=target.event_id,
@@ -1756,7 +1756,7 @@ def create_app(
         if web_query:
             message_parts.append({"type": "web_query", "query": web_query})
         if payload.citation_references:
-            secrets = configured_secrets(settings)
+            secrets = thread_title_secrets(settings)
             message_parts.extend(
                 resolve_citation_reference(repository, scope.workspace_id, thread_id, pointer, secrets).model_dump()
                 for pointer in payload.citation_references

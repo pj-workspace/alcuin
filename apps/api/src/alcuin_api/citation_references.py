@@ -5,11 +5,13 @@ from pydantic import ValidationError
 
 from alcuin_core.contracts import (
     CONTIGUOUS_CHUNK_SCHEME,
+    AnswerUpdate,
     CitationOrigin,
     CitationOriginTaskStep,
     CitationPassage,
     CitationReference,
     CitationReferenceInput,
+    RunCreate,
     attachment_passage_locator,
     citation_locator_kind,
     citation_reference_metadata,
@@ -20,7 +22,7 @@ from alcuin_storage import ControlPlaneRepository, RuntimeRepository
 
 from .answer_update_context import ordinary_user_message
 from .document_passages import MAX_SOURCE_CHARS, citation_excerpt_offset, passage_excerpt
-from .security import contains_credentials, redact_text
+from .security import answer_update_contains_credentials, contains_credentials, redact_text
 
 _MAX_ORIGIN_HOPS = 64
 
@@ -29,7 +31,9 @@ def resolve_citation_reference(
     repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
     secrets: tuple[str | None, ...], *, original_answer_only: bool = False,
 ) -> CitationReference:
-    reference, hops = _walk_references(repository, workspace_id, thread_id, pointer, secrets, selected=True)
+    reference, hops = _walk_references(
+        repository, workspace_id, thread_id, pointer, secrets, selected=True, original_answer_only=original_answer_only,
+    )
     if original_answer_only:
         if hops or reference.metadata.get("kind") != "human_answer":
             raise _unavailable()
@@ -50,24 +54,44 @@ def restore_updated_receipts(
 ) -> None:
     """Keep recent changes traceable when their original question is outside the 50-turn preview."""
     older: dict[tuple[str, str], str] = {}
+    updates: dict[str, dict] = {}
     for message in reversed(messages):
         if message["role"] != "user":
             continue
         for part in message["parts"]:
             if part["type"] == "answer_update" and part["run_id"] not in recent:
-                older[part["run_id"], part["input_id"]] = part["event_id"]
+                older.setdefault((part["run_id"], part["input_id"]), part["event_id"])
+                if message["run_id"] not in recent and len(updates) < 8:
+                    updates[message["run_id"]] = part
         if len(older) >= 8:
             break
     if not older:
         return
     ids = list(dict.fromkeys(run_id for run_id, _ in older))
     extra_inputs = repository.list_thread_input_events(workspace_id, thread_id, ids)
-    extra_citations = repository.list_thread_citation_events(workspace_id, thread_id, ids)
+    extra_citations = repository.list_thread_citation_events(workspace_id, thread_id, ids + list(updates))
     for (run_id, input_id), event_id in older.items():
         pair = [e for e in extra_inputs if e["run_id"] == run_id and e["payload"].get("input_id") == input_id]
         matches = [e for e in extra_citations if e["run_id"] == run_id and e["id"] == event_id]
         if len(pair) == 2 and len(matches) == 1 and len(inputs) <= 398 and len(citations) < 6400:
             inputs.extend(pair)
+            citations.extend(matches)
+    for run_id, part in updates.items():
+        if len(citations) >= 6400:
+            break
+        matches = []
+        for event in extra_citations:
+            if event["run_id"] != run_id:
+                continue
+            payload = event["payload"]
+            metadata = payload.get("metadata")
+            if (isinstance(metadata, dict) and metadata.get("kind") == "human_answer"
+                    and metadata.get("run_id") == run_id and metadata.get("input_id") == part["input_id"]
+                    and metadata.get("original_run_id") == part["run_id"]
+                    and metadata.get("original_event_id") == part["event_id"]
+                    and "source_run_id" not in payload and "source_event_id" not in payload):
+                matches.append(event)
+        if len(matches) == 1:
             citations.extend(matches)
 
 
@@ -121,6 +145,9 @@ def resolve_citation_origin(
     secrets: tuple[str | None, ...],
 ) -> CitationOrigin:
     reference, hops = _walk_references(repository, workspace_id, thread_id, pointer, secrets)
+    if "original_run_id" in reference.metadata:
+        # The update run's input is the full answer, not the question.
+        return CitationOrigin(reference=reference, question=reference.metadata["question"], hops=hops)
     step = repository.get_thread_run_task_step(workspace_id, thread_id, reference.run_id)
     if step:
         return CitationOrigin(
@@ -135,6 +162,34 @@ def resolve_citation_origin(
     return CitationOrigin(reference=reference, question=redact_text(question, secrets), hops=hops)
 
 
+def _updated_receipt(
+    repository: RuntimeRepository, workspace_id: str, thread_id: str, run_id: str,
+    input_id: str, citation_id: str, locator: str, secrets: tuple[str | None, ...],
+) -> dict:
+    receipt = repository.get_thread_answer_update(workspace_id, thread_id, run_id, input_id, citation_id, locator)
+    if not receipt:
+        raise _unavailable()
+    parts, answer = receipt["parts"], receipt["answer"]
+    if not isinstance(parts, list) or len(parts) != 2 or parts[0] != {"type": "text", "text": answer}:
+        raise _unavailable()
+    try:
+        target = AnswerUpdate.model_validate(parts[1])
+        pointer = CitationReferenceInput(run_id=target.run_id, event_id=target.event_id)
+        request = RunCreate(input=answer, updates_answer=pointer)
+    except ValidationError as exc:
+        raise _unavailable() from exc
+    if (target.model_dump() != parts[1] or target.run_id == run_id or target.input_id != input_id
+            or request.input != answer or answer_update_contains_credentials(answer, secrets)):
+        raise _unavailable()
+    original = resolve_citation_reference(
+        repository, workspace_id, thread_id, pointer, secrets, original_answer_only=True,
+    )
+    if original.metadata["input_id"] != input_id or original.metadata["question"] != target.question:
+        raise _unavailable()
+    return {**receipt, "question": target.question, "original_run_id": target.run_id,
+            "original_event_id": target.event_id}
+
+
 def _answer_reference(
     repository: RuntimeRepository, workspace_id: str, thread_id: str,
     chain: list[tuple[CitationReferenceInput, dict]], secrets: tuple[str | None, ...], selected: bool,
@@ -146,16 +201,25 @@ def _answer_reference(
     locator = payload.get("locator")
     if not all(isinstance(value, str) and value for value in (input_id, citation_id, locator)):
         raise _unavailable()
-    receipt = repository.get_thread_answer_receipt(
-        workspace_id, thread_id, origin.run_id, input_id, citation_id, locator,
-    )
+    updated = "original_run_id" in metadata
+    if updated:
+        receipt = _updated_receipt(
+            repository, workspace_id, thread_id, origin.run_id, input_id, citation_id, locator, secrets,
+        )
+    else:
+        receipt = repository.get_thread_answer_receipt(
+            workspace_id, thread_id, origin.run_id, input_id, citation_id, locator,
+        )
     if not receipt:
         raise _unavailable()
     question, answer, answered_at = receipt["question"], receipt["answer"], receipt["answered_at"]
     # Inspect the full answer before clipping, including credentials split at the boundary.
     expected = {"kind": "human_answer", "thread_id": thread_id, "run_id": origin.run_id,
                 "input_id": input_id, "question": question, "answered_at": answered_at}
-    if any(contains_credentials(value, secrets) for value in (answer, locator, *expected.values())):
+    if updated:
+        expected.update(original_run_id=receipt["original_run_id"], original_event_id=receipt["original_event_id"])
+    if any(not isinstance(value, str) or contains_credentials(value, secrets)
+           for value in (answer, locator, *expected.values())):
         raise _unavailable()
     if len(answer) > 1200:
         expected["truncated"] = True
@@ -177,7 +241,7 @@ def _answer_reference(
             original = reference
             recorded.pop("retrieved_at")
             # Original events written before explicit reuse omitted the truncation flag.
-            if "truncated" not in metadata:
+            if not updated and "truncated" not in metadata:
                 recorded["metadata"].pop("truncated", None)
         else:
             if not repository.has_thread_answer_reference(
@@ -193,7 +257,7 @@ def _answer_reference(
 
 def _walk_references(
     repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
-    secrets: tuple[str | None, ...], *, selected: bool = False,
+    secrets: tuple[str | None, ...], *, selected: bool = False, original_answer_only: bool = False,
 ) -> tuple[CitationReference, int]:
     answers: list[tuple[CitationReferenceInput, dict]] = []
     seen: set[tuple[str, str]] = set()
@@ -210,6 +274,9 @@ def _walk_references(
         metadata = payload.get("metadata")
         original = "source_run_id" not in payload and "source_event_id" not in payload
         if isinstance(metadata, dict) and metadata.get("kind") == "human_answer":
+            # Do not follow nested updates, even if a stored pointer is cyclic.
+            if original_answer_only and (not original or "original_run_id" in metadata):
+                raise _unavailable()
             if expected is not None or "tool" in payload or "call_id" in payload:
                 raise _unavailable()
             answers.append((pointer, payload))

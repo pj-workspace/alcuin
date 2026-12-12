@@ -198,6 +198,31 @@ class HumanInputStorage:
              reference["run_id"], reference["event_id"]),
         ) is not None
 
+    def get_thread_answer_update(
+        self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
+    ) -> dict | None:
+        """An accepted user message is durable even if its assistant reply fails."""
+        rows = self._all(
+            """SELECT m.parts_json, m.created_at, m.status, r.input FROM runs r
+            JOIN messages m ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+              AND m.run_id = r.id AND m.role = 'user'
+            WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ?
+              AND NOT EXISTS (SELECT 1 FROM task_run_links t
+                              WHERE t.workspace_id = r.workspace_id AND t.run_id = r.id)
+              AND 1 = (SELECT count(*) FROM events e
+                       WHERE e.workspace_id = r.workspace_id AND e.run_id = r.id
+                         AND e.type = 'citation.created'
+                         AND (e.payload_json::jsonb->>'citation_id' = ?
+                              OR e.payload_json::jsonb->>'locator' = ?
+                              OR e.payload_json::jsonb->'metadata'->>'input_id' = ?))
+            LIMIT 2""",
+            (workspace_id, thread_id, run_id, citation_id, locator, input_id),
+        )
+        if len(rows) != 1 or rows[0]["status"] != "completed":
+            return None
+        row = rows[0]
+        return {"parts": json.loads(row["parts_json"]), "answer": row["input"], "answered_at": row["created_at"]}
+
     def get_thread_answer_receipt(
         self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
     ) -> dict | None:

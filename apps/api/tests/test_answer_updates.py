@@ -142,21 +142,32 @@ def test_older_original_question_survives_recent_history_cutoff():
         base = f"/v1/threads/{thread}"
         store = client.app.state.store
         version = store.get_thread("ws_demo", thread)["agent_version_id"]
-        for _ in range(50):
-            run = store.create_run_with_messages(
-                "ws_demo", thread, version, "Later", [{"type": "text", "text": "Later"}], 2,
-            )
-            store.complete_run_with_assistant_message(
-                "ws_demo", run["id"], [{"type": "text", "text": "OK"}], estimated_tokens=1,
-            )
+
+        def advance_history():
+            for _ in range(50):
+                run = store.create_run_with_messages(
+                    "ws_demo", thread, version, "Later", [{"type": "text", "text": "Later"}], 2,
+                )
+                store.complete_run_with_assistant_message(
+                    "ws_demo", run["id"], [{"type": "text", "text": "OK"}], estimated_tokens=1,
+                )
+
+        advance_history()
         assert client.get(base, headers=HEADERS).json()["input_events"] == []
         pointer = {"run_id": source, "event_id": _citation(events)["id"]}
         accepted = client.post(base + "/runs", headers=HEADERS, json={
             "input": "follow-up for a different audience", "updates_answer": pointer,
         })
         assert accepted.status_code == 202
-        assert _wait_for_run(client, accepted.json()["id"], HEADERS)["status"] == "completed"
+        done = _wait_for_run(client, accepted.json()["id"], HEADERS)
+        assert done["status"] == "completed"
+        update = _citation(done["events"])
         detail = client.get(base, headers=HEADERS).json()
         assert [event["type"] for event in detail["input_events"]] == ["input.required", "input.answered"]
         assert detail["input_events"][-1]["id"] == receipt["id"]
-        assert [event["id"] for event in detail["citation_events"]] == [pointer["event_id"]]
+        expected = {pointer["event_id"], update["id"]}
+        assert {event["id"] for event in detail["citation_events"]} == expected
+        advance_history()
+        older = client.get(base, headers=HEADERS).json()
+        assert older["input_events"] == detail["input_events"]
+        assert {event["id"] for event in older["citation_events"]} == expected

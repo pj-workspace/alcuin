@@ -334,6 +334,10 @@ class RuntimeRepository(
         self, workspace_id: str, thread_id: str, run_id: str, citation_id: str, reference: dict,
     ) -> bool: ...
 
+    def get_thread_answer_update(
+        self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
+    ) -> Record | None: ...
+
     def get_thread_answer_receipt(
         self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
     ) -> Record | None: ...

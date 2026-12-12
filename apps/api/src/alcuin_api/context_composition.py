@@ -459,7 +459,9 @@ class RunContextComposer:
             None,
         )
         current_parts = (current_record or {}).get("parts") or []
-        selected = RunCitationRegistry(str(run["id"]), events=web_events).register_references(current_parts)
+        registry = RunCitationRegistry(str(run["id"]), events=web_events)
+        selected = registry.register_references(current_parts)
+        selected_events = selected.citation_events
         customization_prompt = next(
             (message.content for message in reversed(messages) if message.id == current_message_id), ""
         )
@@ -629,7 +631,19 @@ class RunContextComposer:
             for row in stored_records if row["id"] in visible_parts
         }
         if current_update:
-            projected[current_message_id] = current_update.render(current=True)
+            # Only this turn mints evidence. Reuse its ID alongside the full
+            # answer so the bounded receipt does not consume the budget twice.
+            if not current_record or current_update.message_id != current_message_id:
+                raise ValueError("Missing clarification update message")
+            target = current_update.target
+            receipt = registry.register_human_answer(
+                thread_id=str(thread["id"]), input_id=target.input_id, question=target.question,
+                answer=current_update.answer, answered_at=current_record["created_at"], original=target,
+            )
+            if not receipt.citation_events:
+                raise ValueError("Cannot register clarification update evidence")
+            selected_events += receipt.citation_events
+            projected[current_message_id] = current_update.render(citation_id=receipt.citation_events[0]["citation_id"])
 
         def assemble(
             selected: CompactionRecord | None, corrected: dict[str, str] | None = None,
@@ -811,7 +825,7 @@ class RunContextComposer:
         for update in reversed(tuple(updates.values())[-8:]):
             if update is current_update:
                 continue
-            historical = update.render(current=False)
+            historical = update.render()
             if update.message_id in visible:
                 target_id = update.message_id
                 content = visible[target_id].replace(OMITTED_UPDATE, historical, 1)
@@ -857,7 +871,7 @@ class RunContextComposer:
             approval_corrections=approval_corrections,
             answer_updates=tuple(answer_updates),
             lifecycle_events=tuple(lifecycle),
-            selected_citation_events=selected.citation_events,
+            selected_citation_events=selected_events,
             revised_source_run_id=revised_source_run_id,
             customization_snapshot_sha256=(
                 str(snapshot_record.get("snapshot_sha256"))

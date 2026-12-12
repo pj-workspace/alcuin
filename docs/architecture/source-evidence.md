@@ -194,3 +194,30 @@ checks each pointer against the accepted message and original receipt
 before showing the text. The recent 50-turn history projection can also
 restore up to eight older original receipts within its existing size limits.
 Unavailable records are identified explicitly.
+
+### Quoting an updated answer
+
+A change can be cited independently of the initial answer. The update Run
+registers its own `human_answer` citation and includes the local citation ID
+with the current change in model context. Its locator uses the update Run ID
+and the original input ID. The metadata adds `original_run_id` and
+`original_event_id` together. The timestamp is the creation time of the
+accepted user message. Replaying historical context does not mint citations.
+
+Preview, source navigation and selection verify the exact update message,
+its unique citation and the original answered receipt within the same
+workspace and thread. The credential check covers the full answer before the
+1,200-character excerpt is taken. The origin returns the original question
+even when a separate tool produced the citation during an update. An update
+or a re-citation cannot itself be the target of `updates_answer`.
+
+Studio keeps selected sources in their original order. A correction does
+not rewrite a draft or a sent question. When both receipts are available,
+the user can select both to compare them or choose **Use latest answer**.
+Replacement rechecks the preview and replaces just that selection, including
+when all four slots are full. A failed check leaves the old selection intact.
+If the latest accepted change lacks a matching source event, Studio keeps
+the link to the change and offers no shortcut to an older change as latest.
+Following a citation to an update focuses the exact user message that
+supplied it, even after later changes. Quoting an earlier answer supplies
+historical evidence and grants no permission to act.

@@ -4,6 +4,7 @@ import json
 
 import pytest
 from alcuin_api.evidence import RunCitationRegistry
+from alcuin_core.contracts import AnswerUpdate
 from alcuin_core.tools import ToolCitation, ToolResult
 
 
@@ -356,3 +357,31 @@ def test_human_answer_identity_and_original_text_survive_registry_replay():
         spoof = ToolCitation(label="Claim", source="tool", locator=locator, snippet="No", metadata=metadata)
         result = _register(resumed, spoof)
         assert not result.citation_events and not json.loads(result.model_content)["evidence"]
+
+
+def test_original_and_corrected_snapshots_share_an_input_but_get_distinct_local_ids():
+    target = AnswerUpdate(run_id="first", event_id="event1", input_id="input", question="Audience?")
+    args = dict(thread_id="thread", input_id=target.input_id, question=target.question)
+    parts = []
+    for run_id, event_id, answer, original, time in (
+        ("first", "event1", "Staff", None, "2026-12-12T00:00:00Z"),
+        ("second", "event2", "Visitors", target, "2026-12-12T00:01:00Z"),
+    ):
+        receipt, = RunCitationRegistry(run_id).register_human_answer(
+            **args, answer=answer, original=original, answered_at=time,
+        ).citation_events
+        parts.append({**receipt, "type": "citation_reference", "run_id": run_id,
+                      "event_id": event_id, "retrieved_at": time})
+    registry = RunCitationRegistry("later")
+    _register(registry, _citation("https://example.com"))
+    result = registry.register_references(parts)
+    model = json.loads(result.model_content.split("JSON:\n")[1])
+    assert "at that time" in model["evidence_notice"]
+    assert "never overrides the latest requirements" in model["evidence_notice"]
+    assert "permission for external actions" in model["evidence_notice"]
+    assert [(e["citation_id"], e["snippet"]) for e in model["evidence"]] == [("s2", "Staff"), ("s3", "Visitors")]
+    assert [e["metadata"] for e in model["evidence"]] == [p["metadata"] for p in parts]
+    replay = RunCitationRegistry("later", events=[
+        {"run_id": "later", "type": "citation.created", "payload": e} for e in result.citation_events
+    ]).register_references(parts)
+    assert not replay.citation_events and replay.model_content == result.model_content

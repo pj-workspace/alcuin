@@ -156,3 +156,24 @@ def test_answer_context_updates_can_coexist_with_approval_corrections():
             ThreadDetail.model_validate({**detail, "correction_context_events": [
                 {**event, "payload": {**payload, "answer_updates": refs}},
             ]})
+
+
+def test_updated_answer_requires_a_complete_distinct_original_pointer():
+    from alcuin_core.contracts import CitationReference
+
+    metadata = {"kind": "human_answer", "thread_id": "thread", "run_id": "update", "input_id": "input",
+                "question": "Audience?", "answered_at": "2026-12-12T12:00:00Z"}
+    snapshot = {
+        "type": "citation_reference", "run_id": "quote", "event_id": "event", "citation_id": "s1",
+        "source": "human_answer", "label": "Audience?", "locator": "answer://thread/update/input",
+        "snippet": "Management", "retrieved_at": metadata["answered_at"], "metadata": metadata,
+    }
+    CitationReference.model_validate(snapshot)
+    original = {"original_run_id": "source", "original_event_id": "original"}
+    CitationReference.model_validate({**snapshot, "metadata": {**metadata, **original}})
+    for change in [
+        {"original_run_id": "source"}, {"original_event_id": "original"},
+        {**original, "original_run_id": "update"}, {**original, "original_event_id": "bad/id"},
+    ]:
+        with pytest.raises(ValidationError):
+            CitationReference.model_validate({**snapshot, "metadata": {**metadata, **change}})
