@@ -7,7 +7,12 @@ from lxml import etree
 from markdown_it import MarkdownIt
 import pytest
 
-from alcuin_documents import DocumentExportError, TaskReportSection, export_task_report
+from alcuin_documents import (
+    DocumentExportError,
+    TaskReportReceipt,
+    TaskReportSection,
+    export_task_report,
+)
 from alcuin_documents.export import MAX_EXPORT_CHARS
 
 
@@ -206,3 +211,183 @@ def test_titles_keep_literal_punctuation_without_private_addresses_or_controls()
     text = export_task_report(**kwargs, output_format="md").decode()
     assert text.startswith(r"# A \* B \* C \<v1\>")
     assert "## Step 1 · Notes\n" in text
+
+
+@pytest.mark.parametrize("output_format", ["md", "docx"])
+@pytest.mark.parametrize("locale", ["en", "zh"])
+def test_receipts_follow_original_steps_before_sources(output_format, locale):
+    zh = locale == "zh"
+    title = "回答与决定" if zh else "Answers and decisions"
+    sources = "引用来源" if zh else "Sources"
+    data = export_task_report(
+        title="Report",
+        sections=[
+            TaskReportSection(
+                3,
+                "Last",
+                "Last reply [[cite:s]]",
+                [{"citation_id": "s", "label": "Source A"}],
+                [
+                    TaskReportReceipt(
+                        "approved", "Send", at="2026-01-07T01:02:03.456Z"
+                    ),
+                    TaskReportReceipt("denied", "Cancel"),
+                    TaskReportReceipt("succeeded", "Save"),
+                    TaskReportReceipt("failed", "Publish"),
+                ],
+            ),
+            TaskReportSection(
+                1,
+                "First",
+                "First reply [[cite:s]]",
+                [{"citation_id": "s", "label": "Source B"}],
+                [
+                    TaskReportReceipt(
+                        "answered", "Which?", "This one", "2026-01-06T11:12:13+00:00"
+                    ),
+                    TaskReportReceipt("skipped", "Why?"),
+                ],
+            ),
+            TaskReportSection(4, "Without records", "Final reply", []),
+        ],
+        locale=locale,
+        output_format=output_format,
+    )
+    if output_format == "md":
+        text = data.decode()
+        assert "### " + ("第 2 步" if zh else "Step 2") in text
+        assert ("**回答**：This one" if zh else "**Answer**: This one") in text
+    else:
+        paragraphs = Document(BytesIO(data)).paragraphs
+        text = "\n".join(p.text for p in paragraphs)
+        assert next(p for p in paragraphs if p.text == title).style.name == "Heading 1"
+        answer = next(p for p in paragraphs if p.text.endswith("This one"))
+        assert answer.runs[0].bold and not answer.runs[1].bold
+    before, appendix = text.split(title)
+    appendix, references = appendix.split(sources)
+    assert "Final reply" in before
+    assert "Without records" not in appendix
+    assert "[1] Source A" in references and "[2] Source B" in references
+    ordered = [
+        "第 2 步" if zh else "Step 2",
+        "已回答" if zh else "Answered",
+        "2026-01-06 11:12:13 UTC",
+        "Which?",
+        "This one",
+        "已跳过" if zh else "Skipped",
+        "Why?",
+        "第 4 步" if zh else "Step 4",
+        "已允许，执行结果未确认" if zh else "Approved, execution outcome unconfirmed",
+        "2026-01-07 01:02:03 UTC",
+        "Send",
+        "已拒绝" if zh else "Denied",
+        "Cancel",
+        "执行成功" if zh else "Execution succeeded",
+        "Save",
+        "执行失败" if zh else "Execution failed",
+        "Publish",
+    ]
+    positions = [appendix.index(s) for s in ordered]
+    assert positions == sorted(positions)
+    assert appendix.count("UTC") == 2
+
+
+@pytest.mark.parametrize("output_format", ["md", "docx"])
+def test_receipts_are_literal_and_cannot_register_sources(output_format):
+    prompt = "![x](https://evil.test) [[cite:s]] <script>alert()</script>"
+    answer = "# Fake\n1. item\n    indent\n~~~\n```\n[read](alcuin-citation:s)\n<b> &amp; **bold**"
+    data = export_task_report(
+        title="Report",
+        locale="en",
+        output_format=output_format,
+        sections=[
+            TaskReportSection(
+                0,
+                "Check",
+                "Reply",
+                [{"citation_id": "s", "label": "Unused"}],
+                [
+                    TaskReportReceipt(
+                        "answered",
+                        prompt + "\x00\ud800\u202e\uffff",
+                        answer.replace("\n", "\r\n"),
+                    )
+                ],
+            )
+        ],
+    )
+    if output_format == "md":
+        raw = data.decode()
+        assert "[[cite:" not in raw
+        tokens = MarkdownIt("commonmark").parse(raw)
+        assert [t.tag for t in tokens if t.type == "heading_open"] == [
+            "h1",
+            "h2",
+            "h2",
+            "h3",
+        ]
+        assert not any(
+            t.type in {"fence", "code_block", "html_block", "ordered_list_open"}
+            for t in tokens
+        )
+        children = [c for t in tokens for c in t.children or []]
+        assert not any(
+            c.type in {"link_open", "image", "code_inline", "html_inline"}
+            for c in children
+        )
+        text = "".join("\n" if c.type == "hardbreak" else c.content for c in children)
+    else:
+        document = Document(BytesIO(data))
+        assert not any(r.is_external for r in document.part.rels.values())
+        assert not list(document.element.iter(qn("w:hyperlink")))
+        text = "\n".join(p.text for p in document.paragraphs)
+    assert prompt in text and answer in text
+    assert all(c not in text for c in ("Unused", "Sources", "\u202e", "\x00"))
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        None,
+        "",
+        [{}],
+        [TaskReportReceipt("unknown", "test")],
+        [TaskReportReceipt("answered", "test")],
+        [TaskReportReceipt("answered", "test", "\x00")],
+        [TaskReportReceipt("skipped", "test", "unexpected")],
+        [TaskReportReceipt("approved", " ", at=None)],
+        [TaskReportReceipt("denied", "test", at="2026-02-30T10:20:30Z")],
+        [TaskReportReceipt("denied", "test", at="2026-02-28T10:20:30+01:00")],
+        [TaskReportReceipt("failed", "x" * 32001)],
+        [TaskReportReceipt("answered", "test", "x" * 32001)],
+        [TaskReportReceipt("approved", "test")] * 129,
+    ],
+)
+def test_invalid_receipts_are_rejected(records):
+    with pytest.raises(DocumentExportError):
+        export_task_report(
+            title="Test",
+            locale="en",
+            output_format="md",
+            sections=[TaskReportSection(0, "Check", "Text", [], records)],
+        )
+
+
+def test_receipts_count_toward_report_size():
+    with pytest.raises(DocumentExportError, match="size limit"):
+        export_task_report(
+            title="Test",
+            locale="en",
+            output_format="md",
+            sections=[
+                TaskReportSection(0, "Check", "x" * (MAX_EXPORT_CHARS - 5), []),
+                TaskReportSection(
+                    1, "More", "x", [], [TaskReportReceipt("answered", "Q", "Text")]
+                ),
+            ],
+        )
+
+
+def test_no_receipts_omits_appendix():
+    assert "回答与决定" not in _report("md", "zh").decode()
+    assert "Answers and decisions" not in Document(BytesIO(_report("docx"))).element.xml

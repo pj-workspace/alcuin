@@ -17,9 +17,10 @@ from .export import (
     export_artifact_markdown,
     without_citation_markers,
 )
-from .report import TaskReportSection, export_task_report
+from .report import TaskReportReceipt, TaskReportSection, export_task_report
 
 __all__ = [
+    "TaskReportReceipt",
     "TaskReportSection",
     "export_task_report",
     "DOCX_MEDIA_TYPE",
