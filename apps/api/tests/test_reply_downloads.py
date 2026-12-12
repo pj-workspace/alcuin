@@ -96,9 +96,14 @@ def test_reply_downloads_use_saved_text_and_current_run_sources():
             "citation_id": "answer", "label": "private question", "locator": "answer://private/run/input",
             "metadata": {"kind": "human_answer"}, "snippet": "private clarification",
         })
+        store.append_event(workspace, run_id, "citation.created", {
+            "citation_id": "quoted", "source": "answer_quote", "label": "private quote title",
+            "locator": "conversation://answer-quote/private/run/input", "metadata": {"kind": "answer_quote"},
+            "snippet": "private selection",
+        })
         store.finalize_run_with_assistant_message(workspace, run_id, "completed", [
             {"type": "text", "text": "# 报告，第一版！\n\nEvidence "},
-            {"type": "text", "text": "[[cite:used]] and [[cite:prior]] and [[cite:answer]]. Code `[[cite:unused]]`."},
+            {"type": "text", "text": "[[cite:used]] and [[cite:prior]] and [[cite:answer]] with [[cite:quoted]]. Code `[[cite:unused]]`."},
             {"type": "attachment", "name": "private attachment"},
         ], estimated_tokens=12)
         for extension in ("md", "docx"):
@@ -109,6 +114,7 @@ def test_reply_downloads_use_saved_text_and_current_run_sources():
             body = response.text if extension == "md" else "\n".join(p.text for p in Document(BytesIO(response.content)).paragraphs)
             assert "Evidence" in body and "used source" in body and "[[cite:unused]]" in body
             assert "Earlier conversation" in body and "[4] 已确认的回答" in body
+            assert "[5] 回答时引用的 AI 回复" in body and "conversation://" not in body
             assert "unused source" not in body and "private" not in body
         now = int(time.time())
         token = issue_embed_token(EmbedClaims(

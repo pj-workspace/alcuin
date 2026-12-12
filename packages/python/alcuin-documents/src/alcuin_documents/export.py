@@ -150,8 +150,7 @@ def _rewrite_markdown_markers(
 
         parser.inline.ruler.at("link", capture_link(link))
         parser.inline.ruler.at("autolink", capture_link(autolink))
-        if standalone_links:
-            parser.inline.ruler.at("image", capture_link(image))
+        parser.inline.ruler.at("image", capture_link(image))
         parser.inline.ruler.at("alcuin_citation", capture)
         parser.inline.tokenize(state)
         parts: list[str] = []
@@ -229,8 +228,9 @@ def _markdown_sources(registry: _Citations, chinese: bool) -> str:
     include_excerpts = registry.has_used_reference()
     for identifier in registry.used_ids():
         record = registry.records[identifier]
-        if _is_answer(record):
-            references.append(f"- [{registry.numbers[identifier]}] " + ("已确认的回答" if chinese else "Confirmed answer"))
+        private_label = _private_source_label(record, chinese)
+        if private_label:
+            references.append(f"- [{registry.numbers[identifier]}] {private_label}")
             continue
         label = _escape(record.get("label") or record.get("title") or identifier)
         quoted_source = _is_attachment(record) or _is_conversation(record) or _is_knowledge(record)
@@ -263,11 +263,18 @@ def _quoted_excerpt_line(line: str) -> str:
     return re.sub(r"^[ \t]+|[ \t]+$", lambda m: "".join(f"&#{ord(c)};" for c in m[0]), text)
 
 
-def _is_answer(record: Mapping[str, Any]) -> bool:
+def _private_source_label(record: Mapping[str, Any], chinese: bool) -> str | None:
     metadata = record.get("metadata")
     locator = str(record.get("locator") or record.get("url") or "")
-    return (isinstance(metadata, Mapping) and metadata.get("kind") == "human_answer"
-            or locator.lower().startswith("answer:"))
+    kind = metadata.get("kind") if isinstance(metadata, Mapping) else None
+    # A damaged snapshot must never turn a quoted AI reply into a user
+    # confirmation, an exportable conversation excerpt, or a public URL.
+    if (record.get("source") == "answer_quote" or kind == "answer_quote"
+            or locator.lower().startswith("conversation://answer-quote/")):
+        return "回答时引用的 AI 回复" if chinese else "AI reply quoted with the answer"
+    if kind == "human_answer" or locator.lower().startswith("answer:"):
+        return "已确认的回答" if chinese else "Confirmed answer"
+    return None
 
 
 def _is_attachment(record: Mapping[str, Any]) -> bool:
@@ -301,7 +308,7 @@ def _is_knowledge(record: Mapping[str, Any]) -> bool:
 
 
 def _source_url(record: Mapping[str, Any]) -> str | None:
-    if _is_answer(record) or _is_attachment(record) or _is_conversation(record):
+    if _private_source_label(record, chinese=False) or _is_attachment(record) or _is_conversation(record):
         return None
     locator = record.get("locator") or record.get("url")
     if _is_knowledge(record):
@@ -584,7 +591,8 @@ class _Citations:
         for identifier in self.used_ids():
             number = self.numbers[identifier]
             record = self.records[identifier]
-            label = str(
+            private_label = _private_source_label(record, chinese)
+            label = private_label or str(
                 record.get("label")
                 or record.get("title")
                 or record.get("source")
@@ -595,13 +603,11 @@ class _Citations:
             start.set(qn("w:id"), str(number))
             start.set(qn("w:name"), f"AlcuinSource_{number}")
             paragraph._p.append(start)
-            if _is_answer(record):
-                label = "已确认的回答" if chinese else "Confirmed answer"
             _add_text(paragraph, f"[{number}] {label}")
             end = OxmlElement("w:bookmarkEnd")
             end.set(qn("w:id"), str(number))
             paragraph._p.append(end)
-            if _is_answer(record):
+            if private_label:
                 continue
             quoted_source = _is_attachment(record) or _is_conversation(record) or _is_knowledge(record)
             details = _source_details(record, chinese, self.locale)
@@ -653,7 +659,15 @@ def _inline(
             paragraph.add_run().add_break()
         elif token.type == "image":
             # Preserve the description as editable text; never fetch remote media.
-            _add_text(paragraph, f"[Image: {token.content}]", italic=True)
+            src = token.attrGet("src") or ""
+            if src.lower().startswith((*_CITATION_LINKS, *_PRIVATE_LOCATORS)):
+                identifier = citations.link_id(src)
+                if identifier:
+                    citations.word_marker(paragraph, identifier)
+                else:
+                    _add_text(paragraph, citations.unresolved_locator(src))
+            else:
+                _add_text(paragraph, f"[Image: {token.content}]", italic=True)
         elif token.type in {"text", "code_inline", "html_inline"}:
             text = token.content
             if href is not None:

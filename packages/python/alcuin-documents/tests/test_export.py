@@ -557,3 +557,34 @@ def test_partial_selection_preserves_markdown_context(example):
 
     start = example.index("[[cite:s]]")
     assert citation_markers_in_range(example, start, start + len("[[cite:s]]")) == []
+
+
+@pytest.mark.parametrize("locale,label", [
+    ("en", "AI reply quoted with the answer"),
+    ("zh", "回答时引用的 AI 回复"),
+])
+@pytest.mark.parametrize("source,kind,locator", [
+    ("answer_quote", "answer_quote", "conversation://answer-quote/private%2Fthread/private-run/private-input"),
+    ("answer_quote", "knowledge", "https://private.example"),
+    ("other", "answer_quote", "https://private.example"),
+    ("other", "human_answer", "conversation://answer-quote/private%2Fthread/private-run/private-input"),
+])
+def test_answer_quote_only_exports_ai_attribution(locale, label, source, kind, locator):
+    citations = [{
+        "citation_id": "s1", "source": source, "locator": locator, "label": "private label",
+        "snippet": "private excerpt", "retrieved_at": "private date",
+        "metadata": {"kind": kind, "thread_id": "private/thread", "run_id": "private-run",
+                     "input_id": "private-input", "role": "user", "source_uri": "https://private.example"},
+        "source_run_id": "private-run", "source_event_id": "private-event",
+    }]
+    content = "Claim [[cite:s1]] [private link](alcuin-citation:s1)"
+    if locator.startswith("conversation:"):
+        content += f" [private label]({locator}) ![private image]({locator})"
+    markdown = export_artifact_markdown(content, citations=citations, locale=locale)
+    docx = export_artifact_docx(title="Claim", content=content, media_type="text/markdown",
+                                citations=citations, locale=locale)
+    with ZipFile(BytesIO(docx)) as archive:
+        xml = archive.read("word/document.xml").decode() + archive.read("word/_rels/document.xml.rels").decode()
+    for result in (markdown, xml):
+        assert result.count(f"[1] {label}") == 1
+        assert all(value not in result for value in ("private", "conversation://", "Confirmed answer", "已确认的回答"))

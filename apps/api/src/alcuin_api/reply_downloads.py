@@ -41,7 +41,8 @@ def public_reply_sources(citations: Sequence[Mapping[str, Any]]) -> list[Mapping
     for citation in citations:
         metadata = citation.get("metadata")
         locator = str(citation.get("locator") or citation.get("url") or "")
-        if ((isinstance(metadata, Mapping) and metadata.get("kind") in ("conversation_message", "human_answer"))
+        if (citation.get("source") == "answer_quote"
+                or (isinstance(metadata, Mapping) and metadata.get("kind") in ("conversation_message", "human_answer", "answer_quote"))
                 or locator.lower().startswith(("conversation:", "answer:"))) and "snippet" in citation:
             citation = dict(citation)
             excerpt = citation.pop("snippet")

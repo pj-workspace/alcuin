@@ -312,3 +312,19 @@ test("a partial legacy marker cannot silently widen a selection in the review ed
     assert.equal(result.text.slice(result.initialStart, result.initialEnd), visible);
   }
 });
+
+test("a quoted AI reply copies and previews as a private attribution even with conflicting source fields", () => {
+  const locator = "conversation://answer-quote/private%2Fthread/private-run/private-input";
+  const sources = [{ ...webSources[0], kind: "answer_quote" as const, locator,
+    title: "private title", publisher: "private publisher", snippet: "private excerpt",
+    url: "https://private.example", pageNumber: 7, retrievedAt: "private time", reused: true }];
+  const content = `[[cite:s1]] [private label](${locator}) [private label](alcuin-citation:s1)`;
+  assert.equal(portableCitationMarkdown(content, sources),
+    "(source 1) (source 1) (source 1)\n\n---\n\nSources\n\nSource 1: AI reply quoted with the answer");
+  assert.deepEqual(stepReportPreview(content, sources, true), {
+    markdown: "\\[1\\] \\[1\\] \\[1\\]",
+    cited: [{ title: "回答时引用的 AI 回复", detail: "", url: null }],
+  });
+  assert.equal(portableCitationMarkdown(`[private label](${locator}) ![private image](${locator})`, []),
+    "(unverified source) (unverified source)");
+});
