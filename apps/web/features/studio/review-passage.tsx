@@ -10,8 +10,9 @@ import styles from "./message-excerpts.module.css";
 
 type OpenRecord = { trigger: HTMLButtonElement; source: CitationSource };
 
-export function ReviewPassage({ source, threadId, highlight }: {
+export function ReviewPassage({ source, threadId, highlight, renderText = text => text }: {
   source: ReturnType<typeof reviewSelection>; threadId: string; highlight: RefObject<HTMLElement | null>;
+  renderText?: (text: string, offset: number) => ReactNode;
 }) {
   const zh = useI18n().locale === "zh";
   const [open, setOpen] = useState<OpenRecord | null>(null);
@@ -25,12 +26,12 @@ export function ReviewPassage({ source, threadId, highlight }: {
     for (const marker of linked) {
       if (marker.start < from || marker.end > to) continue;
       const cite = marker.source;
-      parts.push(text.slice(cursor, marker.start));
+      parts.push(renderText(text.slice(cursor, marker.start), cursor));
       parts.push(<button {...quotedSourceProps(cite, zh, setOpen)} key={marker.start}
         className={styles.sourceNumber}>{cite.number}</button>);
       cursor = marker.end;
     }
-    parts.push(text.slice(cursor, to));
+    parts.push(renderText(text.slice(cursor, to), cursor));
     return parts;
   }
   return <>

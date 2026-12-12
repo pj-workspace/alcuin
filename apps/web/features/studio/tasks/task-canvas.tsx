@@ -2,6 +2,7 @@
 
 import { ChevronRight, CircleAlert, FileOutput, Flag, ListChecks, MessageCircleQuestion, PencilLine, ShieldCheck } from "lucide-react";
 import { clsx } from "clsx";
+import type { MessageReferencePart } from "@alcuin/contracts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { approvalDraftKey, approvalDrafts } from "../approvals/approval-draft";
@@ -19,6 +20,7 @@ import { remainingTaskEvidence, taskDocuments, type OpenTaskArtifact } from "./t
 import { TaskDocumentList } from "./task-document-list";
 import { TaskPlanEditor } from "./task-plan-editor";
 import { TaskResult } from "./task-result";
+import { answerStepLabel } from "./task-result-model";
 import type { TaskPlanDraft, TaskSessionState } from "./task-session-reducer";
 import { TaskStepDetail } from "./task-step-detail";
 import { TaskStepList } from "./task-step-list";
@@ -56,7 +58,7 @@ export function TaskCanvas({
   onWithdraw: (id: string) => void;
   onGuideStep?: (stepId: string) => void;
   onRestoreGuidance?: (id: string) => void;
-  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
+  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean, reference?: MessageReferencePart) => Promise<void>;
   openingArtifactId?: string | null;
   onOpenArtifact: OpenTaskArtifact;
   onSelectStep: (stepId: string) => void;
@@ -279,11 +281,13 @@ export function TaskCanvas({
                   {selectedQuestions.map(item => (
                     <div key={item.id} data-task-input-id={item.id}>
                       <QuestionCard
-                        record={{ id: item.id, question: item.question, options: item.options,
+                        record={{ id: item.id, taskId: task.id, question: item.question, options: item.options,
                           state: item.status === "cancelled" ? "closed" : item.status,
                           answer: item.answer ?? undefined, answeredAt: item.answered_at ?? undefined }}
                         draftScope={{ workspaceId: task.workspace_id, threadId: task.thread_id, runId: item.run_id }}
-                        onAnswer={(answer, skip) => onAnswer(item.run_id, item.id, answer, skip)}
+                        stepReference={item.step_reference}
+                        stepLabel={part => answerStepLabel(review.replies, part, locale)}
+                        onAnswer={(answer, skip, reference) => onAnswer(item.run_id, item.id, answer, skip, reference)}
                       />
                     </div>
                   ))}

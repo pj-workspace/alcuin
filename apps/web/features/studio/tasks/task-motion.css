@@ -310,6 +310,9 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   }
   .task-step-detail .agent-question textarea { height: 3.1rem; min-height: 44px; font-size: 16px; }
+  .task-step-detail .agent-question form:has([data-answer-passage]) textarea {
+    height: auto; min-height: 3.1rem; max-height: 9rem; field-sizing: content;
+  }
   .task-step-detail .agent-question .agent-question-actions { margin-top: 8px; }
   .task-step-detail .agent-question-actions .button,
   .task-step-detail .action-details-toggle,

@@ -1,10 +1,10 @@
 "use client";
 
 import { Quote } from "lucide-react";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
-import { ReplyQuoteContext } from "./reply-quote-context";
+import { answerQuoteLabel, useQuoteDestination } from "./reply-quote-context";
 import { replySelectionRange } from "./reply-quote-action";
 import type { ConversationTurn } from "./thread-session-reducer";
 import styles from "./reply-selection-shortcut.module.css";
@@ -35,7 +35,7 @@ function readTarget(timeline: HTMLElement, sources: Sources): Target | null {
   const { start, end } = replySelectionRange(source, text, range);
   if (end <= start) return null;
 
-  const panel = (timeline.closest(".task-canvas-body") ?? timeline).getBoundingClientRect();
+  const panel = (timeline.closest(".task-canvas-body, [data-step-page]") ?? timeline).getBoundingClientRect();
   const viewport = window.visualViewport;
   const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
   const right = Math.min(panel.right, x + (viewport?.width ?? window.innerWidth));
@@ -49,7 +49,8 @@ function readTarget(timeline: HTMLElement, sources: Sources): Target | null {
   const below = last.bottom + gap;
   const above = first.top - gap - height;
   if (below + height > bottom && above < topEdge) return null;
-  const top = below + height <= bottom ? below : above;
+  const preferAbove = inTask && !!timeline.closest("[data-step-page]") && above >= topEdge;
+  const top = !preferAbove && below + height <= bottom ? below : above;
   const left = Math.max(leftEdge + 4, Math.min(last.right - width / 2, right - width - 4));
   return { runId, start, end, expected: [...text].slice(start, end).join(""), top, left, source, trigger };
 }
@@ -59,7 +60,7 @@ function sameTarget(a: Target | null, b: Target | null) {
 }
 
 export function ReplySelectionShortcut({ timelineRef, ...sources }: Props) {
-  const context = useContext(ReplyQuoteContext);
+  const context = useQuoteDestination();
   const { locale } = useI18n();
   const zh = locale === "zh";
   const latestSources = useRef(sources);
@@ -196,7 +197,8 @@ export function ReplySelectionShortcut({ timelineRef, ...sources }: Props) {
       if (controller.signal.aborted) return;
       window.getSelection()?.removeAllRanges();
       clear();
-      context.focusComposer();
+      if ("mode" in context) context.returnToAnswer();
+      else context.focusComposer();
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : (zh ? "未能核对原文。" : "Could not verify the quote."));
     } finally {
@@ -208,7 +210,8 @@ export function ReplySelectionShortcut({ timelineRef, ...sources }: Props) {
   return createPortal(<div ref={panel} className={styles.shortcut} style={{ top: target.top, left: target.left }}>
     <button type="button" ref={button} aria-disabled={busy} onPointerDown={event => event.preventDefault()} onClick={quote}>
       <Quote size={15} aria-hidden />{busy ? (zh ? "正在核对…" : "Verifying…") :
-        error ? (zh ? "重新选择原文" : "Review quote") : (zh ? "引用选段" : "Quote selection")}
+        error ? (zh ? "重新选择原文" : "Review quote") : "mode" in context ? answerQuoteLabel(context.mode, zh)
+          : (zh ? "引用选段" : "Quote selection")}
     </button>
     {error && <span role="alert">{error}</span>}
   </div>, document.body);

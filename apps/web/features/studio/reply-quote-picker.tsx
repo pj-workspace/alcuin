@@ -6,6 +6,7 @@ import { selectVisibleRange, useQuoteField } from "./use-quote-field";
 import { sentenceSelection } from "./message-source-selection";
 import type { CitationSource } from "./citations/citation-model";
 import { replyPickerSource } from "./citations/portable-citations";
+import { answerQuoteLabel, type AnswerQuoteTarget } from "./reply-quote-context";
 import styles from "./reply-quote-picker.module.css";
 
 type Range = { start: number; end: number };
@@ -33,11 +34,12 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep, fromAnswers }: {
+export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep, fromAnswers, answer }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
   step?: "original" | "revised";
   fromAnswers?: boolean;
+  answer?: AnswerQuoteTarget["mode"];
   taskStep?: string;
 }) {
   const zh = useI18n().locale === "zh";
@@ -148,10 +150,11 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     : fromAnswers && step === "revised" ? (zh ? "选取较新的回复 · 2/2" : "Select from the later reply · 2/2")
     : step === "original" ? (zh ? "选取原回答片段 · 1/2" : "Select from the original reply · 1/2")
     : step === "revised" ? (zh ? "选取新回答片段 · 2/2" : "Select from the new reply · 2/2")
+    : answer ? (zh ? "选择回答的依据" : "Choose a passage for your answer")
     : zh ? "引用回复片段" : "Quote a reply";
   const action = step === "original" ? (zh ? "下一步" : "Next")
     : step === "revised" ? (zh ? "引用这两段" : "Quote both")
-    : zh ? "添加引用" : "Add quote";
+    : answer ? answerQuoteLabel(answer, zh) : zh ? "添加引用" : "Add quote";
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
     onCancel={event => { event.preventDefault(); close(false); }}>

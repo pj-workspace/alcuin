@@ -161,6 +161,27 @@ can be reopened. Detail also carries the original step title after a plan edit.
 Task list responses omit clarification bodies. Task SSE carries the IDs and
 decision status, and Studio retrieves the scoped detail for the question card.
 
+From a pending Task question, the step reader can attach one earlier assistant
+passage to the answer. Studio checks the selected text and Unicode offsets
+against the message context endpoint. It binds the encrypted draft to the
+question's task, prompt and options as well as its workspace, thread, run and
+input IDs. Removing a passage preserves the answer and selecting a passage
+does not answer the question. Skipping sends neither the draft nor its quote.
+
+The input endpoint accepts an optional `step_reference` with `thread_id`,
+`run_id`, `role: "assistant"`, half-open `start` and `end` offsets and the
+expected `excerpt` of up to 1,200 Unicode code points. The server checks read
+access and resolves the passage in the answer transaction. The source must
+belong to an earlier step on the current plan in this thread and workspace,
+with its last attempt completed. A mismatch leaves the question pending.
+Only server-resolved text and citation positions enter the saved snapshot.
+
+The continuation gets the passage as untrusted context separate from the
+user's words. The human answer citation, answer history and `input.answered`
+event carry only the user's answer. The task detail returns the snapshot with
+its clarification so the question card and result history can reopen the
+original passage and its sources. Approvals cannot carry answer quotes.
+
 A pending question already suspends execution. Ordinary pause, interrupt and
 resume commands at that boundary return a conflict and preserve the pending
 input. The operator can answer, explicitly skip, or stop the Task. Stopping

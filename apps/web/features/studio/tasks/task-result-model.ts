@@ -1,4 +1,4 @@
-import type { Task, TaskIntervention, ThreadReply } from "@alcuin/contracts";
+import type { MessageReferencePart, Task, TaskIntervention, ThreadReply } from "@alcuin/contracts";
 import { argumentFields, taskApprovalRecord } from "../approvals/approval-model.ts";
 
 export type StepResult = {
@@ -83,8 +83,16 @@ export function availableStepReplies(task: Task): StepResult[] {
   return replies.sort((a, b) => a.ordinal - b.ordinal);
 }
 
+export function answerStepLabel(replies: StepResult[], part: MessageReferencePart, locale: "en" | "zh") {
+  const step = replies.find(reply => reply.runId === part.run_id);
+  if (!step) return;
+  const number = step.ordinal + 1;
+  return (locale === "zh" ? `第 ${number} 步` : `Step ${number}`) + " · " + step.title;
+}
+
 export type ResultDecision = { id: string; at?: string | null } & (
-  | { kind: "question"; question: string; skipped: boolean; answer: string | null }
+  | { kind: "question"; question: string; skipped: boolean; answer: string | null;
+    reference?: MessageReferencePart; stepLabel?: string }
   | { kind: "action"; title: string; tool: string; note?: string | null; decision: "approved" | "denied";
       preview?: { fields: ReturnType<typeof argumentFields>; partial: boolean };
       outcome: "succeeded" | "failed" | "unconfirmed" | null }
@@ -94,6 +102,7 @@ export type ResultDecision = { id: string; at?: string | null } & (
 // from a sibling, an earlier attempt, or a step that simply has the same title.
 export function resultDecisionGroups(task: Task, visible: (StepResult | undefined)[], locale: "en" | "zh" = "en") {
   const groups: { step: StepResult; entries: ResultDecision[] }[] = [];
+  let earlierReplies: StepResult[] | undefined;
   for (const step of visible) {
     if (!step?.completedReply || !step.runId || !step.attemptId) continue;
     const entries: ResultDecision[] = [];
@@ -101,7 +110,10 @@ export function resultDecisionGroups(task: Task, visible: (StepResult | undefine
       item.step_id === step.id && item.attempt_id === step.attemptId && item.run_id === step.runId;
     for (const input of task.clarifications ?? []) {
       if (!matches(input) || (input.status !== "answered" && input.status !== "skipped")) continue;
+      const reference = input.status === "answered" && input.step_reference;
       entries.push({ kind: "question", id: input.id, at: input.answered_at, question: input.question,
+        ...(reference && reference.thread_id === task.thread_id && reference.role === "assistant" && reference.run_id !== input.run_id
+          ? { reference, stepLabel: answerStepLabel(earlierReplies ??= availableStepReplies(task), reference, locale) } : {}),
         skipped: input.status === "skipped", answer: input.status === "answered" ? input.answer : null });
     }
     for (const action of task.approvals ?? []) {

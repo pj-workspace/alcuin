@@ -1,6 +1,7 @@
 "use client";
 
 import type {
+  MessageReferencePart,
   Task,
   TaskCommand,
   TaskCommandName,
@@ -184,7 +185,7 @@ export function useTaskSession({
     if (!isTaskTerminal(task.status)) connect(task, stateRef.current.projection.lastSequence);
   }, [commit, connect]);
 
-  const answerClarification = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean) => {
+  const answerClarification = useCallback(async (runId: string, inputId: string, answer: string, skip: boolean, reference?: MessageReferencePart) => {
     const task = stateRef.current.projection.task;
     if (!task?.clarifications?.some(item => item.id === inputId && item.run_id === runId && item.status === "pending")) {
       throw new Error("This question is closed");
@@ -192,7 +193,7 @@ export function useTaskSession({
     const generation = generationRef.current;
     const isCurrent = () => generation === generationRef.current && mountedRef.current && stateRef.current.projection.task?.id === task.id;
     try {
-      await alcuinApi.answerInput(runId, inputId, answer, skip);
+      await alcuinApi.answerInput(runId, inputId, answer, skip, reference);
     } finally {
       if (isCurrent()) {
         try {

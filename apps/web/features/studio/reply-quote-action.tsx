@@ -6,7 +6,7 @@ import { createPortal, flushSync } from "react-dom";
 
 import { useI18n } from "@/shared/lib/i18n";
 import { markdownSourceRange } from "@/shared/lib/markdown-dom-range";
-import { ReplyQuoteContext, ReplyQuoteSources } from "./reply-quote-context";
+import { answerQuoteLabel, ReplyQuoteSources, useQuoteDestination } from "./reply-quote-context";
 import { ReplyQuotePicker, replyQuoteLimit } from "./reply-quote-picker";
 import styles from "./reply-quote-action.module.css";
 
@@ -43,16 +43,17 @@ type ActionProps = {
 };
 
 export function ReplyQuoteAction(props: ActionProps) {
-  const context = useContext(ReplyQuoteContext);
+  const context = useQuoteDestination();
   if (!context || context.threadId !== props.threadId) return null;
-  return <AvailableQuoteAction {...props} context={context} />;
+  return <AvailableQuoteAction key={"mode" in context ? "answer" : "composer"} {...props} context={context} />;
 }
 
 function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaultRange, savedRangeRef, onOpen, onCancel }: ActionProps & {
-  context: NonNullable<React.ContextType<typeof ReplyQuoteContext>>;
+  context: NonNullable<ReturnType<typeof useQuoteDestination>>;
 }) {
   const { locale } = useI18n();
-  const label = taskStep ? (locale === "zh" ? "引用追问" : "Quote and ask")
+  const answer = "mode" in context ? context.mode : undefined;
+  const label = answer ? answerQuoteLabel(answer, locale === "zh") : taskStep ? (locale === "zh" ? "引用追问" : "Quote and ask")
     : (locale === "zh" ? "引用回复" : "Quote reply");
   const trigger = useRef<HTMLButtonElement>(null);
   const pointerRange = useRef<QuoteRange | undefined>(undefined);
@@ -64,7 +65,10 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaul
 
   function finish(added: boolean) {
     flushSync(() => setPicker(null));
-    if (added) context.focusComposer();
+    if (added) {
+      if ("mode" in context) context.returnToAnswer();
+      else context.focusComposer();
+    }
     else if (taskStep) trigger.current?.focus({ preventScroll: true });
     else onCancel?.();
   }
@@ -97,7 +101,7 @@ function AvailableQuoteAction({ text, runId, threadId, context, taskStep, defaul
       }}>
       <Quote size={16} aria-hidden /><span>{label}</span>
     </button>
-    {picker && createPortal(<ReplyQuotePicker text={text} taskStep={taskStep} {...picker}
+    {picker && createPortal(<ReplyQuotePicker text={text} taskStep={taskStep} answer={answer} {...picker}
       onAbort={() => request.current?.abort()} onFinish={finish} onConfirm={confirm} />, document.body)}
   </>;
 }

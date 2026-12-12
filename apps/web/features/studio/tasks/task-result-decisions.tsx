@@ -4,6 +4,7 @@ import { ArrowDownRight, ChevronDown, CircleMinus, History, MessageCircleReply, 
 import { useId, useRef, useState } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import { approvalPreviewTitle } from "../approvals/approval-model";
+import { AnswerPassage } from "../questions/answer-passage";
 import type { ResultDecision, resultDecisionGroups, StepResult } from "./task-result-model";
 import styles from "./task-result-decisions.module.css";
 
@@ -48,6 +49,7 @@ function Decision({ entry }: { entry: ResultDecision }) {
       </div>
       <p className={styles.context} dir="auto">{entry.question}</p>
       {!entry.skipped && <p dir="auto">{entry.answer || (zh ? "未保存回答内容" : "Answer text unavailable")}</p>}
+      {entry.reference && <AnswerPassage part={entry.reference} stepLabel={entry.stepLabel} />}
     </div>;
   }
 

@@ -2,7 +2,7 @@
 
 import type { MessageReferencePointer } from "@alcuin/contracts";
 import { AlcuinApiError } from "@alcuin/sdk";
-import { createContext, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { composerDrafts, messagePointerKey } from "./composer-draft-store";
 import type { CitationSource } from "./citations/citation-model";
@@ -19,6 +19,22 @@ interface ReplyQuoteActions {
 
 export const ReplyQuoteContext = createContext<ReplyQuoteActions | null>(null);
 export const ReplyQuoteSources = createContext<CitationSource[]>([]);
+
+// A question owns its own draft. Only the two single-passage controls can target it.
+export type AnswerQuoteTarget = Pick<ReplyQuoteActions, "threadId" | "add"> & {
+  mode: "attach" | "replace";
+  returnToAnswer(): void;
+};
+export const AnswerQuoteContext = createContext<AnswerQuoteTarget | null>(null);
+export function useQuoteDestination() {
+  const composer = useContext(ReplyQuoteContext);
+  const answer = useContext(AnswerQuoteContext);
+  return answer ?? composer;
+}
+
+export function answerQuoteLabel(mode: AnswerQuoteTarget["mode"], zh: boolean) {
+  return mode === "replace" ? (zh ? "替换引用" : "Replace quote") : (zh ? "引用到回答" : "Quote in answer");
+}
 
 export function useReplyQuoteActions(
   draftKey: string, threadId: string | null, locale: "en" | "zh", input: RefObject<HTMLTextAreaElement | null>,
