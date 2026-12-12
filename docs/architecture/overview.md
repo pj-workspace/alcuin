@@ -705,6 +705,18 @@ Studio verifies it with the message preview endpoint, checks the original draft
 row again and persists the replacement pointer before publishing the change.
 A duplicate, failed verification or storage failure leaves the old row intact.
 
+For a quote from another Thread, Studio posts only its assistant message pointer
+to `POST /v1/search/messages/corrections`. This read requires a Workspace
+operator with `run:read`. The private, non-cacheable response identifies
+the verified selection and overlapping direct changes in the source Thread.
+The notice stays local to the draft. Opening it fetches just the selected
+pair through the saved reply endpoint, with citation events scoped to each
+Run. Studio does not load the source Thread into the destination session.
+Choosing a replacement rechecks the direct link and the selected new words
+before saving a pointer to the new Run in the same source Thread. The
+bookmark and earlier messages keep their original ranges. Only the chosen
+excerpt goes with the user's next message.
+
 **Compare replies** pairs completed replies by the persisted original Run ID
 within the current Thread. Each pane reads the model and effort from its own
 execution record and resolves citations against its own Run. Matching citation

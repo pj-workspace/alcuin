@@ -261,3 +261,61 @@ test("switching changes cancels verification and quotes the new selection with e
   }))));
   expect(attempts).toHaveLength(4);
 });
+
+test("compare two independent corrections of a saved passage and read the original citation in place", async ({ page, request, isMobile: zh }) => {
+  const label = (en: string, cn: string) => zh ? cn : en;
+  const { thread, url, before, replies } = await seed(request, zh);
+  const excerpt = label("south gate", "南门");
+  const start = [...replies[0].slice(0, replies[0].indexOf(excerpt))].length;
+  const pointer = { thread_id: thread.id, run_id: before.run_id, role: "assistant", start, end: start + [...excerpt].length };
+  const saved = await request.post(api + "/saved-passages", { headers, data: pointer });
+  expect(saved.ok()).toBeTruthy();
+  const runs: string[] = [];
+  const questions = zh ? prompts.zh : prompts.en;
+  for (const input of questions.slice(1)) {
+    const accepted = await request.post(url + "/runs", { headers, data: { input, corrects_reply: { ...pointer, excerpt } } });
+    expect(accepted.status()).toBe(202);
+    const result: Run = await accepted.json();
+    runs.push(result.id);
+    await expect.poll(async () => (await (await request.get(api + "/runs/" + result.id, { headers })).json()).status,
+      { timeout: 25_000 }).toBe("completed");
+  }
+  const reads: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "GET" && req.url().startsWith(url)) reads.push(req.url().slice(url.length));
+  });
+  await page.addInitScript(mobile => localStorage.setItem("alcuin-locale", mobile ? "zh" : "en"), zh);
+  await page.goto("/studio?thread=new");
+  await button(page, label("Add content and tools", "添加内容与工具")).click();
+  await button(page, label("Quote saved passages", "引用收藏")).click();
+  await page.getByRole("option").filter({ hasText: thread.title }).first().click();
+  await button(page, label("Add to draft", "加入草稿")).click();
+  const notice = button(page, label("Correction available", "这段有更正"));
+  await expect(notice).toBeVisible();
+  expect(reads.filter(path => !path || path.endsWith("/reply"))).toEqual([]);
+  await notice.click();
+  const history = page.getByRole("dialog", { name: label("Correction history", "更正记录") });
+  await expect(history.locator("[data-correction-result]")).toHaveAttribute("data-correction-result", runs[1]);
+  expect(reads).not.toContain("/runs/" + runs[0] + "/reply");
+  await button(history, label("Previous correction", "上一次更正")).click();
+  await expect(history.locator("[data-correction-result]")).toHaveAttribute("data-correction-result", runs[0]);
+  await expect(history).toContainText(questions[1]);
+  const compare = label("Compare replies", "对比回答");
+  await button(history, compare).click();
+  const panel = page.getByRole("dialog", { name: compare });
+  if (zh) await panel.getByRole("tab", { name: "原回答" }).click();
+  const citation = panel.getByRole("region", { name: label("Original reply", "原回答") }).locator(".citation-inline");
+  await expect(citation).toHaveAttribute("data-citation-event", before.id);
+  await citation.click();
+  const preview = page.locator("dialog.citation-preview");
+  await expect(preview).toContainText(before.payload.snippet);
+  await preview.press("Escape");
+  await expect(preview).toBeHidden();
+  await page.keyboard.press("Escape");
+  await button(history, label("Next correction", "下一次更正")).click();
+  await expect(history.locator("[data-correction-result]")).toHaveAttribute("data-correction-result", runs[1]);
+  await page.keyboard.press("Escape");
+  await expect(notice).toBeFocused();
+  await expect(page).toHaveURL(/thread=new/);
+  expect(reads).not.toContain("");
+});

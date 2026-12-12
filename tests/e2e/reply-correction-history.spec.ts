@@ -182,3 +182,125 @@ test("replaces only the overlapping draft quote after cancellation and a failed 
   ]);
   expect(posts).toEqual([threadUrl + "/runs"]);
 });
+
+for (const fresh of [true, false]) test("check corrected saved quotes in " + (fresh ? "a new draft" : "another chat after a failed lookup"), async ({ page, request, isMobile }, info) => {
+  const { label, activate, button, dialog, saturday, sunday, first, original, revised, history, record, posts } =
+    await bookClub(page, request, isMobile);
+  const source = api + "/threads/" + saturday.thread_id;
+  const title = label("Weekend book club", "周末读书会");
+  const phrase = label("2 pm on Saturday", "周六下午两点开始");
+  const other = label("2 pm on Sunday", "周日下午两点开始");
+  const updated = label("4 pm on Sunday", "周日下午四点开始");
+  function pointer(words: string, runId = saturday.run_id) {
+    const content = runId === first ? revised : original;
+    const start = [...content.slice(0, content.indexOf(words))].length;
+    return { ...sunday, run_id: runId, start, end: start + [...words].length };
+  }
+  const saved = [pointer(phrase), pointer(other)];
+  for (const data of saved.slice().reverse()) {
+    expect((await request.post(api + "/saved-passages", { headers, data })).ok()).toBe(true);
+  }
+  const destination = fresh ? "new" : (await (await request.post(api + "/threads", { headers,
+    data: { agent_id: "agt_operations", title: label("Meeting notes", "活动安排") },
+  })).json()).id;
+  const lookup = api + "/search/messages/corrections";
+  if (!fresh) {
+    let failed = false;
+    await page.route(lookup, route => {
+      if (!failed && route.request().method() === "POST" && route.request().postDataJSON().start === saved[1].start) {
+        failed = true;
+        return route.fulfill({ status: 503, json: {} });
+      }
+      return route.continue();
+    });
+  }
+  const backgroundReads: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "GET" && (req.url() === source || req.url().startsWith(source + "/runs/"))) backgroundReads.push(req.url());
+  });
+  await page.goto("/studio?thread=" + destination);
+  const draft = label("Draft a reminder for everyone coming this weekend.", "帮我写一条周末读书会的群通知。");
+  const editor = page.getByRole("textbox", { name: label("Message input", "消息输入"), exact: true, includeHidden: true });
+  await editor.fill(draft);
+  await activate(button(page.locator(".composer-wrap"), label("Add content and tools", "添加内容与工具")));
+  await activate(page.getByRole("button", { name: label("Quote saved passages", "引用收藏"), exact: true }));
+  const search = dialog(label("Search workspace", "搜索工作区"));
+  const quotes = search.getByRole("option").filter({ hasText: title });
+  for (const text of [phrase, other]) await activate(quotes.filter({ hasText: text }).first());
+  await activate(button(search, label("Add to draft", "加入草稿")));
+  const tray = page.locator("section[data-draft-key]");
+  const alert = button(tray, label("Correction available", "这段有更正"));
+  if (!fresh) {
+    await activate(button(tray, label("Retry correction check", "重新检查更正")));
+    await page.unroute(lookup);
+    await page.route(source + "/runs/" + first + "/reply", route =>
+      route.fulfill({ json: { thread_id: destination, run_id: first, message_id: "other", text: "wrong source" } }), { times: 1 });
+  }
+  await expect(alert).toHaveCount(1);
+  await expect(tray.locator("details").nth(1).locator("..")).toContainText(label("Correction available", "这段有更正"));
+  expect(backgroundReads).toEqual([]);
+  if (fresh) await page.screenshot({ path: info.outputPath("notice.png"), scale: "css", animations: "disabled" });
+  await activate(alert);
+  if (!fresh) {
+    await expect(history).not.toContainText("wrong source");
+    await activate(button(history, label("Retry", "重试")));
+  }
+  await expect(record(first).locator("ins")).toHaveText(label("4 pm", "下午四点"));
+  await expect(history).toContainText(title);
+  await expect(history.locator("[data-correction-result]")).toHaveCount(1);
+  await expect(history.getByRole("link")).toHaveCount(0);
+  expect(await history.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (fresh) await page.screenshot({ path: info.outputPath("decision.png"), scale: "css", animations: "disabled" });
+  const compare = label("Compare replies", "对比回答");
+  await activate(button(history, compare));
+  const panel = dialog(compare);
+  await expect(panel).toContainText(revised);
+  await expect(panel.getByRole("link")).toHaveCount(0);
+  await activate(button(panel, label("Back to correction history", "返回更正记录")));
+  const useNew = button(record(first), label("Use new reply", "换用新回答"));
+  const picker = dialog(label("Select new quote", "选择新引用"));
+  await activate(useNew);
+  const replace = button(picker, label("Replace quote", "替换引用"));
+  await expect(replace).toBeEnabled();
+  await expect.poll(() => picker.locator("textarea").evaluate((el: HTMLTextAreaElement) =>
+    el.value.slice(el.selectionStart, el.selectionEnd))).toBe(updated);
+  if (!fresh) {
+    await activate(button(picker, label("Cancel", "取消")));
+    await expect(useNew).toBeFocused();
+    await activate(useNew);
+    await page.route(lookup, async route => {
+      const response = await route.fetch();
+      return route.fulfill({ json: { ...await response.json(), corrections: [] } });
+    }, { times: 1 });
+    await activate(replace);
+    await expect(picker.getByRole("alert")).toBeVisible();
+    await expect(tray.locator("blockquote")).toHaveText([phrase, other]);
+    await expect(editor).toHaveValue(draft);
+  }
+  await activate(replace);
+  await expect(history).toBeHidden();
+  await expect(tray.locator("blockquote")).toHaveText([phrase, updated]);
+  await expect(editor).toHaveValue(draft);
+  expect(backgroundReads).not.toContain(source);
+  await page.reload();
+  await expect(tray.locator("blockquote")).toHaveText([phrase, updated]);
+  await expect(editor).toHaveValue(draft);
+  expect(posts).toEqual([]);
+  const sent = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/runs"));
+  await activate(button(page.locator(".composer-wrap"), label("Send message", "发送消息")));
+  const response = await sent;
+  expect(response.status()).toBe(202);
+  const run: Run = await response.json();
+  expect(run.thread_id).not.toBe(saturday.thread_id);
+  if (!fresh) expect(run.thread_id).toBe(destination);
+  await expect.poll(async () => (await (await request.get(api + "/runs/" + run.id, { headers })).json()).status,
+    { timeout: 25_000 }).toBe("completed");
+  const messages: ThreadMessage[] = (await (await request.get(api + "/threads/" + run.thread_id, { headers })).json()).messages;
+  const question = messages.find(m => m.role === "user" && m.run_id === run.id);
+  expect(question?.parts.filter(p => p.type === "message_reference")).toMatchObject([
+    { ...saved[0], excerpt: phrase }, { ...pointer(updated, first), excerpt: updated },
+  ]);
+  const bookmarks = await (await request.post(api + "/saved-passages/search", { headers, data: { query: title } })).json();
+  for (const original of saved) expect(bookmarks.items).toContainEqual(expect.objectContaining(original));
+  expect(posts).toHaveLength(1);
+});

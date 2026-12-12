@@ -238,11 +238,13 @@ The original reply stays in the conversation. Expand the quoted passage above yo
 
 When you come back to an older reply, the correction count under it opens **Correction history**. Each entry shows what you asked to change and which reply you were editing. Compare a pair or open the new reply, then choose **Back to original reply** to return. The history includes later edits to a corrected reply, so you can follow several changes from the first answer.
 
-If a draft quotes words you corrected in this conversation, **Correction available** appears beside that quote. For the book club example, only the Sunday quote gets a notice when you change Sunday’s time. Choose **Use new reply** to review a proposed selection or pick the words yourself. **Replace quote** checks the new passage and saves it in place. Your other quotes and draft text stay put. Nothing is sent until you choose **Send message**.
+If a draft quotes words you corrected in the original conversation, **Correction available** appears beside that quote. For the book club example, only the Sunday quote gets a notice when you change Sunday’s time. Choose **Use new reply** to review a proposed selection or pick the words yourself. **Replace quote** checks the new passage and saves it in place. Your other quotes and draft text stay put. Nothing is sent until you choose **Send message**.
 
 To keep an exact passage for later, select text in a completed reply and choose the bookmark icon, or choose **More → Save passage**. Bookmarks are shared with operators in this workspace. **Search → Saved** finds passages by the original words or conversation title. Open one to see the exact selection in context, then choose **Back to search results** to return. Removing a bookmark leaves the conversation and existing drafts intact.
 
 To reuse saved words in another chat, choose **+ → Quote saved passages**. Choose up to four excerpts and select **Add to draft**. You can review the original sources before sending. Saving or selecting a passage never sends a message.
+
+A quote from another chat can also show **Correction available**, even in a new chat. Open it to see where the change came from and compare the two replies without leaving your draft. If several corrections were made to those words, use the arrows to review each one. Replacing the quote leaves your bookmark and the original conversation untouched. If the check fails, choose **Retry correction check**.
 
 To compare decisions from different conversations, choose **Select excerpts** in search. Select up to four messages across searches, then choose **Add to draft**. Open a selection to check the exact words or remove it before sending. Sending copies the selected words into the current conversation, where its readers can see them.
 
