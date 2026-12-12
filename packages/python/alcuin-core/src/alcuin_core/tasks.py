@@ -11,9 +11,9 @@ import math
 import re
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Literal, Mapping
+from typing import Annotated, Any, Literal, Mapping
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
 from typing_extensions import TypedDict
 
 from .contracts import ReasoningEffort, StrictModel
@@ -148,10 +148,18 @@ class TaskCreate(StrictModel):
         return self
 
 
+class TaskPlanRefinement(StrictModel):
+    instruction: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)
+    ]
+    steps: list[TaskStepDraft] = Field(min_length=1, max_length=8)
+
+
 class TaskPlanProposalRequest(StrictModel):
     """Request an ephemeral plan; creating or starting a Task is a separate action."""
 
     goal: str = Field(min_length=1, max_length=4_000)
+    refinement: TaskPlanRefinement | None = None
     provider_override: Literal["deepseek", "openai-compatible"] | None = None
     model_override: str | None = Field(
         default=None,

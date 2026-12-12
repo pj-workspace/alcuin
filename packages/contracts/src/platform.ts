@@ -132,7 +132,10 @@ export interface TaskCreate {
 }
 
 /** Planning is read-only: a proposal does not create or start a Task. */
-export type TaskPlanProposalRequest = Pick<TaskCreate, "goal" | "provider_override" | "model_override" | "reasoning_effort">;
+export type TaskPlanProposalRequest = Pick<TaskCreate, "goal" | "provider_override" | "model_override" | "reasoning_effort"> & {
+  /** Only the explicitly submitted draft and request are used, never earlier conversation turns. */
+  refinement?: { instruction: string; steps: TaskStepDraft[] } | null;
+};
 
 export interface TaskPlanProposal {
   goal: string;

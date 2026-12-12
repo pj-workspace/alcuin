@@ -14,6 +14,7 @@ from alcuin_core.tasks import (
     TaskEvent,
     TaskEventType,
     TaskPlan,
+    TaskPlanProposalRequest,
     TaskPlanUpdate,
     TaskStatus,
     TaskStep,
@@ -40,6 +41,41 @@ def test_task_create_and_plan_update_are_strict_api_contracts() -> None:
         TaskCreate.model_validate({"goal": "Investigate", "unexpected": True})
     with pytest.raises(ValidationError):
         TaskCreate(goal="   ")
+
+
+def test_refinement_is_optional_and_normalizes_only_the_instruction() -> None:
+    assert TaskPlanProposalRequest(goal="Plan").refinement is None
+    assert TaskPlanProposalRequest(goal="Plan", refinement=None).refinement is None
+    draft = TaskPlanProposalRequest.model_validate(
+        {
+            "goal": "Plan",
+            "refinement": {
+                "instruction": " " + "改" * 2_000 + "\n",
+                "steps": [{"title": " Read "}] * 8,
+            },
+        }
+    ).refinement
+    assert draft is not None
+    assert draft.instruction == "改" * 2_000
+    assert draft.steps == [TaskStepDraft(title=" Read ", description="")] * 8
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"instruction": " \n "},
+        {"instruction": "x" * 2_001},
+        {"goal": "Override"},
+        {"steps": []},
+        {"steps": [{"title": "Read"}] * 9},
+        {"steps": [{"title": " "}]},
+        {"steps": [{"title": "Read", "id": "persisted"}]},
+    ],
+)
+def test_refinement_requires_a_valid_instruction_and_draft(overrides: dict) -> None:
+    refinement = {"instruction": "Split", "steps": [{"title": "Read"}], **overrides}
+    with pytest.raises(ValidationError):
+        TaskPlanProposalRequest.model_validate({"goal": "Plan", "refinement": refinement})
 
 
 def test_task_status_vocabulary_is_stable() -> None:
