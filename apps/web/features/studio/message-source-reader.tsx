@@ -8,6 +8,7 @@ import { useI18n } from "@/shared/lib/i18n";
 import { composerDrafts, messagePointerKey, type DraftMessageReference } from "./composer-draft-store";
 import { messageReferenceHref } from "./message-search-location";
 import { sentenceSelection, sourceSelectionMap } from "./message-source-selection";
+import { useTaskQuote } from "./tasks/task-quote-context";
 import styles from "./message-excerpts.module.css";
 
 // Native selection APIs do not consistently scroll readonly textareas on mobile.
@@ -160,6 +161,7 @@ export function MessageSourceReader({ item, draftKey, onClose }: {
   }
   const title = zh ? "核对原文" : "Review original";
   const snapshot = item.snapshot;
+  const step = useTaskQuote(snapshot)?.origin;
   const speaker = snapshot?.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
   return <dialog ref={dialog} aria-labelledby={titleId} className={styles.reader} data-closing={closing || committing}
     onCancel={event => { event.preventDefault(); cancel(); }}
@@ -167,7 +169,9 @@ export function MessageSourceReader({ item, draftKey, onClose }: {
       const r = dialog.current.getBoundingClientRect();
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) cancel();
     } }}>
-    <header><div><h2 id={titleId}>{title}</h2><small>{snapshot?.thread_title}</small>
+    <header><div><h2 id={titleId}>{title}</h2><small>{step
+        ? (zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`) + " · " + step.title
+        : snapshot?.thread_title}</small>
       {snapshot && <small>{speaker} · <time dateTime={snapshot.created_at}>{new Date(snapshot.created_at).toLocaleString(zh ? "zh-CN" : "en-US")}</time></small>}</div>
       <button type="button" onClick={cancel} aria-label={zh ? "关闭" : "Close"}><X size={18}/></button></header>
     <div ref={readingArea} className={styles.readerBody}>

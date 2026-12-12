@@ -2,7 +2,7 @@
 
 import type { MessageReferencePart } from "@alcuin/contracts";
 import Link from "next/link";
-import { ChevronRight, X } from "lucide-react";
+import { ChevronRight, ListChecks, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
@@ -11,12 +11,15 @@ import { messageReferenceHref, type MessageReturnLocation } from "./message-sear
 import { replyExcerptPreview } from "./citations/portable-citations";
 import { QuotedPassage } from "./citations/quoted-passage";
 import { MessageSourceReader } from "./message-source-reader";
+import { useTaskQuote } from "./tasks/task-quote-context";
 import styles from "./message-excerpts.module.css";
 
 export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision }: { pairedRevision?: string; draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const [expanded, setExpanded] = useState(false);
+  const step = useTaskQuote(pairedRevision ? null : part);
+  const origin = step?.origin;
   const preview = useMemo(() => part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt, [part.role, part.excerpt]);
   const speaker = pairedRevision === part.run_id ? (zh ? "新回答" : "New reply")
     : pairedRevision ? (zh ? "原回答" : "Original reply")
@@ -30,11 +33,18 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision }: 
     data-reply={pairedRevision ? (pairedRevision === part.run_id ? "new" : "original") : undefined}>
     <summary>
       <ChevronRight className={styles.chevron} size={15} aria-hidden="true"/>
-      <strong title={part.thread_title}>{pairedRevision ? speaker : part.thread_title}</strong>
-      <small>{!pairedRevision && speaker + " · "}<time dateTime={part.created_at} title={date.toLocaleString(language)}>{shortTime}</time></small>
+      {origin ? <strong className={styles.step} title={origin.title}>
+        <span>{zh ? `第 ${origin.ordinal + 1} 步` : `Step ${origin.ordinal + 1}`}</span>
+        <span>{origin.title}</span>
+      </strong> : <strong title={part.thread_title}>{pairedRevision ? speaker : part.thread_title}</strong>}
+      <small>{!pairedRevision && !origin && speaker + " · "}<time dateTime={part.created_at} title={date.toLocaleString(language)}>{shortTime}</time></small>
       <span className={styles.preview}>{preview}</span>
     </summary>
     {expanded ? <QuotedPassage active pointer={part} text={part.excerpt}/> : <blockquote>{part.excerpt}</blockquote>}
+    {step && <button type="button" className={styles.viewStep} aria-controls="studio-canvas-panel"
+      onClick={event => step.view(event.currentTarget)}>
+      <ListChecks size={15} aria-hidden />{zh ? "查看这一步" : "View step"}
+    </button>}
     {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
   </details>;
 }

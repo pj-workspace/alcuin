@@ -66,3 +66,9 @@
   .task-result :is(.assistant-actions,.task-result-notes,.task-reply-loading) button { transition: background-color 150ms, color 150ms; }
   .task-result .assistant-actions { animation: task-result-enter 180ms var(--task-ease-out) both; }
 }
+
+.task-result-quote-status:empty { display: none; }
+.task-result-quote-status:not(:empty) {
+  margin-block: 10px; padding: 8px 12px; border-inline-start: 2px solid var(--ultramarine);
+  color: var(--muted); background: var(--panel-hover); font-size: 14px; line-height: 1.6;
+}

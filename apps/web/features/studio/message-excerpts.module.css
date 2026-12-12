@@ -10,6 +10,23 @@
 .excerpt summary::-webkit-details-marker { display: none; }
 .excerpt summary strong, .preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .excerpt summary strong { font-size: 13px; font-weight: 600; }
+.step { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.step span:first-child { flex: none; color: var(--ultramarine); font-weight: 540; font-variant-numeric: tabular-nums; }
+.step span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.excerpt[open] .step span:last-child { white-space: normal; overflow-wrap: anywhere; }
+.excerpt .viewStep, .excerpt .viewStep + :is(a, button) { vertical-align: middle; }
+.excerpt .viewStep {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 40px;
+  margin-inline-start: 15px; padding: 0 6px; font-size: 13px; font-weight: 520;
+  border: 0; border-radius: 7px; background: transparent; color: var(--ultramarine); cursor: pointer;
+}
+.excerpt .viewStep:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+@media (hover: hover) { .excerpt .viewStep:hover { background: var(--panel-hover); } }
+@media (pointer: coarse) { .excerpt .viewStep { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .excerpt .viewStep { transition: background-color 160ms ease; }
+  .excerpt[open] .viewStep { animation: reveal 160ms ease-out; }
+}
 .excerpt summary small { color: var(--muted); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .chevron { color: var(--muted); }
 .excerpt[open] .chevron { transform: rotate(90deg); }

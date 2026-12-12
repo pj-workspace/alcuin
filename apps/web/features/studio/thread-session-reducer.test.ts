@@ -200,6 +200,19 @@ const detail: ThreadDetail = {
   ],
 };
 
+test("only the same thread's completed output identifies the quoted task step", () => {
+  const origin = { task_id: "tsk", step_id: "step", ordinal: 1, title: "Review" };
+  const message = { ...detail.messages[0], task_step: origin };
+  const lookup = (change: Partial<typeof message>) =>
+    turnsFromThreadDetail({ ...detail, messages: [{ ...message, ...change }] })[0].taskStep;
+  assert.deepEqual(lookup({}), origin);
+  assert.equal(lookup({ id: "another-output" }), undefined);
+  assert.equal(lookup({ role: "user" }), undefined);
+  assert.equal(lookup({ workspace_id: "ws_other" }), undefined);
+  assert.equal(lookup({ thread_id: "thr_other" }), undefined);
+  assert.equal(lookup({ status: "failed" }), undefined);
+});
+
 test("stop waits for server confirmation, preserves partial content, and survives reload", () => {
   const run = { ...detail.runs[0], status: "running" as const };
   let state = threadSessionReducer(initialThreadSessionState, { type: "hydrate.completed", detail: { ...detail, runs: [run] }, latestRunId: run.id, latestRunStatus: "running" });

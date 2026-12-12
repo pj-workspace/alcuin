@@ -39,6 +39,7 @@ export type ConversationTurn = {
   artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
   messageReferences?: MessageReferencePart[];
+  taskStep?: ThreadMessage["task_step"];
   citationReferences?: CitationReferenceMessagePart[];
   hasSavedReply?: boolean;
   assistantText: string;
@@ -338,12 +339,22 @@ export function turnsFromThreadDetail(
       ?? [...runMessages].reverse().find((message) => message.role === "assistant");
     const failure = run.status === "failed" ? failureByRun.get(run.id) : undefined;
     const receipts = citationsByRun.get(run.id) ?? [];
-    return turnFromMessages(
+    const turn = turnFromMessages(
       run,
       userMessage,
       assistantMessage,
       mergeRunEvents(run.id, failure ? [...receipts, failure] : receipts, run.id === latestRunId ? latestRunEvents : []),
     );
+    // A task origin belongs to the canonical assistant output, never to its input
+    // or to a citation from another conversation.
+    if (assistantMessage?.task_step && assistantMessage.role === "assistant" &&
+        assistantMessage.status === "completed" && run.status === "completed" &&
+        assistantMessage.run_id === run.id && assistantMessage.id === outputMessageId &&
+        assistantMessage.workspace_id === detail.thread.workspace_id && run.workspace_id === detail.thread.workspace_id &&
+        assistantMessage.thread_id === detail.thread.id && run.thread_id === detail.thread.id) {
+      turn.taskStep = assistantMessage.task_step;
+    }
+    return turn;
   });
 
   for (const [runId, runMessages] of messagesByRun) {

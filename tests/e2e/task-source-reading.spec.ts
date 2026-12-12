@@ -5,6 +5,22 @@ import type { ExecutionEvent, Run, Task, ThreadMessage } from "../../packages/co
 const api = "http://localhost:8100/v1";
 const headers = { "X-Alcuin-Workspace": "ws_demo" };
 
+async function expectStepHighlight(reply: Locator, excerpt: string) {
+  await expect.poll(() => reply.evaluate(el => {
+    const panel = el.closest(".task-canvas-body");
+    if (!panel) return "";
+    const color = getComputedStyle(el, "::highlight(alcuin-task-quote)").backgroundColor;
+    if (!color || color === "rgba(0, 0, 0, 0)") return "";
+    const bounds = panel.getBoundingClientRect();
+    return Array.from(CSS.highlights.get("alcuin-task-quote") ?? [])
+      .filter(range => el.contains(range.startContainer))
+      .filter(range => [...(range as Range).getClientRects()].every(
+        rect => rect.top >= bounds.top && rect.bottom <= bounds.bottom,
+      ))
+      .map(range => range.toString()).join("");
+  })).toBe(excerpt);
+}
+
 async function createCompletedTask(request: APIRequestContext, zh: boolean, scenario: "base" | "unicode" | "extended" = "base") {
   async function post(path: string, data?: unknown) {
     const response = await request.post(api + path, { headers, data });
@@ -187,7 +203,9 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     const start = [...original.slice(0, offset)].length;
     if (index === 1) expect(start).toBeLessThan(offset);
     const pointer = { thread_id: task.thread_id, run_id: runId, role: "assistant", start, end: start + [...excerpt].length };
-    return { title, original, excerpt, offset, pointer, created_at: source.created_at };
+    const number = 2 - index;
+    const step = zh ? `第 ${number} 步` : `Step ${number}`;
+    return { title, step, original, excerpt, offset, pointer, created_at: source.created_at };
   });
 
   await page.addInitScript(mobile => {
@@ -239,6 +257,75 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     expect(submitted).toEqual([]);
   }
 
+  async function capture(name: string) {
+    const path = info.outputPath(name + ".png");
+    await page.screenshot({ path, animations: "disabled", scale: "css" });
+    await info.attach(name, { path, contentType: "image/png" });
+  }
+  async function checkSummaries(container: Locator) {
+    await expect(container.locator("details")).toHaveCount(quotes.length);
+    for (const [i, quote] of quotes.entries()) {
+      const summary = container.locator("details summary").nth(i);
+      await expect(summary).toBeVisible();
+      await expect(summary).toContainText(quote.step);
+      await expect(summary).toContainText(quote.title);
+    }
+  }
+  const viewStep = (details: Locator) => details.getByRole("button", { name: zh ? "查看这一步" : "View step", exact: true });
+  async function visitStep(details: Locator, quote: typeof quotes[number], stage: "draft" | "sent") {
+    const trigger = viewStep(details);
+    if (zh) await trigger.tap();
+    else await trigger.press("Enter");
+    if (zh) {
+      await expect(page.locator("#mobile-canvas-tab")).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("#studio-conversation-panel")).toBeHidden();
+    }
+    const reader = page.locator("[data-task-quote-reader]");
+    if (stage === "sent") {
+      await activate(reader.getByRole("button", { name: zh ? "重试" : "Retry", exact: true }));
+    }
+    const target = reader.locator(".task-result");
+    const reply = target.locator(`[data-step-reply="${quote.pointer.run_id}"] .markdown-artifact`);
+    await expect(reply).toBeVisible();
+    await expect(reply).toContainText(quote.excerpt);
+    await expect(reply).toBeInViewport();
+    await expect(target.locator(":scope > header")).toContainText(quote.step);
+    await expect(target.locator(":scope > header")).toContainText(quote.title);
+    await expect(target.locator("[data-step-reply]")).toHaveCount(1);
+    await expectStepHighlight(reply, quote.excerpt);
+    const back = reader.getByRole("button", { name: zh ? "返回引用" : "Back to quote", exact: true });
+    await expect(back).toBeVisible();
+    await capture(`task-${stage}-quote-step`);
+    if (!zh && stage === "draft") await page.keyboard.press("Escape");
+    else await activate(back);
+    if (zh) {
+      await expect(page.locator("#mobile-conversation-tab")).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("#studio-canvas-panel")).toBeHidden();
+    }
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toBeInViewport();
+    await expect(reader).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => CSS.highlights.has("alcuin-task-quote"))).toBe(false);
+    await capture(`task-${stage}-quote-return`);
+    expect(submitted).toEqual(stage === "draft" ? [] : [threadUrl + "/runs"]);
+  }
+
+  await checkSummaries(tray);
+  await capture("task-draft-origins");
+  const draft = tray.locator("details").first();
+  await activate(draft.locator("summary"));
+  const reviewName = zh ? "核对原文" : "Review original";
+  const review = draft.getByRole("button", { name: reviewName, exact: true });
+  await activate(review);
+  const dialog = page.getByRole("dialog", { name: reviewName });
+  await expect(dialog.locator("header")).toContainText(quotes[0].step + " · " + quotes[0].title);
+  await activate(dialog.getByRole("button", { name: zh ? "关闭" : "Close", exact: true }));
+  await expect(review).toBeFocused();
+  await visitStep(draft, quotes[0], "draft");
+  await expect(editor).toHaveValue(question);
+  await expect(tray.locator("blockquote")).toHaveText(quotes.map(quote => quote.excerpt));
+  await checkSummaries(tray);
+
   const receipt = page.waitForResponse(res => res.url() === threadUrl + "/runs" && res.request().method() === "POST");
   await activate(page.getByRole("button", { name: zh ? "发送消息" : "Send message", exact: true }));
   const accepted = await receipt;
@@ -259,13 +346,23 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     quotes.map(({ pointer, excerpt, created_at }) => ({ ...pointer, excerpt, created_at })),
   );
 
+  // The current plan no longer owns either quoted run when the conversation reopens.
+  const newer = await request.post(threadUrl + "/tasks", {
+    headers, data: { goal: zh ? "安排下一次交班" : "Schedule the next handover", steps: [{ title: zh ? "选择日期" : "Pick a date" }] },
+  });
+  expect(newer.ok(), await newer.text()).toBe(true);
+  const plan: Task = await newer.json();
+  expect(plan.thread_id).toBe(task.thread_id);
+  expect(plan.id).not.toBe(task.id);
   await page.reload();
   const turn = page.locator(`.conversation-turn[data-run-id="${followup.id}"] .user-turn`);
   await expect(turn).toContainText(question);
+  await checkSummaries(turn);
   for (const [i, { pointer, excerpt }] of quotes.entries()) {
     const details = turn.locator("details").nth(i);
     await activate(details.locator("summary"));
     await expect(details.locator("blockquote")).toHaveText(excerpt);
+    await expect(viewStep(details)).toBeVisible();
     const link = details.getByRole("link", { name: zh ? "查看原消息" : "Open original message" });
     await expect(link).toBeVisible();
     const href = await link.evaluate((el: HTMLAnchorElement) => el.href);
@@ -273,6 +370,11 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
       thread: task.thread_id, run: pointer.run_id, speaker: "assistant", start: String(pointer.start), end: String(pointer.end),
     });
   }
+  await page.route(api + "/tasks/" + task.id, route => route.fulfill({ status: 503 }), { times: 1 });
+  await visitStep(turn.locator("details").nth(1), quotes[1], "sent");
+  await checkSummaries(turn);
+  await expect(page.getByText(zh ? "选择日期" : "Pick a date", { exact: true }).first()).toBeVisible();
+  await expect(turn.locator("blockquote")).toHaveText(quotes.map(quote => quote.excerpt));
 });
 
 test("reads and quotes the cited tail of a long step only when opened", async ({ page, request }, info) => {
@@ -351,6 +453,16 @@ test("reads and quotes the cited tail of a long step only when opened", async ({
   await expect(editor).toBeFocused();
   const tray = page.locator("section[data-draft-key]");
   await tray.locator("summary").click();
+  await expect(tray.locator("blockquote")).toHaveText(passage);
+  const view = tray.getByRole("button", { name: zh ? "查看这一步" : "View step" });
+  await view.click();
+  const reader = page.locator("[data-task-quote-reader]");
+  const fullReply = reader.locator(".markdown-artifact").filter({ hasText: passage });
+  await expect(fullReply).toBeVisible();
+  await expectStepHighlight(fullReply, passage);
+  await page.screenshot({ path: info.outputPath("long-step-return.png"), animations: "disabled", scale: "css" });
+  await reader.getByRole("button", { name: zh ? "返回引用" : "Back to quote" }).click();
+  await expect(view).toBeFocused();
   await expect(tray.locator("blockquote")).toHaveText(passage);
   await expect(editor).toHaveValue("");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

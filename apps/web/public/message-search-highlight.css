@@ -1,4 +1,5 @@
-::highlight(alcuin-message-match) {
+::highlight(alcuin-message-match),
+::highlight(alcuin-task-quote) {
   color: var(--ink);
   background-color: color-mix(in srgb, var(--ultramarine) 25%, var(--surface-strong));
 }

@@ -15,6 +15,8 @@ import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-li
 import { guidanceForTask } from "./task-guidance";
 import { taskCopy } from "./task-copy";
 import { matchesStepReply, taskResultModel, type StepResult } from "./task-result-model";
+import { quotedResultStep, type ResultQuoteLanding } from "./task-result-quote";
+import { ResultQuoteLocation } from "./task-result-quote-landing";
 import "./task-result-reading.css";
 
 const noEvents: ExecutionEvent[] = [];
@@ -30,6 +32,7 @@ type ReadingProps = {
   task: Task;
   step: StepResult;
   text?: string;
+  quoteLanding?: ResultQuoteLanding | null;
   onLoaded: (reply: ThreadReply) => void;
 };
 
@@ -53,7 +56,7 @@ function StepInstructions({ task, step }: Pick<ReadingProps, "task" | "step">) {
   </div>;
 }
 
-function StepReply({ task, step, text, onLoaded }: ReadingProps) {
+function StepReply({ task, step, text, onLoaded, quoteLanding }: ReadingProps) {
   const zh = useI18n().locale === "zh";
   const [failed, setFailed] = useState(false);
   const { runId, completedReply, messageId, content } = step;
@@ -78,6 +81,7 @@ function StepReply({ task, step, text, onLoaded }: ReadingProps) {
   const stepName = (zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`) + " · " + step.title;
   return <div className="task-result-reply" data-step-reply={runId} tabIndex={-1}>
     <StepInstructions task={task} step={step} />
+    {quoteLanding && text && <ResultQuoteLocation landing={quoteLanding} text={text} />}
     {text ? <CitationResponse content={text} events={noEvents} runId={runId} variant="artifact" withSourcePositions
       preloadSources={step.hasSources || hasCitationReferences(text)} onCopy={copyReply}
       extraAction={<ReplyQuoteAction threadId={task.thread_id} runId={runId} text={text} taskStep={stepName} />} />
@@ -112,11 +116,22 @@ function StepReading(props: ReadingProps) {
   </section>;
 }
 
-export function TaskResult({ task, ...documentProps }: TaskDocumentListProps & { task: Task }) {
+type TaskResultProps = { task: Task } & (
+  | (TaskDocumentListProps & { quoteLanding?: never })
+  | { quoteLanding: ResultQuoteLanding }
+);
+
+export function TaskResult(props: TaskResultProps) {
+  const { task, quoteLanding } = props;
   const { locale } = useI18n();
   const copy = taskCopy(locale);
   const surface = useRef<HTMLElement>(null);
-  const display = useMemo(() => taskResultModel(task), [task]);
+  const display = useMemo(() => {
+    const model = taskResultModel(task);
+    if (!model || !quoteLanding) return model;
+    const source = quotedResultStep(task.thread_id, [model.source, ...model.steps], quoteLanding);
+    return source ? { ...model, source, title: source.title, steps: [] } : null;
+  }, [task, quoteLanding]);
   const [loaded, setLoaded] = useState(() => new Map<string, ThreadReply>());
   const onLoaded = useCallback((reply: ThreadReply) => {
     setLoaded(current => new Map(current).set(reply.run_id, reply));
@@ -131,6 +146,9 @@ export function TaskResult({ task, ...documentProps }: TaskDocumentListProps & {
     }
     return texts;
   }, [display, loaded, task.thread_id]);
+  if (quoteLanding && !display) return <div className="task-result-quote-status" role="status">
+    {locale === "zh" ? "无法确认引用对应的步骤结果。" : "The quoted step result could not be verified."}
+  </div>;
   if (!display) return <div className="task-result-empty"><FileOutput size={17}/><p>{copy.noResult}</p></div>;
   const { source } = display;
   const title = display.title && display.title !== "Task result" ? display.title : source?.title ?? copy.result;
@@ -138,12 +156,12 @@ export function TaskResult({ task, ...documentProps }: TaskDocumentListProps & {
   return <article ref={surface} className="task-result" data-completed={task.status === "completed" || undefined}>
     <header>
       <span>{task.status === "completed" ? <CheckCircle2 size={15}/> : <FileOutput size={15}/>}</span>
-      <div>{title !== copy.result && <small>{copy.result}
+      <div>{(quoteLanding || title !== copy.result) && <small>{copy.result}
         {source?.completedReply && (locale === "zh" ? ` · 第 ${source.ordinal + 1} 步` : ` · Step ${source.ordinal + 1}`)}
       </small>}<h3 tabIndex={-1}>{title}</h3></div>
     </header>
-    <TaskDocumentList {...documentProps} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />
-    {source ? <StepReply key={source.id} {...reading(source)} />
+    {!props.quoteLanding && <TaskDocumentList {...props} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />}
+    {source ? <StepReply key={source.id} {...reading(source)} quoteLanding={quoteLanding} />
       : display.contentType === "application/json" ? <pre>{display.content}</pre>
         : display.contentType === "text/plain" ? <p className="task-result-plain">{display.content}</p>
           : <StepMarkdown content={display.content} />}
