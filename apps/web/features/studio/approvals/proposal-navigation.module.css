@@ -1,0 +1,48 @@
+.tabs {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(92px, 1fr);
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  margin: 12px 20px 4px;
+  border-radius: 13px;
+  background: var(--panel);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.tabs button[role="tab"] {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 3px;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.tabs button[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--surface-strong);
+  box-shadow: 0 1px 4px rgb(0 0 0 / .09), 0 0 0 1px var(--line-soft);
+}
+.tabs button[aria-selected="true"] > span:first-child { font-weight: 600; }
+.outcome {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font: 450 12px/1.4 var(--font-ui);
+  color: var(--muted);
+}
+.outcome[data-proposal-state="succeeded"] { color: var(--success); }
+.outcome[data-proposal-state="failed"] { color: var(--danger); }
+.outcome[data-proposal-state="pending"] { color: var(--ultramarine); }
+.outcome svg { flex: none; }
+@media (max-width: 640px) {
+  .tabs { margin: 10px 12px 2px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tabs button[role="tab"] { transition: background-color 170ms ease, box-shadow 170ms ease, color 170ms ease; }
+}

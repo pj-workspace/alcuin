@@ -159,4 +159,15 @@ test("repeated revisions compare with the last refusal and never imply the agent
     const events: ExecutionEvent[] = (await result.json()).events;
     return events.filter(e => e.type === "tool.completed").map(e => e.payload.status);
   }).toEqual(["denied", "denied", "denied"]);
+  await expect(page.locator(".conversation-turn").first()).toContainText("you declined the update");
+  await composer.fill("Did the revised proposal run?");
+  await composer.press("Enter");
+  const response = page.locator(".conversation-turn").nth(1);
+  await expect(response).toContainText("You declined the last revised proposal.", { timeout: 15_000 });
+  await response.getByRole("button", { name: "2 earlier changes included" }).click();
+  await response.getByRole("button", { name: "Change 2 Declined" }).click();
+  await expect(review.getByRole("tab")).toHaveCount(3);
+  await expect(review.getByRole("tab", { selected: true })).toContainText("Change 2");
+  await expect(review.locator("[data-proposal-state=denied]")).toHaveCount(3);
+  await expect(review.locator("[data-stage=outcome]")).toHaveCount(0);
 });

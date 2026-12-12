@@ -1,29 +1,34 @@
 "use client";
 
-import { Check, CircleAlert, CircleMinus, Clock3, History, ListChecks, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, CircleMinus, Clock3, History, ListChecks, ShieldCheck, X } from "lucide-react";
 import { useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
 import motion from "../attachments/attachment-dialog-motion.module.css";
 import { actionFields, approvalPreviewTitle, type ApprovalRecord } from "./approval-model";
+import { ProposalNavigation, ProposalState } from "./proposal-navigation";
 import { ActionValue, ChangeSummary } from "./approval-changes";
 import styles from "./approval-review.module.css";
 
 export type ApprovalOrigin = { message: string } | { goal: string; step: string };
 type Props = { record: ApprovalRecord; origin?: ApprovalOrigin };
 
-export function ApprovalReview(props: Props) {
+export function ApprovalReview({ revisionIndex, ...props }: Props & { revisionIndex?: number }) {
   const zh = useI18n().locale === "zh";
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const pending = props.record.state === "pending";
   const title = pending ? (zh ? "核对请求" : "Review request") : (zh ? "操作记录" : "Action history");
   const Icon = pending ? ListChecks : History;
   return <>
-    <button type="button" aria-haspopup="dialog" className={styles.review} onClick={event => setTrigger(event.currentTarget)}>
-      <Icon aria-hidden size={15} />{title}
+    <button type="button" aria-haspopup="dialog" className={revisionIndex ? styles.result : styles.review}
+      onClick={event => setTrigger(event.currentTarget)}>
+      {revisionIndex ? <>
+        {zh ? `第 ${revisionIndex} 次调整` : `Change ${revisionIndex}`}
+        <ProposalState record={props.record} /><ChevronRight size={13} aria-hidden />
+      </> : <><Icon aria-hidden size={15} />{title}</>}
     </button>
-    {trigger && createPortal(<ReviewSheet {...props} trigger={trigger} title={title} onClose={() => setTrigger(null)} />, document.body)}
+    {trigger && createPortal(<ReviewSheet {...props} trigger={trigger} onClose={() => setTrigger(null)} />, document.body)}
   </>;
 }
 
@@ -82,33 +87,66 @@ function ActionHistory({ record }: { record: ApprovalRecord }) {
   </ol>;
 }
 
-function ReviewSheet({ record, origin, trigger, onClose, title }: Props & {
-  trigger: HTMLButtonElement; onClose(): void; title: string;
+function ReviewSheet({ record: initial, origin, trigger, onClose }: Props & {
+  trigger: HTMLButtonElement; onClose(): void;
 }) {
   const { locale, t } = useI18n();
   const zh = locale === "zh";
   const id = useId();
   const { dialog, closing, close } = useAttachmentDialog(trigger, onClose);
+  const [choice, setChoice] = useState({ id: initial.id, direction: 0 });
+  const series = initial.series;
+  const selected = series?.findIndex(item => item.id === choice.id) ?? -1;
+  const index = selected >= 0 ? selected : series?.findIndex(item => item.id === initial.id) ?? -1;
+  const record = series?.[index] ?? initial;
+  const panelId = id + "-proposal";
   const labels = record.labels?.[locale];
   const action = labels?.title || approvalPreviewTitle(record.title, record.tool) || t("Action details");
   const fields = actionFields(record, locale);
+  const namedFields = fields.filter(field => field.label !== field.key && (record.revision || labels?.fields?.[field.key]));
   return <dialog ref={dialog} aria-labelledby={id} className={styles.sheet + " " + motion.dialog}
-    data-closing={closing || undefined} data-approval-review={record.id}
+    data-closing={closing || undefined} data-approval-review={record.id} data-linked={series ? true : undefined}
     onCancel={event => { event.preventDefault(); close(); }}
     onClick={event => { if (event.target === event.currentTarget) close(); }}
     onKeyDown={event => event.stopPropagation()}>
     <div>
       <header>
-        <h2 id={id}>{title}</h2>
+        <h2 id={id}>{record.state === "pending" ? (zh ? "核对请求" : "Review request") : (zh ? "操作记录" : "Action history")}</h2>
         <button type="button" onClick={close} aria-label={zh ? "关闭" : "Close"}><X size={18} aria-hidden /></button>
       </header>
-      <div className={styles.content} tabIndex={0}>
+      {series && <ProposalNavigation series={series} selected={index} panelId={panelId}
+        onSelect={next => {
+          if (next !== index) setChoice({ id: series[next].id, direction: Math.sign(next - index) });
+        }} />}
+      <div key={record.id} className={styles.content} tabIndex={0} id={panelId}
+        role={series ? "tabpanel" : undefined} aria-labelledby={series ? panelId + "-tab-" + index : undefined}
+        data-direction={choice.direction}>
         {record.state !== "pending" && <ActionHistory record={record} />}
+        <section>
+          <h3>{t("Action details")}</h3>
+          <p className={styles.action} dir="auto">{action}</p>
+          {record.revision && <ChangeSummary revision={record.revision} fields={fields} />}
+          {fields.length > 0 && <dl>
+            {fields.map(field => <div key={field.key} data-change={field.change}>
+              <dt>{field.label}</dt>
+              <dd><ActionValue field={field} /></dd>
+            </div>)}
+          </dl>}
+          {record.partial && <p className={styles.warning}><CircleAlert aria-hidden size={15} />
+            {zh ? "部分操作内容无法显示。" : "Some action details are hidden."}</p>}
+          {record.tool && <details className={styles.technical}>
+            <summary><ChevronRight size={14} aria-hidden />{zh ? "工具信息" : "Tool information"}</summary>
+            <p className={styles.tool}>{zh ? "工具" : "Tool"}<bdi>{record.tool}</bdi></p>
+            {namedFields.map(field => <p key={field.key} className={styles.tool}>
+              <bdi>{field.label}</bdi><code>{field.key}</code>
+            </p>)}
+          </details>}
+        </section>
         {origin && "message" in origin ? <section>
           <h3>{zh ? "你的原话" : "Your message"}</h3>
           <OriginalText text={origin.message} />
           {record.revision && <>
-            <h3>{t("Your change request")}</h3>
+            <h3>{record.correction ? (zh ? "上一次调整要求" : "Previous change request") : t("Your change request")}</h3>
             <OriginalText text={record.revision.instruction} />
           </>}
         </section> : origin && "goal" in origin ? <section>
@@ -126,24 +164,10 @@ function ReviewSheet({ record, origin, trigger, onClose, title }: Props & {
           <h3>{t("Your change request")}</h3>
           <OriginalText text={record.revision.instruction} />
         </section>}
-        <section>
-          <h3>{t("Action details")}</h3>
-          <p className={styles.action} dir="auto">{action}</p>
-          {record.revision && <ChangeSummary revision={record.revision} fields={fields} />}
-          {fields.length > 0 && <dl>
-            {fields.map(field => <div key={field.key} data-change={field.change}>
-              <dt>{field.label}{(record.revision || labels?.fields?.[field.key]) && field.label !== field.key && <code>{field.key}</code>}</dt>
-              <dd><ActionValue field={field} /></dd>
-            </div>)}
-          </dl>}
-          {record.partial && <p className={styles.warning}><CircleAlert aria-hidden size={15} />
-            {zh ? "部分操作内容无法显示。" : "Some action details are hidden."}</p>}
-          {record.tool && <p className={styles.tool}>{zh ? "使用工具" : "Tool"} <bdi>{record.tool}</bdi></p>}
-        </section>
         {record.state === "pending" && <ActionHistory record={record} />}
       </div>
       <footer>
-        <button type="button" onClick={close}>{record.state === "pending"
+        <button type="button" onClick={close}>{initial.state === "pending"
           ? (zh ? "返回确认" : "Back to confirmation") : (zh ? "返回" : "Back")}</button>
       </footer>
     </div>

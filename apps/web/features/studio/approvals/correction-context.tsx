@@ -52,12 +52,17 @@ function CorrectionList({ runId, refs }: { runId: string; refs: ReturnType<typeo
         const record = source?.status === "completed" && !source.optimistic && !source.taskStep
           ? correctionRecord(ref, source.events) : undefined;
         if (!record) return <li key={ref.event_id}><p>{zh ? "暂时无法核对这条调整的原记录" : "Original change unavailable"}</p></li>;
+        const origin = source?.confirmedInput ? { message: source.confirmedInput } : undefined;
+        const revisionIndex = record.series?.findIndex(candidate => candidate.revision?.approvalId === record.id) ?? -1;
+        const revision = record.series?.[revisionIndex];
         return <li key={ref.event_id}>
           <div className={styles.row}>
             <bdi>{record.labels?.[locale]?.title || approvalPreviewTitle(record.title, record.tool) || t("Action details")}</bdi>
-            <ApprovalReview record={record} origin={source?.confirmedInput ? { message: source.confirmedInput } : undefined} />
+            <ApprovalReview record={record} origin={origin} />
           </div>
           <blockquote dir="auto">{record.correction}</blockquote>
+          {revision && <ApprovalReview record={{ ...revision, series: record.series }} origin={origin}
+            revisionIndex={revisionIndex} />}
         </li>;
       })}
     </ol>

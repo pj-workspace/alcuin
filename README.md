@@ -162,6 +162,8 @@ If the agent picked the wrong target, choose **Request changes** when available.
 
 In a follow-up, open **1 earlier change included** above the reply to see which request the agent received as background. Choose **Action history** to check the original proposal and your decision. This applies to recent changes in the same chat. Each new write still needs approval.
 
+If the agent proposed the same action again in response to your change, **Action history** brings the original and its revisions together. Select a proposal to see the fields, your decision and any confirmed result. Use the arrow keys to move between proposals. **Tool information** reveals the underlying tool and field names. Reviewing a proposal never runs it.
+
 **Add a reason** saves a note in the decision record. It does not send instructions to the model. Unsent edits stay on the open page and clear on refresh.
 
 After you decide, **Action history** shows your choice and any matching execution receipt separately. Allowing an action does not guarantee it succeeded. A declined action ends at your decision.

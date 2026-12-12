@@ -242,3 +242,96 @@ test("a context reference must identify the exact earlier refusal, never supply 
       .map(extra => [request, { ...denial, payload: { ...denial.payload, ...extra } }]),
   ]) assert.equal(correctionRecord(ref, changed), undefined);
 });
+
+const firstRequest = event(1, "approval.required", { ...required.payload, can_correct: true });
+const adjust = event(2, "approval.decided", {
+  approval_id: "a1", tool: "records.update", call_id: "call1", decision: "denied", correction: "Change target",
+});
+const secondRequest = event(4, "approval.required", {
+  ...firstRequest.payload, approval_id: "a2", call_id: "call2", corrected_from_approval_id: "a1",
+});
+const accept = event(5, "approval.decided", {
+  approval_id: "a2", tool: "records.update", call_id: "call2", decision: "approved",
+});
+const result = event(6, "tool.completed", {
+  approval_id: "a2", tool: "records.update", call_id: "call2", status: "succeeded",
+});
+const patchEvent = (item: ExecutionEvent, patch: object) => ({ ...item, payload: { ...item.payload, ...patch } });
+
+test("each correction resolves to the same ordered, nonrecursive series of public previews", () => {
+  const again = patchEvent(accept, { decision: "denied", correction: "Change status" });
+  const third = event(7, "approval.required", { ...secondRequest.payload, approval_id: "a3", corrected_from_approval_id: "a2" });
+  const events = [third, again, secondRequest, adjust, firstRequest];
+  const records = approvalRecords(events, "waiting_for_approval");
+  for (const record of records) {
+    assert.deepEqual(record.series?.map(item => [item.id, item.state]), [["a1", "denied"], ["a2", "denied"], ["a3", "pending"]]);
+    assert.ok(record.series?.every(item => !("series" in item)));
+    assert.ok(!JSON.stringify(record.series).includes("R-1"));
+  }
+  for (const decision of [adjust, again]) {
+    const original = correctionRecord({ run_id: "run1", approval_id: decision.payload.approval_id, event_id: decision.id }, events);
+    assert.equal(original?.id, decision.payload.approval_id);
+    assert.deepEqual(original?.series?.map(item => item.id), ["a1", "a2", "a3"]);
+  }
+  assert.equal(approvalRecords([firstRequest, adjust], "completed")[0].series, undefined);
+});
+
+test("missing, ambiguous, unrelated or out-of-order identities cannot establish a correction series", () => {
+  const base = [firstRequest, adjust, secondRequest];
+  for (const events of [
+    [firstRequest, { ...adjust, id: firstRequest.id }, secondRequest],
+    [required, adjust, secondRequest], [firstRequest, { ...adjust, sequence: 4 }, secondRequest],
+    [firstRequest, adjust, { ...secondRequest, run_id: "other" }],
+    [...base, firstRequest], [...base, adjust], [...base, secondRequest], [...base, accept, accept],
+    [...base, event(3, "approval.required", {})],
+    [...base, event(8, "approval.required", { ...secondRequest.payload, approval_id: "fork" })],
+    [...base, patchEvent(accept, { call_id: "other" })],
+    ...[{ tool: "other" }, { call_id: null }, { tool: undefined }, { correction: "  " }, { task_id: "task" },
+      { decision: "approved" }, { approval_id: "other" }, { source: "extension.ui_block" }]
+      .map(patch => [firstRequest, patchEvent(adjust, patch), secondRequest]),
+    ...[{ tool: "other" }, { call_id: "" }, { approval_id: "a1" }, { corrected_from_approval_id: "missing" },
+      { attempt_id: "attempt" }, { source: "extension.ui_block" }]
+      .map(patch => [firstRequest, adjust, patchEvent(secondRequest, patch)]),
+  ]) assert.ok(approvalRecords(events, "completed").every(record => !record.series));
+});
+
+test("a revised action needs a unique exact receipt after explicit approval, even for a unique call", () => {
+  const read = (...tail: ExecutionEvent[]) => approvalRecords([firstRequest, adjust, secondRequest, ...tail], "completed")[1];
+  for (const status of ["succeeded", "failed"]) {
+    const record = read(accept, patchEvent(result, { status }));
+    assert.equal(record.series?.[1].state, status);
+    assert.equal(record?.completedAt, result.timestamp);
+  }
+  for (const tail of [
+    [result], [accept], [accept, { ...result, sequence: 3 }], [accept, result, result],
+    [accept, result, patchEvent(result, { status: "failed" })], [accept, { ...result, run_id: "other" }],
+    ...[{ approval_id: undefined }, { approval_id: "a1" }, { tool: "other" }, { call_id: "call1" },
+      { status: "unknown" }].map(patch => [accept, patchEvent(result, patch)]),
+  ]) {
+    assert.equal(read(...tail)?.state, "unavailable");
+    assert.equal(read(...tail)?.completedAt, undefined);
+  }
+  const refused = read(patchEvent(accept, { decision: "denied" }), result);
+  assert.equal(refused.series, undefined);
+  assert.equal(refused.state, "denied");
+  assert.equal(refused?.completedAt, undefined);
+});
+
+test("approval order bounds receipts and explicit approval IDs disambiguate reused calls", () => {
+  const refusal = event(3, "tool.completed", { tool: "records.update", approval_id: "a1", call_id: "call1", status: "denied" });
+  const base = [firstRequest, adjust, secondRequest, accept];
+  const later = event(7, "approval.required", { ...required.payload, approval_id: "a3" });
+  for (const events of [
+    [...base, event(3, "approval.decided", { approval_id: "other", decision: "denied" })],
+    [...base, patchEvent(refusal, { status: "succeeded" })],
+    [...base, later, event(8, "tool.completed", result.payload)],
+    [...base, result, event(9, "tool.completed", result.payload)],
+  ]) {
+    const records = approvalRecords(events, "completed");
+    assert.equal(records[0].series, undefined);
+    assert.equal(records[0].state, "denied");
+    assert.equal(records[1].completedAt, undefined);
+  }
+  const reused = [firstRequest, adjust, refusal, ...[secondRequest, accept, result].map(item => patchEvent(item, { call_id: "call1" })), later];
+  assert.deepEqual(approvalRecords(reused, "completed")[0].series?.map(item => item.state), ["denied", "succeeded"]);
+});
