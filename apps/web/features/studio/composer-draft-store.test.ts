@@ -1031,3 +1031,53 @@ test("question revision and step guidance cannot take over one another's drafts"
   assert.equal(store.read(thread).text, "question");
   assert.equal(store.read(thread).guidanceTarget, null);
 });
+
+test("correcting a quoted reply replaces only its verified row and requires a durable draft", () => {
+  const contents = new Map<string, string>();
+  let blocked = false;
+  const storage = () => ({
+    getItem: (k: string) => contents.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (blocked) throw new Error("quota");
+      contents.set(k, v);
+    },
+    removeItem: (k: string) => { contents.delete(k); },
+  });
+  const store = createComposerDraftStore(storage);
+  const original = { type: "message_reference" as const, role: "assistant" as const, thread_id: "thread", run_id: "old",
+    start: 0, end: 2, excerpt: "旧答", thread_title: "Title", created_at: "2026-12-02T08:00:00Z" };
+  const revised = { ...original, run_id: "new", start: 3, end: 6, excerpt: "🌿新答" };
+  const other = { ...original, run_id: "other" };
+  store.writeText(thread, "Keep me");
+  store.stageVerifiedMessages(thread, [original, other]);
+  const before = store.read(thread);
+  const [row, sibling] = before.messages;
+  const saved = contents.get(thread);
+  let published = 0;
+  store.subscribe(() => { published++; });
+  assert.equal(store.replaceMessage(thread, row!, revised), false);
+  for (const invalid of [original, other, { ...revised, thread_id: "different" },
+    { ...revised, role: "user" as const }, { ...revised, end: 7 }, { ...revised, created_at: "invalid" }]) {
+    assert.equal(store.replaceMessage(thread, row!, invalid, "correction"), false);
+  }
+  blocked = true;
+  assert.equal(store.replaceMessage(thread, row!, revised, "correction"), false);
+  assert.equal(store.read(thread), before);
+  assert.equal(contents.get(thread), saved);
+  assert.equal(published, 0);
+  blocked = false;
+  store.writeText(thread, "Edited during verification");
+  assert.equal(store.replaceMessage(thread, row!, revised, "correction"), true);
+  assert.equal(store.replaceMessage(thread, row!, { ...revised, start: 4, end: 7 }, "correction"), false);
+  assert.equal(published, 2);
+  const after = store.read(thread);
+  assert.equal(after.messages[0]!.rowId, row!.rowId);
+  assert.equal(after.messages[0]!.snapshot, revised);
+  assert.equal(after.messages[1], sibling);
+  assert.doesNotMatch(contents.get(thread)!, /旧答|新答|Title/);
+  const restored = createComposerDraftStore(storage).read(thread);
+  assert.equal(restored.text, "Edited during verification");
+  assert.deepEqual(restored.messages.map(item => item.pointer), after.messages.map(item => item.pointer));
+  store.stageVerifiedMessage(key, original);
+  assert.equal(store.replaceMessage(key, store.read(key).messages[0]!, revised, "correction"), false);
+});

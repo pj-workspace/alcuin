@@ -160,7 +160,7 @@ export function composerDraftKey(workspaceId: string, agentId: string, threadId:
   return composerPrefix + JSON.stringify([workspaceId, agentId, threadId]);
 }
 
-function draftThreadId(key: string): string | null {
+export function draftThreadId(key: string): string | null {
   if (!key.startsWith(composerPrefix)) return null;
   try {
     const parts = JSON.parse(key.slice(composerPrefix.length));
@@ -278,7 +278,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     return draft;
   }
 
-  function save(key: string, draft: Entry) {
+  function save(key: string, draft: Entry, requireStorage = false) {
     const slots = draft.missingPointers.map((pointer, i) => ({ pointer, order: draft.missingOrder?.[i] }));
     for (const active of draft.activeFiles ?? []) slots.push({ pointer: filePointer(active.file), order: active.order });
     if (draft.reference) slots.push({ pointer: { kind: "artifact", name: draft.reference.title,
@@ -288,6 +288,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     slots.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
     const sources = slots.map((slot) => slot.pointer);
     let memoryOnly = false;
+    let persisted = false;
     try {
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
@@ -300,23 +301,31 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
         storage.setItem(key, JSON.stringify({ text: draft.text, guidanceTarget: draft.guidanceTarget ?? undefined,
           modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, parkedModelControls: draft.parkedModelControls, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
           citations: draft.citations.length ? draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) : undefined }));
+        persisted = true;
         if (legacy) storage.removeItem(legacy);
       }
-    } catch { memoryOnly = true; }
+    } catch (error) {
+      // A failed legacy cleanup cannot roll back a successful setItem.
+      if (requireStorage && !persisted) throw error;
+      memoryOnly = !requireStorage;
+    }
     const saved = draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly };
     entries.set(key, saved);
     return saved;
   }
 
   function publish() { listeners.forEach((listener) => listener()); }
-  function update(key: string, patch: Partial<Entry>, kind: "edit" | "memory" | "resolution" = "edit") {
+  function update(key: string, patch: Partial<Entry>, kind: "edit" | "memory" | "resolution" | "correction" = "edit") {
     const current = read(key);
     const next = { ...current, ...patch };
     // Any source edits during a revision invalidate the submitted snapshot as well.
     if (kind !== "resolution" && current.questionRevision && patch.revision === undefined) next.revision = ++revision;
     if (kind === "memory") entries.set(key, next);
-    else save(key, next);
+    else if (kind === "correction") {
+      try { save(key, next, true); } catch { return false; }
+    } else save(key, next);
     publish();
+    return true;
   }
 
   function setAttachments(key: string, files: AttachmentIdentity[]) {
@@ -468,17 +477,24 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       update(key, { messages: current.map(item => item === expected
         ? { ...item, snapshot, failure: snapshot ? null : failure } : item) }, "resolution");
     },
-    replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart) {
+    replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart,
+      intent: "range" | "correction" = "range") {
       const current = read(key).messages;
       const pointer = messagePointer(snapshot);
       if (!current.includes(expected) || pointer.thread_id !== expected.pointer.thread_id ||
-          pointer.run_id !== expected.pointer.run_id || pointer.role !== expected.pointer.role) return false;
+          pointer.role !== expected.pointer.role) return false;
+      if (intent === "correction") {
+        if (!expected.snapshot || pointer.role !== "assistant" || draftThreadId(key) !== pointer.thread_id ||
+            !pointer.run_id?.trim() || pointer.run_id === expected.pointer.run_id ||
+            snapshot.type !== "message_reference" || typeof snapshot.excerpt !== "string" ||
+            typeof snapshot.thread_title !== "string" || !Number.isFinite(Date.parse(snapshot.created_at))) return false;
+      } else if (pointer.run_id !== expected.pointer.run_id) return false;
       const [replacement] = restoredMessages([pointer]);
       if (!replacement || !snapshot.excerpt.trim() || Array.from(snapshot.excerpt).length !== pointer.end - pointer.start) return false;
       const nextKey = messagePointerKey(pointer);
       if (current.some(item => item !== expected && messagePointerKey(item.pointer) === nextKey)) return false;
-      update(key, { messages: current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failure: null } : item) });
-      return true;
+      const messages = current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failure: null } : item);
+      return update(key, { messages }, intent === "correction" ? "correction" : "edit");
     },
     retryMessage(key: string, expected: DraftMessageReference) {
       update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failure: null } : item) }, "resolution");

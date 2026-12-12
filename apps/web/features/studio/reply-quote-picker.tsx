@@ -38,13 +38,14 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onCorrect, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save }: {
+export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onCorrect, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save, replace }: {
   text: string; initialRange?: Range; initialQuery?: string; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
   onCorrect?(range: Range): void;
   onBack?: () => void;
   step?: "original" | "revised";
   save?: boolean;
+  replace?: boolean;
   fromAnswers?: boolean;
   answer?: AnswerQuoteTarget["mode"];
   taskStep?: string;
@@ -63,7 +64,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
   const source = useMemo(() => replyPickerSource(text, sources ?? [], zh), [text, sources, zh]);
   const rangeStart = initialRange?.start;
   const rangeEnd = initialRange?.end;
-  const requireSelection = !!(step || taskStep || save || answer);
+  const requireSelection = !!(step || taskStep || save || answer || replace);
   const initial = useMemo(() => {
     // Avoid preselecting a clipped prefix for a pair, task or saved passage.
     if (requireSelection && rangeStart === undefined && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
@@ -196,6 +197,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
       close(true);
     } catch (reason) {
       if (!closing.current && dialog.current) setError(reason instanceof Error && reason.message ? reason.message
+        : replace ? (zh ? "替换引用失败，请重试。" : "Could not replace the quote. Try again.")
         : save ? (zh ? "收藏失败，请重试。" : "Couldn’t save the passage. Try again.")
         : zh ? "添加引用失败，请重试。" : "Could not add the quote. Try again.");
     } finally {
@@ -203,18 +205,20 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
       if (!closing.current && dialog.current) setBusy(false);
     }
   }
-  const title = save ? (zh ? "收藏片段" : "Save passage")
+  const title = replace ? (zh ? "选择新引用" : "Select new quote")
+    : save ? (zh ? "收藏片段" : "Save passage")
     : fromAnswers && step === "original" ? (zh ? "选取较早的回复 · 1/2" : "Select from the earlier reply · 1/2")
     : fromAnswers && step === "revised" ? (zh ? "选取较新的回复 · 2/2" : "Select from the later reply · 2/2")
     : step === "original" ? (zh ? "选取原回答片段 · 1/2" : "Select from the original reply · 1/2")
     : step === "revised" ? (zh ? "选取新回答片段 · 2/2" : "Select from the new reply · 2/2")
     : answer ? (zh ? "选择回答的依据" : "Choose a passage for your answer")
     : zh ? "引用回复片段" : "Quote a reply";
-  const action = save ? title : step === "original" ? (zh ? "下一步" : "Next")
+  const action = replace ? answerQuoteLabel("replace", zh) : save ? title : step === "original" ? (zh ? "下一步" : "Next")
     : step === "revised" ? (zh ? "引用这两段" : "Quote both")
     : answer ? answerQuoteLabel(answer, zh) : zh ? "添加引用" : "Add quote";
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
     onKeyDown={event => {
+      if (replace) event.stopPropagation();
       if (event.nativeEvent.isComposing || busy || closing.current) return;
       if (canFind && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -223,7 +227,9 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
       }
     }}
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
-    onCancel={event => { event.preventDefault(); close(false); }}>
+    onClose={event => { if (replace) event.stopPropagation(); }}
+    onClick={event => { if (replace) event.stopPropagation(); }}
+    onCancel={event => { event.preventDefault(); if (replace) event.stopPropagation(); close(false); }}>
     <div className={styles.heading}>
       {onBack && <button type="button" disabled={busy} aria-label={zh ? "返回上文列表" : "Back to earlier replies"} onClick={onBack}>
         <ChevronLeft size={19} aria-hidden />
@@ -238,10 +244,11 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
     {finding && <ReplyQuoteFind text={text} input={findInput} zh={zh} initialQuery={findQuery}
       start={start} end={end} disabled={busy} selectMatch={selectMatch} close={closeFind} />}
     <p className={finding ? styles.findHint : undefined} id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
+      {replace && initial.end > initial.start ? (zh ? "已选中对应的新内容，可以调整选区后再替换。" : "The updated passage is selected. Adjust it before replacing the quote if needed.") : <>
       <span className={styles.keyboardHint}>{zh ? "拖选文字，或用 Shift + 方向键调整选区。"
         : "Drag to select. Adjust with Shift + arrow keys."}</span>
       <span className={styles.touchHint}>{zh ? "长按选取文字，或轻点一句后选中当前句。"
-        : "Touch and hold to select, or tap a sentence and choose Select sentence."}</span></p>
+        : "Touch and hold to select, or tap a sentence and choose Select sentence."}</span></>}</p>
     <div className={styles.source}>
       <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
         aria-describedby={id + "-help"} />
@@ -266,7 +273,8 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
         {zh ? "更正这段" : "Correct passage"}
       </button>}
       <button type="button" disabled={!valid || busy} onClick={() => confirm("confirm")}>
-        {busy && save ? (zh ? "正在收藏…" : "Saving…")
+        {busy && replace ? (zh ? "正在替换…" : "Replacing…")
+          : busy && save ? (zh ? "正在收藏…" : "Saving…")
           : busy && step !== "original" ? (zh ? "正在添加…" : "Adding…") : action}
       </button>
     </footer>
