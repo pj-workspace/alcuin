@@ -143,12 +143,15 @@ test("visit two pending requests, recover an unsent reason and return to the sel
     }, { timeout: 15_000 }).toBeTruthy();
     return item!;
   }
-  const approval = await prepare("approval", label("Incident review", "事件复核"), "Update this incident to monitoring");
+  const approvalText = label("Update this incident to monitoring", "请把这起事件的工单更新为观察中");
+  const approval = await prepare("approval", label("Incident review", "事件复核"), approvalText);
   const question = await prepare("question", label("Report audience", "报告读者"), "Ask my audience before preparing a report");
   const origin = isMobile ? "new" : await createThread(request, headers, "Handover " + token);
   const mutations: string[] = [];
+  const previews: string[] = [];
   page.on("request", req => {
     const path = new URL(req.url()).pathname;
+    if (path.includes("/pending-requests/")) previews.push(path);
     if (req.method() === "POST" && /\/v1\/(threads(?:\/[^/]+\/(?:runs|tasks))?|runs\/[^/]+\/(?:inputs|approvals)\/[^/]+)$/.test(path)) {
       mutations.push(path);
     }
@@ -165,8 +168,37 @@ test("visit two pending requests, recover an unsent reason and return to the sel
   await expect(group).toBeVisible();
   if (await group.getAttribute("aria-expanded") === "false") await group.click();
   const first = sidebar.locator(`a[href*="approval=${approval.request_id}"]`);
-  if (isMobile) await first.tap();
-  else await first.press("Enter");
+  const preview = first.locator("..").getByRole("button", { name: /Preview action|预览操作/ });
+  await expect(preview).toBeVisible();
+  expect(previews).toEqual([]);
+  const reader = page.getByRole("dialog", { name: label("Request preview", "待办预览") });
+  const heading = reader.getByRole("heading");
+  const approvalTitle = label("Update ticket", "更新工单");
+  if (isMobile) await preview.tap();
+  else await preview.press("Enter");
+  await expect(heading).toHaveText(approvalTitle);
+  await expect(reader.locator("blockquote")).toHaveText(approvalText);
+  await expect(reader).not.toContainText("INC-104");
+  expect(previews).toEqual([`/v1/runs/${approval.run_id}/pending-requests/${approval.request_id}`]);
+  await page.screenshot({ path: info.outputPath("action-preview.png"), scale: "css", animations: "disabled" });
+  if (isMobile) await reader.getByRole("button", { name: "下一条待办" }).tap();
+  else await page.keyboard.press("ArrowRight");
+  await expect(heading).toHaveText("Who will read the report?");
+  await expect(reader.locator("blockquote")).toHaveText("Ask my audience before preparing a report");
+  await expect(reader).not.toContainText(approvalText);
+  await expect(page).toHaveURL(url => url.searchParams.get("thread") === origin);
+  await expect(composer).toHaveValue(draft);
+  expect(mutations).toEqual([]);
+  expect(await page.evaluate(query => [sessionStorage, localStorage].some(storage =>
+    Object.values(storage).some(text => text.includes(query))), "Who will read the report?")).toBe(false);
+  await page.screenshot({ path: info.outputPath("question-preview.png"), scale: "css", animations: "disabled" });
+  if (isMobile) await reader.getByRole("button", { name: "关闭预览" }).tap();
+  else await page.keyboard.press("Escape");
+  await expect(reader).toHaveCount(0);
+  await expect(preview).toBeFocused();
+  await preview.click();
+  await expect(heading).toHaveText(approvalTitle);
+  await reader.getByRole("link", { name: label("Review action", "查看操作"), exact: true }).click();
 
   const trip = page.locator("[data-request-trip]:visible");
   const next = trip.locator("[data-next-request]:visible");
@@ -248,4 +280,102 @@ test("visit two pending requests, recover an unsent reason and return to the sel
   expect(await page.getByText(label("This action was declined", "已拒绝本次操作"), { exact: true }).count()).toBe(0);
   await expect.poll(() => composer.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([start, end]);
   expect(mutations).toEqual([answerPath, `/v1/runs/${approval.run_id}/approvals/${approval.request_id}`]);
+});
+
+test("preview keeps the right task step through a late response, retry and a decision in another tab", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(90_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const headers = { "x-alcuin-workspace": `ws_pending_requests_${info.project.name}` };
+  const goal = label("Prepare a handover brief for Friday", "准备周五的交接简报");
+  const step = label("Identify the reader", "确认读者");
+  const title = label("Weekly handover", "每周交接");
+  const thread = await createThread(request, headers, title);
+  const taskResponse = await request.post(`${api}/threads/${thread}/tasks`, { headers, data: { goal, steps: [
+    { title: step, description: label("Ask my audience before drafting.", "先问我报告给谁看") },
+    { title: label("Draft the brief", "撰写简报") },
+  ] } });
+  expect(taskResponse.ok()).toBe(true);
+  const task = await taskResponse.json();
+  const started = await request.post(`${api}/tasks/${task.id}/commands`, { headers, data: {
+    command: "start", expected_revision: task.revision, idempotency_key: "start",
+  } });
+  expect(started.ok()).toBe(true);
+  const requests = async () => (await (await request.get(api + "/pending-requests", { headers })).json()).items as
+    import("../../packages/contracts/src/index").PendingRequestItem[];
+  await expect.poll(async () => (await requests()).some(item => item.task_id === task.id)).toBe(true);
+  const other = await createThread(request, headers, label("Incident review", "事件复核"));
+  const approval = await request.post(`${api}/threads/${other}/runs`, { headers, data: {
+    input: label("Update this incident to monitoring", "更新工单为观察中"),
+  } });
+  expect(approval.ok()).toBe(true);
+  await expect.poll(async () => (await requests()).some(item => item.thread_id === other)).toBe(true);
+  const entries = await requests();
+  const input = entries.find(item => item.task_id === task.id)!;
+  const action = entries.find(item => item.thread_id === other)!;
+  const approvalUrl = `${api}/runs/${action.run_id}/pending-requests/${action.request_id}?kind=approval`;
+  await page.addInitScript(mobile => {
+    localStorage.setItem("alcuin-locale", mobile ? "zh" : "en");
+    localStorage.setItem("alcuin-theme", mobile ? "dark" : "light");
+  }, isMobile);
+  const writes: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && /\/(inputs|approvals)\/|\/commands$|\/runs$/.test(req.url())) writes.push(req.url());
+  });
+  await page.route(api + "/**", route => route.continue({ headers: { ...route.request().headers(), ...headers } }));
+  await page.goto("/studio?thread=new");
+  const composer = page.getByRole("textbox", { name: label("Message input", "消息输入"), exact: true });
+  const draft = label("Prepare tomorrow’s agenda", "整理明天的会议议程");
+  await composer.fill(draft);
+  const sidebar = await openSidebar(page);
+  await sidebar.getByRole("button", { name: /Waiting for you|等你回应/ }).click();
+  const preview = sidebar.getByRole("button", { name: /Preview action|预览操作/ });
+  const dialog = page.getByRole("dialog", { name: label("Request preview", "待办预览") });
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route(approvalUrl, async route => {
+    const result = await route.fetch({ headers: { ...route.request().headers(), ...headers } });
+    await wait;
+    await route.fulfill({ response: result });
+  }, { times: 1 });
+  await page.route(`**/pending-requests/${input.request_id}?kind=question`, route => route.fulfill({ status: 503 }), { times: 1 });
+  const pending = page.waitForRequest(approvalUrl);
+  await preview.click();
+  await pending;
+  try {
+    await dialog.getByRole("button", { name: label("Previous request", "上一条待办") }).click();
+    await dialog.getByRole("button", { name: label("Retry", "重试") }).click();
+    await expect(dialog.getByRole("heading")).toHaveText(label("Who will read the report?", "这份报告主要写给谁看？"));
+  } finally { release(); }
+  await expect(dialog).toContainText(step);
+  await expect(dialog).toContainText(title);
+  await expect(dialog.locator("blockquote")).toHaveText(goal);
+  await expect(dialog).not.toContainText(/INC-104|human_ask|Ask my audience|先问我报告给谁看/);
+  const visit = dialog.getByRole("link");
+  await expect(visit).toHaveAttribute("href", new RegExp(`thread=${thread}&run=${input.run_id}&question=${input.request_id}&task=${task.id}$`));
+  await expect(visit).toBeInViewport();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath("task-preview.png"), scale: "css", animations: "disabled" });
+
+  // A separate client resolves the pending action after the sidebar index was read.
+  const resolved = await request.post(`${api}/runs/${action.run_id}/approvals/${action.request_id}`, {
+    headers, data: { decision: "denied" },
+  });
+  expect(resolved.ok()).toBe(true);
+  await visit.press("ArrowRight");
+  await expect(dialog).toContainText(label("no longer on the list", "已移出待办列表"));
+  await expect(visit).toHaveCount(0);
+  await expect(dialog).not.toContainText(goal);
+  await expect(preview).toHaveCount(0);
+  await expect(page).toHaveURL(/\/studio\?thread=new$/);
+  await expect(composer).toHaveValue(draft);
+  await dialog.getByRole("button", { name: label("Preview next request", "预览下一条") }).click();
+  await expect(dialog).toContainText(step);
+  await visit.click();
+  const prompt = page.locator(`.task-canvas[data-task-id="${task.id}"] [data-question-id="${input.request_id}"] .agent-question-prompt`);
+  await expect(prompt).toBeInViewport();
+  await page.getByRole("link", { name: /^(Back to draft|返回草稿)/ }).click();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(draft);
+  expect(writes).toEqual([]);
+  expect((await requests()).find(item => item.task_id === task.id)).toEqual(input);
 });

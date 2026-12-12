@@ -559,7 +559,7 @@ export function Workbench({ surface }: { surface: Surface }) {
                 if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
               }} />}
           </nav>
-          <PendingRequestsSidebar index={pendingRequests} workspaceId={data?.workspace.id} threads={data?.threads ?? []}
+          <PendingRequestsSidebar index={pendingRequests} refresh={refreshPendingRequests} workspaceId={data?.workspace.id} threads={data?.threads ?? []}
             onNavigate={item => {
               if (item) trip.follow(item);
               if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
