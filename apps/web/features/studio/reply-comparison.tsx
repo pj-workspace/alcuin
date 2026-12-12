@@ -12,6 +12,8 @@ import { CitationFollowupContext } from "./citations/citation-followup";
 import { CitationNavigationContext } from "./citations/citation-navigation";
 import { ReplyQuoteAction } from "./reply-quote-action";
 import { ReplyQuoteContext } from "./reply-quote-context";
+import { ComparisonFollowup } from "./comparison-followup";
+import { useComparisonSwipe } from "./use-comparison-swipe";
 import { effortNames } from "./run-profile-model";
 import type { ConversationTurn } from "./thread-session-reducer";
 import { useReplyModelReceipt } from "./use-reply-model-receipt";
@@ -45,6 +47,8 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
   const { dialog, closing, close } = useAttachmentDialog(trigger, onClose);
   const [selected, setSelected] = useState(1);
   const tabs = useRef<HTMLDivElement>(null);
+  const pair = useRef<HTMLDivElement>(null);
+  useComparisonSwipe(pair, selected, setSelected);
   const quote = useContext(ReplyQuoteContext);
   const citation = useContext(CitationFollowupContext);
   const labels = zh ? ["原回答", "新回答"] : ["Original reply", "New reply"];
@@ -87,7 +91,7 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
             tabs.current?.querySelectorAll("button")[next]?.focus();
           }}>{label}</button>)}
       </div>
-      <div className={styles.pair}>
+      <div className={styles.pair} ref={pair}>
         <CitationNavigationContext.Provider value={null}>
           <CitationFollowupContext.Provider value={citation && { ...citation, focusComposer: () => returnToDraft(citation.focusComposer) }}>
             <ReplyQuoteContext.Provider value={quote && { ...quote, focusComposer: () => returnToDraft(quote.focusComposer) }}>
@@ -98,6 +102,11 @@ function ComparisonDialog({ original, revised, trigger, title, threadId, onClose
           </CitationFollowupContext.Provider>
         </CitationNavigationContext.Provider>
       </div>
+      {quote?.threadId === threadId && original.runId && revised.runId &&
+        <ComparisonFollowup key={original.runId + "/" + revised.runId} closing={closing}
+          original={{ runId: original.runId, text: original.assistantText }}
+          revised={{ runId: revised.runId, text: revised.assistantText }}
+          onAdded={() => returnToDraft(quote.focusComposer)} />}
     </div>
   </dialog>;
 }

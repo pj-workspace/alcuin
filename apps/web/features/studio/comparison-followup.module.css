@@ -1,0 +1,50 @@
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px var(--gutter);
+  border-top: 1px solid var(--line-soft);
+}
+.actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+  min-height: 36px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 14px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.actions button.primary { color: var(--ultramarine); background: var(--ultramarine-soft); }
+.actions button.primary:enabled:hover {
+  background: color-mix(in srgb, var(--ultramarine) 17%, var(--surface-strong));
+  color: var(--ultramarine);
+}
+.actions button:disabled { opacity: .7; cursor: wait; }
+.actions > span { flex: 1; color: var(--muted); font-size: 13px; }
+.actions p { margin: 0; flex-basis: 100%; font-size: 13px; color: var(--danger); }
+.busy {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (max-width: 760px) {
+  .actions { padding: 8px 12px max(8px, env(safe-area-inset-bottom)); gap: 4px; }
+  .actions button { padding: 0 6px; min-height: 44px; flex: 1 auto; gap: 5px; }
+  .actions > span { padding-inline-start: 6px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .actions button { transition: background-color 150ms ease, color 150ms ease, transform 150ms var(--ease-out); }
+  .actions button:enabled:active { transform: scale(.97); }
+  .busy { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+}

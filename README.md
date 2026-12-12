@@ -8,6 +8,8 @@ Scroll up, select a passage, or open a citation while an answer is streaming to 
 
 To get another take in the same conversation, choose **More → Try another model** under a completed reply. Review the question, add any files or searches you need, and send when ready. Sending or canceling restores your previous draft and model settings. Choose **Compare replies** under the new answer to check each model and its sources, quote either answer, or jump back to it in the chat.
 
+On a phone, swipe between the two replies or tap their tabs. Each keeps its own reading position. Choose **Quote both replies** to bring both into your draft, or **Select passages** to pick a section from each. For replies longer than 1,200 characters, select a passage instead of quoting the whole reply. Studio checks both excerpts before adding either one. You can review the pair and edit your question before sending.
+
 To try a different direction, open **More → Branch from here** under a completed chat reply. The new chat can use the earlier conversation through that reply. Expand **Earlier messages** to see the text it received or jump to the original message and its sources. Choose **Back to branch** to return to your draft. You can continue either chat independently.
 
 To keep a dedicated assistant, choose **Workspace tools → Assistants → New assistant**. Give it a name, add any working preferences, then choose **Save and start chatting**. The directory also offers customization for knowledge and permissions. A fresh workspace prepares its own private assistant automatically. Running a conversation uses the saved configuration and requires no publishing step.

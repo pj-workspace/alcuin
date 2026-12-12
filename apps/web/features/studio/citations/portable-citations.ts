@@ -74,6 +74,18 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
   return { references, definitions };
 }
 
+// The collapsed preview is plain text. Keep the original source for range
+// checks and the expanded view, especially for code and partial selections.
+export function replyExcerptPreview(content: string): string {
+  const references = content.includes("[[cite:") ? referencesInMarkdown(content).references : [];
+  let copy = content;
+  for (const { start, end, label } of references.reverse()) {
+    copy = copy.slice(0, start) + (label ?? "") + copy.slice(end);
+  }
+  const plain = fromMarkdown(copy).children.map(plainText).join(" ").trim();
+  return plain || content;
+}
+
 function portableSource(href: string, sources: CitationSource[]): CitationSource | null {
   const source = resolveCitationSource(href, sources);
   if (source?.kind === "human_answer") return source;

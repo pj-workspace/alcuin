@@ -106,3 +106,104 @@ test("compares the replies to an original and revised question", async ({ page, 
   await expect(page.locator("section[data-draft-key]")).toContainText("Lantern AMBER");
   await expect(page.locator("section[data-draft-key]")).not.toContainText("Lantern JADE");
 });
+
+test("selects one passage per long reply, keeping touch navigation separate from vertical reading", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(100_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const created = await request.post(api + "/threads", { headers, data: { agent_id: "agt_operations", title: "Working titles" } });
+  const thread = await created.json();
+  const runs = api + "/threads/" + thread.id + "/runs";
+  async function answer(seed: string, revises?: string) {
+    const response = await request.post(runs, { headers, data: {
+      input: "For the working title, use the seed " + seed + ".", revises_run_id: revises,
+    } });
+    expect(response.status()).toBe(202);
+    const run = await response.json();
+    await expect.poll(async () => (await (await request.get(api + "/runs/" + run.id, { headers })).json()).status,
+      { timeout: 25_000 }).toBe("completed");
+    return run.id as string;
+  }
+  const first = await answer("AMBER" + "A".repeat(1250));
+  const second = await answer("JADE" + "B".repeat(1250), first);
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), label("en", "zh"));
+  await page.goto("/studio?thread=" + thread.id);
+  const editor = page.getByRole("textbox", { name: label("Message input", "消息输入") });
+  await editor.fill("Compare the two names.");
+  const compare = label("Compare replies", "对比回答");
+  await page.getByRole("button", { name: compare, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: compare, exact: true });
+  const pick = dialog.getByRole("button", { name: label("Select passages", "分别选取片段") });
+  await expect(pick).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: label("Quote both replies", "引用两条回答") })).toHaveCount(0);
+  if (isMobile) {
+    const session = await page.context().newCDPSession(page);
+    const current = dialog.getByRole("tab", { name: "新回答" });
+    const prior = dialog.getByRole("tab", { name: "原回答" });
+    const reading = dialog.locator('section[data-selected="true"] > [tabindex="0"]');
+    const bounds = (await reading.boundingBox())!;
+    const x = Math.round(bounds.x + bounds.width / 2), y = Math.round(bounds.y + bounds.height / 2);
+    async function swipe(dx: number, dy: number, cancel = false) {
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let i = 1; i <= 6; i++) {
+        await session.send("Input.dispatchTouchEvent", { type: "touchMove",
+          touchPoints: [{ x: x + dx * i / 6, y: y + dy * i / 6 }] });
+      }
+      if (Math.abs(dx) > 80) {
+        await expect.poll(() => dialog.locator("[data-dragging]").count()).toBe(1);
+        expect(Math.abs((await reading.boundingBox())!.x - bounds.x)).toBeGreaterThan(50);
+      }
+      await session.send("Input.dispatchTouchEvent", { type: cancel ? "touchCancel" : "touchEnd", touchPoints: [] });
+    }
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await swipe(24, 0);
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await swipe(120, 0, true);
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await swipe(5, -96);
+    await expect.poll(() => reading.evaluate(el => el.scrollTop)).toBeGreaterThan(20);
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await swipe(120, 4);
+    await expect(prior).toHaveAttribute("aria-selected", "true");
+    await expect(dialog.getByRole("region", { name: "新回答" })).toBeHidden();
+    expect(await reading.evaluate(el => el.scrollTop)).toBe(0);
+    await swipe(-120, 3);
+    await expect(current).toHaveAttribute("aria-selected", "true");
+    await expect(dialog.getByRole("region", { name: "原回答" })).toBeHidden();
+    expect(await reading.evaluate(el => el.scrollTop)).toBeGreaterThan(20);
+    await session.detach();
+  }
+  const tray = page.locator("section[data-draft-key]");
+  const field = page.getByRole("textbox", { name: label("Reply source", "回复原文") });
+  async function choose(word: string) {
+    await expect(field).toHaveValue(new RegExp(word));
+    await field.evaluate((el: HTMLTextAreaElement, term) => {
+      const from = el.value.indexOf(term);
+      el.setSelectionRange(from, from);
+    }, word);
+    for (const _ of word) await field.press("Shift+ArrowRight");
+    await expect(page.locator("dialog:modal").last().getByRole("status")).toContainText(word.length + " /");
+  }
+  await pick.click();
+  await choose("AMBER");
+  await page.getByRole("button", { name: label("Next", "下一步"), exact: true }).click();
+  await choose("JADE");
+  await page.getByRole("button", { name: label("Cancel", "取消"), exact: true }).click();
+  await expect(field).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await expect(tray).toHaveCount(0);
+  await pick.click();
+  await choose("AMBER");
+  await page.getByRole("button", { name: label("Next", "下一步"), exact: true }).click();
+  await choose("JADE");
+  const verified: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url() === api + "/search/messages/preview") verified.push(req.postDataJSON().run_id);
+  });
+  await page.getByRole("button", { name: label("Quote both", "引用这两段"), exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(verified.sort()).toEqual([first, second].sort());
+  await expect(tray.locator("blockquote")).toHaveText(["AMBER", "JADE"]);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("Compare the two names.");
+  await page.screenshot({ path: info.outputPath("quoted-passages.png"), scale: "css", animations: "disabled" });
+});

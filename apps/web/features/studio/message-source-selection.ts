@@ -1,3 +1,19 @@
+import type { MessageReferencePointer } from "@alcuin/contracts";
+
+// Only label a pair linked by an actual revision in this conversation. The
+// order in the composer can differ when one excerpt was already selected.
+export function pairedRevisionId(
+  threadId: string | null, pointers: readonly MessageReferencePointer[] | undefined,
+  revises: (id: string) => string | null | undefined,
+): string | undefined {
+  if (!threadId || pointers?.length !== 2 || pointers.some(p => p.role !== "assistant" || p.thread_id !== threadId)) return;
+  const first = pointers[0]!.run_id;
+  const second = pointers[1]!.run_id;
+  if (first === second) return;
+  if (revises(first) === second) return first;
+  if (revises(second) === first) return second;
+}
+
 // Source pointers count Unicode code points; native textarea ranges use UTF-16 and LF.
 export function sourceSelectionMap(before: string, excerpt: string, after: string) {
   const raw = before + excerpt + after;

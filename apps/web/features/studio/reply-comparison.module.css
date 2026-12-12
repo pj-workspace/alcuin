@@ -115,19 +115,28 @@
     position: relative;
   }
   .tabs button[aria-selected="true"] { font-weight: 590; color: var(--ink); }
-  .pair { grid-template-columns: minmax(0, 1fr); }
+  .pair { grid-template-columns: minmax(0, 1fr); overflow: clip; }
   .pane + .pane { border: 0; }
   /* Preserve the sheet size and both reading positions when switching replies. */
-  .pane { grid-area: 1 / 1; min-width: 0; }
+  .pane {
+    grid-area: 1 / 1;
+    min-width: 0;
+    translate: calc(var(--rest, 0%) + var(--swipe-offset, 0px)) 0;
+  }
   .pane[data-selected="false"] { visibility: hidden; pointer-events: none; }
+  .pane:first-child[data-selected="false"] { --rest: -100%; }
+  .pane:last-child[data-selected="false"] { --rest: 100%; }
+  .pane:first-child[data-selected="false"]:dir(rtl) { --rest: 100%; }
+  .pane:last-child[data-selected="false"]:dir(rtl) { --rest: -100%; }
+  .pair[data-dragging] .pane { visibility: visible; }
   .paneHeading h3 { display: none; }
   .paneHeading { margin-block: 4px 0; }
-  .reading { padding-bottom: max(16px, env(safe-area-inset-bottom)); font-size: 16px; }
+  .reading { padding-bottom: 12px; font-size: 16px; }
+  .pair:last-child .reading { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .heading button, .paneHeading a { width: 44px; height: 44px; }
   .reading :global(.assistant-actions button) { min-height: 44px; }
 }
 @media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
   .tabs::before { transition: transform var(--motion-base) var(--ease-spring); }
-  .pane[data-selected="true"] { animation: reveal 160ms var(--ease-out); }
-  @keyframes reveal { from { opacity: .48; transform: translateY(3px); } }
+  .pair:not([data-dragging]) .pane { transition: translate 190ms var(--ease-out), visibility 190ms; }
 }

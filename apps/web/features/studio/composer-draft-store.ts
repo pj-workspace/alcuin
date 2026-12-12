@@ -331,6 +331,33 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     update(key, { activeFiles, attachmentNames: files.map((file) => file.name), missingOrder: orders, ...missing(pointers) });
   }
 
+  // Validate against the latest draft and publish once, including when a pending
+  // reference is repaired. A failed group must leave every row untouched.
+  function stageVerifiedMessages(key: string, snapshots: readonly MessageReferencePart[]) {
+    if (!snapshots.length || snapshots.length > 4) return "invalid";
+    const current = read(key).messages;
+    const messages = current.slice();
+    let changed = false;
+    for (const snapshot of snapshots) {
+      const [row] = restoredMessages([snapshot]);
+      if (!row || snapshot.type !== "message_reference" || !snapshot.excerpt.trim() ||
+          Array.from(snapshot.excerpt).length !== snapshot.end - snapshot.start ||
+          !Number.isFinite(Date.parse(snapshot.created_at))) return "invalid";
+      const source = messagePointerKey(row.pointer);
+      const index = messages.findIndex(item => messagePointerKey(item.pointer) === source);
+      if (index < 0) {
+        if (messages.length >= 4) return "full";
+        messages.push({ ...row, snapshot });
+      } else {
+        if (messages[index]!.snapshot?.excerpt === snapshot.excerpt) continue;
+        messages[index] = { ...messages[index]!, snapshot, failed: false };
+      }
+      changed = true;
+    }
+    if (changed) update(key, { messages }, messages.length > current.length ? "edit" : "resolution");
+    return "ready";
+  }
+
   function finishText(key: string, current: Entry) {
     update(key, {
       ...(current.questionRevision ? { citations: [], messages: [] } : {}),
@@ -389,21 +416,9 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       return true;
     },
     stageVerifiedMessage(key: string, snapshot: MessageReferencePart) {
-      const [row] = restoredMessages([snapshot]);
-      if (!row || snapshot.type !== "message_reference" || !snapshot.excerpt.trim() ||
-          Array.from(snapshot.excerpt).length !== snapshot.end - snapshot.start ||
-          !Number.isFinite(Date.parse(snapshot.created_at))) return "invalid";
-      const current = read(key).messages;
-      const source = messagePointerKey(row.pointer);
-      const index = current.findIndex(item => messagePointerKey(item.pointer) === source);
-      if (index === -1 && current.length >= 4) return "full";
-      if (index >= 0 && current[index]!.snapshot?.excerpt === snapshot.excerpt) return "ready";
-      const messages = current.slice();
-      if (index < 0) messages.push({ ...row, snapshot });
-      else messages[index] = { ...messages[index]!, snapshot, failed: false };
-      update(key, { messages }, index < 0 ? "edit" : "resolution");
-      return "ready";
+      return stageVerifiedMessages(key, [snapshot]);
     },
+    stageVerifiedMessages,
     resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null) {
       const current = read(key).messages;
       if (!current.includes(expected)) return;

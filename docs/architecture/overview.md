@@ -339,6 +339,23 @@ execution record and resolves citations against its own Run. Matching citation
 numbers across replies do not imply matching evidence. Choosing a passage or
 source adds a verified reference to the draft and leaves submission to the user.
 
+On narrow screens, both panes stay mounted so each retains its scroll position.
+Horizontal swipes switch panes unless a text selection, interactive control or
+horizontal scroller owns the gesture. Tabs remain available for keyboard users.
+
+For a paired follow-up, Studio previews both message pointers in parallel and
+compares the returned text and offsets with each selection. It updates the
+current draft once, after both checks pass and the four-excerpt limit is
+satisfied. Closing the dialog cancels verification. Only the pointers persist
+in the browser. Each excerpt can contain up to 1,200 Unicode code points.
+
+The accepted message and citation records retain the exact excerpts. In the
+current Run's selected evidence, the model receives fresh IDs for the quoted
+replies. The Markdown parser removes earlier inline citation markers from
+assistant prose in those snippets while preserving examples in code. A quoted
+reply establishes what was said. Checking its claims requires the underlying
+sources.
+
 ### User-facing work records
 
 The Runs surface projects persisted execution records into results, decisions,

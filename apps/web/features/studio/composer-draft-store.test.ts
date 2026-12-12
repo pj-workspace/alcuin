@@ -710,3 +710,38 @@ test("trying another model stages only the original text and restores parked mod
     assert.equal(restored.reasoningEffort, "high");
   }
 });
+
+test("two verified replies are staged atomically by source, including across reload and duplicate requests", () => {
+  const { store, contents, reload } = fixture();
+  const original = {
+    thread_id: "thread", run_id: "r-old", role: "assistant" as const,
+    start: 1, end: 3, excerpt: "🌿字", type: "message_reference" as const,
+    thread_title: "Private title", created_at: "2026-12-12T08:00:00Z",
+  };
+  const revised = { ...original, run_id: "r-new" };
+  store.writeText(thread, "What changed?");
+  store.addMessages(thread, [original]);
+  const pending = store.read(thread).messages[0]!;
+  let changes = 0;
+  store.subscribe(() => changes++);
+  assert.equal(store.stageVerifiedMessages(thread, [original, { ...revised, end: 99 }]), "invalid");
+  assert.equal(store.read(thread).messages[0], pending);
+  assert.equal(changes, 0);
+  assert.equal(store.stageVerifiedMessages(thread, [original, revised]), "ready");
+  assert.equal(store.stageVerifiedMessages(thread, [original, revised]), "ready");
+  assert.equal(changes, 1);
+  assert.equal(store.read(thread).messages[0]?.rowId, pending.rowId);
+  assert.deepEqual(store.read(thread).messages.map(x => x.snapshot), [original, revised]);
+  assert.equal(store.read(thread).text, "What changed?");
+  assert.doesNotMatch(contents.get(thread)!, /🌿字|Private title|created_at/);
+  const reopened = reload().read(thread);
+  assert.deepEqual(reopened.messages.map(x => x.pointer.run_id), ["r-old", "r-new"]);
+  assert.ok(reopened.messages.every(x => !x.snapshot));
+  store.stageVerifiedMessage(thread, { ...original, run_id: "r-3" });
+  const full = store.read(thread);
+  assert.equal(store.stageVerifiedMessages(thread, [
+    { ...original, run_id: "r-4" }, { ...original, run_id: "r-5" },
+  ]), "full");
+  assert.equal(store.read(thread), full);
+  assert.deepEqual(store.read(key).messages, []);
+});

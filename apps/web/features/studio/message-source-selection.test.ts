@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { sentenceSelection, sourceSelectionMap } from "./message-source-selection.ts";
+import { pairedRevisionId, sentenceSelection, sourceSelectionMap } from "./message-source-selection.ts";
 
 const ordinary = sourceSelectionMap("🌱\r\n", "a\rb", "c");
 assert.equal(ordinary.text, "🌱\na\nbc");
@@ -41,3 +41,13 @@ assert.deepEqual(fromWindow("\n  Standalone line  \n", 8, "en"), [3, 18]);
 assert.equal(fromWindow("  continuation. ", 5, "en"), "clipped");
 assert.deepEqual(fromWindow("Known beginning.", 3, "en", false), [0, 16]);
 assert.deepEqual(fromWindow("前文。确实到末尾", 5, "zh", true, false), [3, 8]);
+
+const old = { thread_id: "chat", run_id: "old", role: "assistant" as const, start: 0, end: 5 };
+const revised = { ...old, run_id: "revised" };
+const origin = (id: string) => id === "revised" ? "old" : undefined;
+assert.equal(pairedRevisionId("chat", [old, revised], origin), "revised");
+assert.equal(pairedRevisionId("chat", [revised, old], origin), "revised");
+assert.equal(pairedRevisionId("chat", [old, revised], () => null), undefined);
+assert.equal(pairedRevisionId("other", [old, revised], origin), undefined);
+assert.equal(pairedRevisionId("chat", [old, { ...revised, role: "user" }], origin), undefined);
+assert.equal(pairedRevisionId("chat", [old, old], origin), undefined);

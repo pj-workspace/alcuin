@@ -46,6 +46,7 @@ import entryStyles from "./studio-entry.module.css";
 import { useTaskProposal } from "@/features/studio/tasks/use-task-proposal";
 import { TaskProposalPanel } from "@/features/studio/tasks/task-proposal-panel";
 import { ATTACHMENT_ACCEPT, ComposerAttachmentTray, useComposerAttachments, type AttachmentValidationIssue } from "@/features/studio/attachments";
+import { pairedRevisionId } from "./message-source-selection";
 import { DraftExcerpts } from "./message-excerpts";
 import { CitationThreadContext } from "./citations/citation-document";
 import { ArtifactCanvas, isArtifactResource } from "@/features/studio/artifacts";
@@ -1313,7 +1314,9 @@ export function StudioView({
                 if (!error) composerDrafts.consumeVoiceReview(draftKey, id);
                 return error;
               }} />}
-            {draft.messages.length > 0 && <DraftExcerpts items={draft.messages} draftKey={draftKey} disabled={composerBlocked} />}
+            {draft.messages.length > 0 && <DraftExcerpts items={draft.messages} draftKey={draftKey} disabled={composerBlocked}
+              pairedRevision={pairedRevisionId(passageThreadId, draft.messages.map(item => item.pointer),
+                id => state.turns.find(turn => turn.runId === id)?.questionRevision?.runId)} />}
             {draft.citations.length > 0 && <CitationDraft key={`citations:${draftKey}`} draftKey={draftKey} threadId={passageThreadId} items={draft.citations}
               disabled={composerBlocked} />}
             {draft.passagePointer && <ComposerPassage key={JSON.stringify([draftKey, draft.passagePointer])}
