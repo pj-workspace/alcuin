@@ -129,3 +129,28 @@ including single-character choices. Its `answer://{thread_id}/{run_id}/{input_id
 locator and `human_answer` metadata identify the original question. The input receipt
 retains the full saved answer. Skipping a question creates no source. The existing
 128-source limit applies. Only markers written by the model appear in its reply.
+
+### Explicitly quoting a clarification in a later turn
+
+The existing `citation-preview` and Run creation endpoints accept the same
+`{run_id, event_id}` pointer for a recorded answer. The operator selects a
+`citation.created` event in the current thread. The client sends no answer
+text, timestamp or locator in the pointer. Unsent source selections persist
+as event pointers only. A failed preview blocks sending until the user
+retries or removes that source.
+
+The API checks the workspace, thread, original Run and unique citation against
+the answered `run_inputs` row. It verifies the full question and answer against
+the current credential filter before taking an excerpt. On a later citation
+it follows the bounded source chain and verifies that each Run's user message
+included the preceding snapshot. Invalid, ambiguous and skipped receipts are
+unavailable. External tools cannot supply this source kind.
+
+The snapshot uses the original answer time for `retrieved_at` and preserves
+the original question, input and Run identifiers in `metadata`. Answers longer
+than 1,200 Unicode code points carry `metadata.truncated: true`. The original
+receipt retains the full answer. A new Run assigns a fresh local citation ID
+and describes the excerpt to the model as prior user input. This grants no
+permission to execute tools. Revising the follow-up requires selecting the
+source again. Copy and download still omit private receipt details from the
+source list.

@@ -177,6 +177,58 @@ class HumanInputStorage:
         )
         return [self._execution_event_projection(row) for row in rows]
 
+    def has_thread_answer_reference(
+        self, workspace_id: str, thread_id: str, run_id: str, citation_id: str, reference: dict,
+    ) -> bool:
+        """Match a unique re-citation with its exact saved source, never a model-generated pointer."""
+        return self._one(
+            """SELECT 1 FROM runs r JOIN messages m ON m.workspace_id = r.workspace_id
+              AND m.thread_id = r.thread_id AND m.run_id = r.id AND m.role = 'user'
+            CROSS JOIN LATERAL jsonb_array_elements(m.parts_json::jsonb) part(value)
+            WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ?
+              AND part.value = CAST(? AS jsonb)
+              AND 1 = (SELECT count(*) FROM events e
+                       WHERE e.workspace_id = r.workspace_id AND e.run_id = r.id
+                         AND e.type = 'citation.created'
+                         AND (e.payload_json::jsonb->>'citation_id' = ?
+                              OR (e.payload_json::jsonb->>'source_run_id' = ?
+                                  AND e.payload_json::jsonb->>'source_event_id' = ?)))
+            LIMIT 1""",
+            (workspace_id, thread_id, run_id, self._json(reference), citation_id,
+             reference["run_id"], reference["event_id"]),
+        ) is not None
+
+    def get_thread_answer_receipt(
+        self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
+    ) -> dict | None:
+        """Read a confirmed answer only when its original citation is unambiguous."""
+        row = self._one(
+            """SELECT i.question_json, i.answer_json, i.answered_at FROM run_inputs i
+            JOIN runs r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
+            WHERE i.workspace_id = ? AND r.thread_id = ? AND i.run_id = ? AND i.id = ?
+              AND i.status = 'answered' AND i.answered_at IS NOT NULL
+              AND 1 = (SELECT count(*) FROM events e
+                       WHERE e.workspace_id = i.workspace_id AND e.run_id = i.run_id
+                         AND e.type = 'citation.created'
+                         AND (e.payload_json::jsonb->>'citation_id' = ?
+                              OR e.payload_json::jsonb->>'locator' = ?
+                              OR e.payload_json::jsonb->'metadata'->>'input_id' = i.id))""",
+            (workspace_id, thread_id, run_id, input_id, citation_id, locator),
+        )
+        if not row:
+            return None
+        try:
+            question = json.loads(row["question_json"])
+            answer = json.loads(row["answer_json"])
+            if not isinstance(question, dict) or not isinstance(answer, dict) or answer.get("skip") is not False:
+                return None
+            question.pop("call_id", None)
+            prompt = HumanQuestion.model_validate(question, strict=True)
+            reply = HumanAnswer.model_validate(answer, strict=True)
+        except (TypeError, ValueError):
+            return None
+        return {"question": prompt.question, "answer": reply.answer, "answered_at": row["answered_at"]}
+
     def list_thread_input_answers(self, workspace_id: str, thread_id: str) -> list[dict]:
         rows = self._all(
             """SELECT i.id, i.run_id, i.question_json, i.answer_json FROM run_inputs i

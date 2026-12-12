@@ -29,7 +29,9 @@ def question_client():
         payloads.append(body)
         messages = body["messages"]
         tools = [m for m in messages if m["role"] == "tool"]
-        if not tools and "follow-up" not in str(messages[-1]["content"]):
+        if not tools and "follow-up update" in str(messages[-1]["content"]):
+            calls = [("write", "ops_update_ticket", {"ticket_id": "INC-104", "status": "resolved"})]
+        elif not tools and "follow-up" not in str(messages[-1]["content"]):
             calls = [("read", "ops_search_incidents", {"query": "current incident"})]
         elif len(tools) == 1:
             calls = [("question", "human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]}),

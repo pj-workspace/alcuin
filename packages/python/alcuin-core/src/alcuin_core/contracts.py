@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -359,6 +359,11 @@ def attachment_passage_locator(part: Mapping[str, Any]) -> str:
     return f"attachment://{part['attachment_id']}/passage/{part['start']}-{part['end']}"
 
 
+def human_answer_locator(thread_id: str, run_id: str, input_id: str) -> str:
+    path = "/".join(quote(value, safe="") for value in (thread_id, run_id, input_id))
+    return f"answer://{path}"
+
+
 def citation_locator_kind(locator: str) -> str | None:
     """Classify a recorded locator without connecting to it or resolving DNS."""
     if len(locator) > 4096 or "\\" in locator or any(
@@ -424,6 +429,26 @@ class CitationReference(CitationReferenceInput):
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> "CitationReference":
+        if self.metadata.get("kind") == "human_answer":
+            # Private receipts are valid only as structured snapshots. They
+            # must never become generally accepted source URLs.
+            fields = {"kind", "thread_id", "run_id", "input_id", "question", "answered_at"}
+            if (self.metadata.keys() - {"truncated"} != fields
+                    or self.metadata.get("truncated", True) is not True
+                    or any(not isinstance(self.metadata[key], str) for key in fields)):
+                raise ValueError("Invalid human answer metadata")
+            ids = [self.metadata[key] for key in ("thread_id", "run_id", "input_id")]
+            question = self.metadata["question"]
+            if (any(not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value) for value in ids)
+                    or self.locator != human_answer_locator(*ids)
+                    or self.source != "human_answer" or not re.fullmatch(r"s[1-9][0-9]*", self.citation_id or "")
+                    or self.retrieved_at != self.metadata["answered_at"]
+                    or datetime.fromisoformat(self.retrieved_at).tzinfo is None
+                    or not question.strip() or len(question) > 500 or self.label != question[:300]
+                    or question.lstrip().casefold().startswith("data:") or not self.snippet.strip()
+                    or ("truncated" in self.metadata and len(self.snippet) != 1200)):
+                raise ValueError("Invalid human answer snapshot")
+            return self
         kind = citation_locator_kind(self.locator)
         if not kind or not self.snippet.strip() or self.metadata.get("kind", kind) != kind:
             raise ValueError("Invalid citation locator, kind or excerpt")

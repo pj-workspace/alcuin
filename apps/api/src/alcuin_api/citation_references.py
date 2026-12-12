@@ -19,7 +19,7 @@ from alcuin_knowledge.service import legacy_excerpt_start
 from alcuin_storage import ControlPlaneRepository, RuntimeRepository
 
 from .document_passages import MAX_SOURCE_CHARS, citation_excerpt_offset, passage_excerpt
-from .security import redact_text
+from .security import contains_credentials, redact_text
 
 _MAX_ORIGIN_HOPS = 64
 
@@ -28,8 +28,7 @@ def resolve_citation_reference(
     repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
     secrets: tuple[str | None, ...],
 ) -> CitationReference:
-    event = repository.get_thread_citation_event(workspace_id, thread_id, pointer.run_id, pointer.event_id)
-    return _event_reference(event, pointer, secrets)
+    return _walk_references(repository, workspace_id, thread_id, pointer, secrets, selected=True)[0]
 
 
 def _unavailable() -> HTTPException:
@@ -81,7 +80,7 @@ def resolve_citation_origin(
     repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
     secrets: tuple[str | None, ...],
 ) -> CitationOrigin:
-    reference, hops = _origin_reference(repository, workspace_id, thread_id, pointer, secrets)
+    reference, hops = _walk_references(repository, workspace_id, thread_id, pointer, secrets)
     step = repository.get_thread_run_task_step(workspace_id, thread_id, reference.run_id)
     if step:
         return CitationOrigin(
@@ -96,10 +95,67 @@ def resolve_citation_origin(
     return CitationOrigin(reference=reference, question=redact_text(question, secrets), hops=hops)
 
 
-def _origin_reference(
+def _answer_reference(
+    repository: RuntimeRepository, workspace_id: str, thread_id: str,
+    chain: list[tuple[CitationReferenceInput, dict]], secrets: tuple[str | None, ...], selected: bool,
+) -> CitationReference:
+    """Rebuild from the receipt, then verify each re-citation against the accepted user message."""
+    origin, payload = chain[-1]
+    metadata = payload["metadata"]
+    input_id, citation_id = metadata.get("input_id"), payload.get("citation_id")
+    locator = payload.get("locator")
+    if not all(isinstance(value, str) and value for value in (input_id, citation_id, locator)):
+        raise _unavailable()
+    receipt = repository.get_thread_answer_receipt(
+        workspace_id, thread_id, origin.run_id, input_id, citation_id, locator,
+    )
+    if not receipt:
+        raise _unavailable()
+    question, answer, answered_at = receipt["question"], receipt["answer"], receipt["answered_at"]
+    # Inspect the full answer before clipping, including credentials split at the boundary.
+    expected = {"kind": "human_answer", "thread_id": thread_id, "run_id": origin.run_id,
+                "input_id": input_id, "question": question, "answered_at": answered_at}
+    if any(contains_credentials(value, secrets) for value in (answer, locator, *expected.values())):
+        raise _unavailable()
+    if len(answer) > 1200:
+        expected["truncated"] = True
+    previous = None
+    for pointer, item in reversed(chain):
+        if any(not isinstance(value, str) or contains_credentials(value, secrets)
+               for value in (pointer.run_id, pointer.event_id, item.get("citation_id"))):
+            raise _unavailable()
+        try:
+            reference = CitationReference(
+                **pointer.model_dump(), type="citation_reference", citation_id=item.get("citation_id"),
+                source="human_answer", label=question[:300], locator=locator, snippet=answer[:1200],
+                retrieved_at=answered_at, metadata=expected,
+            )
+        except ValidationError as exc:
+            raise _unavailable() from exc
+        recorded = reference.model_dump(exclude={"run_id", "event_id", "type"})
+        if previous is None:
+            original = reference
+            recorded.pop("retrieved_at")
+            # Original events written before explicit reuse omitted the truncation flag.
+            if "truncated" not in metadata:
+                recorded["metadata"].pop("truncated", None)
+        else:
+            if not repository.has_thread_answer_reference(
+                workspace_id, thread_id, pointer.run_id, item["citation_id"], previous.model_dump(),
+            ):
+                raise _unavailable()
+            recorded.update(source_run_id=previous.run_id, source_event_id=previous.event_id)
+        if item != recorded or item["metadata"].get("truncated", True) is not True:
+            raise _unavailable()
+        previous = reference
+    return reference if selected else original
+
+
+def _walk_references(
     repository: RuntimeRepository, workspace_id: str, thread_id: str, pointer: CitationReferenceInput,
-    secrets: tuple[str | None, ...],
+    secrets: tuple[str | None, ...], *, selected: bool = False,
 ) -> tuple[CitationReference, int]:
+    answers: list[tuple[CitationReferenceInput, dict]] = []
     seen: set[tuple[str, str]] = set()
     expected: tuple[str, str] | None = None
     for hops in range(_MAX_ORIGIN_HOPS + 1):
@@ -108,14 +164,27 @@ def _origin_reference(
             raise _unavailable()
         seen.add(key)
         event = repository.get_thread_citation_event(workspace_id, thread_id, *key)
-        reference = _event_reference(event, pointer, secrets)
-        identity = (reference.locator, reference.snippet)
-        if expected is not None and identity != expected:
+        payload = event.get("payload") if event else None
+        if not isinstance(payload, dict):
             raise _unavailable()
-        expected = identity
-        payload = event["payload"]
-        if "source_run_id" not in payload and "source_event_id" not in payload:
-            return reference, hops
+        metadata = payload.get("metadata")
+        original = "source_run_id" not in payload and "source_event_id" not in payload
+        if isinstance(metadata, dict) and metadata.get("kind") == "human_answer":
+            if expected is not None or "tool" in payload or "call_id" in payload:
+                raise _unavailable()
+            answers.append((pointer, payload))
+            if original:
+                return _answer_reference(repository, workspace_id, thread_id, answers, secrets, selected), hops
+        else:
+            if answers or payload.get("source") == "human_answer":
+                raise _unavailable()
+            reference = _event_reference(event, pointer, secrets)
+            identity = (reference.locator, reference.snippet)
+            if expected is not None and identity != expected:
+                raise _unavailable()
+            expected = identity
+            if original or selected:
+                return reference, hops
         try:
             pointer = CitationReferenceInput(
                 run_id=payload.get("source_run_id"), event_id=payload.get("source_event_id"),
@@ -137,7 +206,7 @@ def resolve_citation_passage(
     pointer: CitationReferenceInput, secrets: tuple[str | None, ...],
 ) -> CitationPassage:
     try:
-        reference, _ = _origin_reference(repository, workspace_id, thread_id, pointer, ())
+        reference, _ = _walk_references(repository, workspace_id, thread_id, pointer, ())
     except HTTPException as exc:
         raise _passage_unavailable() from exc
     if reference.metadata["kind"] == "attachment":
