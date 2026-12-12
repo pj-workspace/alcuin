@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight, Check, CircleMinus, MessageCircleQuestion, PencilLine } from "lucide-react";
 import { useI18n } from "@/shared/lib/i18n";
 import type { RunStatus } from "@alcuin/contracts";
@@ -8,6 +8,8 @@ import { EMPTY_QUESTION_DRAFT, questionDraftStore, validQuestionDraftScope, type
 import type { QuestionRecord } from "./question-model";
 import type { CitationSource } from "../citations/citation-model";
 import { AnswerActions } from "./answer-update";
+import { answerTitle } from "./answer-history";
+import { AnswerHistoryContext } from "./answer-history-context";
 
 import "./interaction-card.css";
 
@@ -34,6 +36,7 @@ export function QuestionCard(props: QuestionCardProps) {
 
 function QuestionCardBody({ record, scope, runStatus, onAnswer, source }: QuestionCardProps & { scope: QuestionDraftScope | null }) {
   const { t, locale } = useI18n();
+  const history = useContext(AnswerHistoryContext);
   const id = useId();
   const root = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -99,7 +102,9 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source }: Questi
     <section className="agent-question interaction-card" ref={root} data-question-id={record.id} data-state={record.state} aria-labelledby={`${id}-heading`} aria-busy={busy}>
       <div className="agent-question-heading interaction-heading">
         {record.state === "answered" ? <Check size={17} aria-hidden /> : pending ? <MessageCircleQuestion size={17} aria-hidden /> : <CircleMinus size={17} aria-hidden />}
-        <h3 id={`${id}-heading`} ref={heading} tabIndex={-1}>{t(pending ? "A question for you" : record.state === "answered" ? "Your answer" : record.state === "skipped" ? "Continued without an answer" : "This question is closed")}</h3>
+        <h3 id={`${id}-heading`} ref={heading} tabIndex={-1}>{source?.answerReference
+          ? answerTitle(source.answerReference, history, locale === "zh")
+          : t(pending ? "A question for you" : record.state === "answered" ? "Your answer" : record.state === "skipped" ? "Continued without an answer" : "This question is closed")}</h3>
         {date && Number.isFinite(date.getTime()) && <time dateTime={record.answeredAt}>{date.toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit" })}</time>}
       </div>
       <p className="agent-question-prompt" id={`${id}-prompt`} tabIndex={-1}>{record.question}</p>

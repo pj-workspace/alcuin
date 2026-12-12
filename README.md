@@ -192,7 +192,9 @@ Choose **Show in chat** to go to the reply and **Back to activity** to return. I
 
 When the assistant asks who a report is for, your answer stays with the original question. To refer to it later in the same chat, select **Use my answer** below your answer, in its citation, or in **Activity**. Your draft stays editable. Choose **Review question sources** to check the question, your words, and the time you answered. For long answers, the preview shows the first 1,200 characters and labels the excerpt. Remove it with the close button or send your follow-up when ready.
 
-Expand the quoted answer in your sent message and select **View original question** to read the full exchange. **Back to question** returns you to the follow-up. If you revise the follow-up, choose **Reuse sources** to include the answer again. A quoted answer supplies context only. Any action that requires your approval still needs a separate decision.
+If the audience changes, choose **Update answer** on the original question. A quote already in your draft still points to your original words. Open **Review question sources** and select **Use latest answer** to replace just that quote. To ask what changed, select both **Quote original answer** and **Quote latest answer** and send them together.
+
+Expand the quoted answer in your sent message and select **View original question** or **View update** to read the exact message you quoted. **Back to question** returns you to the follow-up. If you revise the follow-up, choose **Reuse sources** to include the answer again. A quoted answer supplies context only. Any action that requires your approval still needs a separate decision.
 
 ### Find an earlier message
 

@@ -139,6 +139,40 @@ OUTCOME_QUERIES = ("did the revised proposal run", "调整后的提议执行了�
 CURRENT_ANSWER = "Current answer update:\n"
 PRIOR_ANSWER = "Effective prior answer update:\n"
 AUDIENCE_QUERIES = ("What is the current audience for the report?", "这份报告现在写给谁看？")
+AUDIENCE_COMPARISONS = ("How did the report audience change? Cite both answers.", "报告的受众从谁改成了谁？请分别引用两次回答。")
+
+
+def compare_audience_answers(evidence: list[Any], *, zh: bool) -> str:
+    missing = "Expected two distinct answers to the same audience question."
+    question = "这份报告主要写给谁看？" if zh else "Who will read the report?"
+    if len(evidence) != 2:
+        return missing
+    # Selection order need not match chronology. Only the selected evidence
+    # can supply the two excerpts and this turn's citation IDs.
+    answers = {}
+    for row in evidence:
+        if not isinstance(row, dict) or row.get("source") != "human_answer":
+            return missing
+        meta = row.get("metadata")
+        if (not isinstance(meta, dict) or meta.get("kind") != "human_answer"
+                or meta.get("question") != question or not meta.get("run_id")
+                or not isinstance(row.get("snippet"), str) or not row["snippet"].strip()
+                or not re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", "")))):
+            return missing
+        answers["latest" if meta.get("original_event_id") else "original"] = row
+    if len(answers) != 2:
+        return missing
+    original, latest = answers["original"], answers["latest"]
+    before, after = original["metadata"], latest["metadata"]
+    if (after.get("original_run_id") != before["run_id"] or after["run_id"] == before["run_id"]
+            or any(not before.get(key) or after.get(key) != before[key] for key in ("thread_id", "input_id"))
+            or original["citation_id"] == latest["citation_id"]):
+        return missing
+    labels = ("原回答：", "更正后的回答：") if zh else ("Original answer: ", "Updated answer: ")
+    return "\n\n".join(
+        f"{label}{row['snippet']} [[cite:{row['citation_id']}]]"
+        for label, row in zip(labels, (original, latest), strict=True)
+    )
 
 
 def audience_reply(messages: list[dict[str, Any]], marker: str) -> str:
@@ -255,6 +289,8 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
         except ValueError:
             envelope = {}
         if isinstance(envelope, dict) and isinstance(envelope.get("evidence"), list):
+            if any(query in last_user for query in AUDIENCE_COMPARISONS):
+                return compare_audience_answers(envelope["evidence"], zh=AUDIENCE_COMPARISONS[1] in last_user)
             if "Who is the intended audience according to my selected answer?" in last_user:
                 for row in envelope["evidence"]:
                     if not isinstance(row, dict) or row.get("source") != "human_answer":

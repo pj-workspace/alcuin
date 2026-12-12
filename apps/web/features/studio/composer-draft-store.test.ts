@@ -172,6 +172,63 @@ test("citation drafts save only ordered event pointers and ignore stale lookups 
   assert.equal(reload().read(thread).citations.every(item => !item.snapshot && !item.failed), true);
 });
 
+test("replacing a corrected answer publishes once in a full draft and persists only ordered pointers", () => {
+  const { store, contents, reload } = fixture();
+  store.writeText(thread, "Keep my question");
+  const pointers = ["first", "original", "third", "last"].map(run_id => ({ run_id, event_id: "evt" }));
+  for (const pointer of pointers) store.addCitation(thread, pointer);
+  const pointer = { run_id: "updated", event_id: "new-event" };
+  const snapshot = {
+    ...pointer, type: "citation_reference" as const, citation_id: "s1", source: "human_answer",
+    label: "private question", locator: "answer://thread/updated/q1", snippet: "private correction",
+    retrieved_at: "2026-12-12T08:00:00Z", metadata: { kind: "human_answer" },
+  };
+  store.resolveCitation(thread, store.read(thread).citations[1]!, {
+    ...snapshot, ...pointers[1]!, locator: "answer://thread/original/q1", snippet: "original",
+  });
+  const before = store.read(thread).citations;
+  const expected = before[1]!;
+  let changes = 0;
+  store.subscribe(() => changes++);
+  assert.equal(store.replaceCitation(thread, expected, snapshot), true);
+  store.removeCitations(thread, [expected]);
+  assert.equal(changes, 1);
+  const draft = store.read(thread);
+  assert.equal(draft.text, "Keep my question");
+  for (const index of [0, 2, 3]) assert.equal(draft.citations[index], before[index]);
+  assert.deepEqual(draft.citations[1], { pointer, snapshot, failed: false });
+  pointers[1] = pointer;
+  assert.deepEqual(JSON.parse(contents.get(thread)!).citations, pointers);
+  assert.deepEqual(reload().read(thread).citations, pointers.map(pointer => ({ pointer, snapshot: null, failed: false })));
+});
+
+test("a stale answer replacement or a duplicate pointer or locator leaves every citation untouched", () => {
+  const { store } = fixture();
+  const original = { run_id: "original", event_id: "evt" };
+  const sibling = { run_id: "other", event_id: "evt" };
+  const snapshot = {
+    run_id: "updated", event_id: "evt", type: "citation_reference" as const, citation_id: "s1",
+    source: "human_answer", label: "question", locator: "answer://thread/updated/q1", snippet: "correction",
+    retrieved_at: "2026-12-12T08:00:00Z", metadata: { kind: "human_answer" },
+  };
+  store.addCitation(thread, original);
+  const stale = store.read(thread).citations[0]!;
+  store.removeCitations(thread, [stale]);
+  store.addCitation(thread, original);
+  store.addCitation(thread, sibling);
+  const locator = "answer://thread/other/q1";
+  store.resolveCitation(thread, store.read(thread).citations[1]!, { ...snapshot, ...sibling, locator });
+  const before = store.read(thread);
+  const expected = before.citations[0]!;
+  let changes = 0;
+  store.subscribe(() => changes++);
+  assert.equal(store.replaceCitation(thread, stale, snapshot), false);
+  assert.equal(store.replaceCitation(thread, expected, { ...snapshot, ...sibling }), false);
+  assert.equal(store.replaceCitation(thread, expected, { ...snapshot, locator }), false);
+  assert.equal(store.read(thread), before);
+  assert.equal(changes, 0);
+});
+
 test("blocked session storage leaves a usable memory draft and exposes its status", () => {
   const store = createComposerDraftStore(() => { throw Error("blocked"); });
   store.writeText(key, "retained");

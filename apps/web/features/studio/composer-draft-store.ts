@@ -456,6 +456,17 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       update(key, { citations: [...citations, { pointer, snapshot: null, failed: false }] });
       return true;
     },
+    replaceCitation(key: string, expected: DraftCitation, snapshot: CitationReferenceMessagePart): boolean {
+      const { citations } = read(key);
+      const index = citations.indexOf(expected);
+      if (index < 0 || citations.some(item =>
+        sameCitation(item.pointer, snapshot) || item.snapshot?.locator === snapshot.locator)) return false;
+      const { run_id, event_id } = snapshot;
+      const next = citations.slice();
+      next[index] = { pointer: { run_id, event_id }, snapshot, failed: false };
+      update(key, { citations: next });
+      return true;
+    },
     resolveCitation(key: string, expected: DraftCitation, snapshot: CitationReferenceMessagePart | null) {
       const { citations } = read(key);
       if (!citations.includes(expected)) return;

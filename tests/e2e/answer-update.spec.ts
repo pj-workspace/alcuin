@@ -108,9 +108,13 @@ test("correct a saved answer twice, trace it to the original question and use th
   await expect(corrected.locator(".agent-turn")).toContainText(claim(latest));
   const contextLabel = zh ? "参考的更正" : "Updated answers in context";
   const earlierReply = earlier.locator(".agent-turn");
-  await button(earlierReply, contextLabel).click();
-  await expect(earlierReply.getByText(first, { exact: true })).toBeVisible();
+  const context = button(earlierReply, contextLabel);
+  await context.click();
+  const panel = earlierReply.locator(`[id="${await context.getAttribute("aria-controls")}"]`);
+  await expect(panel.getByText(first, { exact: true })).toBeVisible();
   await expect(earlierReply.getByText(latest, { exact: true })).toHaveCount(0);
+  await expect(earlierReply.locator(".citation-source-row-text")).toContainText(zh ? "较早的更正" : "Earlier update");
+  await expect(corrected.locator(".citation-source-row-text")).toContainText(zh ? "最新回答" : "Latest answer");
   await corrected.locator(".user-turn").getByRole("link", { name: zh ? "查看原提问" : "View original question", exact: true }).click();
   await expect(card.getByRole("heading")).toBeFocused();
   await expect(card.locator("blockquote")).toHaveText(original);

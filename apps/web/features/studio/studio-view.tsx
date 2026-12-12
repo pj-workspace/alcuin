@@ -90,6 +90,8 @@ import { BranchHistory } from "./branch-history";
 import { BranchNavigationContext } from "./reply-branch-action";
 import { ReplySelectionShortcut } from "./reply-selection-shortcut";
 import { CitationNavigationContext, useCitationNavigation } from "./citations/citation-navigation";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
+import { createAnswerHistorySelector } from "./questions/answer-history";
 import { CitationFollowupContext } from "./citations/citation-followup";
 import { draftReference, useSourceRecovery } from "./use-source-recovery";
 import { PassageFollowupContext, PassageFollowupConflictError } from "./attachments/passage-followup";
@@ -322,6 +324,8 @@ export function StudioView({
   const waitingForHistory = Boolean(activeThreadId && state.thread?.id !== activeThreadId);
   const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
+  const selectAnswerHistory = useMemo(() => createAnswerHistorySelector(), []);
+  const answerHistory = selectAnswerHistory(passageThreadId, state.turns);
   const showQuotedStep = useCallback(() => setMobileSurface("canvas"), []);
   const quoteReader = useTaskQuoteReader(workspace.id, passageThreadId, state.turns, taskSession.task, showQuotedStep);
   const visibleCanvas = canvasOpen || Boolean(quoteReader.active);
@@ -1221,6 +1225,7 @@ export function StudioView({
   const revisionRunId = draft.questionRevision?.runId;
   const revisionOrigin = revisionRunId ? state.turns.find(turn => turn.runId === revisionRunId) : undefined;
   return (
+    <AnswerHistoryContext.Provider value={answerHistory}>
     <CitationThreadContext.Provider value={passageThreadId}><CitationNavigationContext.Provider value={origin.navigation}><CitationFollowupContext.Provider value={citationActions}><PassageFollowupContext.Provider value={passageActions}>
     <div className={clsx("studio-layout", !visibleCanvas && "canvas-closed")}>
       {entryLayout ? <div className={entryStyles.phoneEntryBrand}>Alcuin</div> :
@@ -1630,6 +1635,7 @@ export function StudioView({
         <Toast message={toast.message} />}
     </div>
     </PassageFollowupContext.Provider></CitationFollowupContext.Provider></CitationNavigationContext.Provider></CitationThreadContext.Provider>
+    </AnswerHistoryContext.Provider>
   );
 }
 

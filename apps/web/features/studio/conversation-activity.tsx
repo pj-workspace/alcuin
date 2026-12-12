@@ -1,7 +1,9 @@
 "use client";
 
 import { ArrowUpLeft, BookOpen, Check, ChevronRight, CircleAlert, FileText, ListChecks, MessageSquare, RotateCcw, ShieldCheck, Wrench } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
+import { answerTitle } from "./questions/answer-history";
 import { useI18n } from "@/shared/lib/i18n";
 import type { ConversationTurn } from "./thread-session-reducer";
 import { TurnPicker } from "./activity/turn-picker";
@@ -66,6 +68,9 @@ function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow;
   const { first, last, approval, question } = row;
   const type = first.type;
   const source = row.citation && scopeAnswerEvidence(row.citation, threadId);
+  const history = useContext(AnswerHistoryContext);
+  const answer = source?.answerReference ?? receipt?.answerReference;
+  const title = answer && answerTitle(answer, history, zh);
   const pages = source && citationPageLabel(source, zh);
   const proposal = approval && type === "approval.required" ? approval : null;
   const locale = zh ? "zh" : "en";
@@ -83,7 +88,9 @@ function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow;
     <span className={styles.node} aria-hidden>{Icon && <Icon size={13} />}</span>
     <details>
       <summary>
-        <span className={styles.title}>{headline(row, zh)}</span>
+        <span className={styles.title}>{title && source
+          ? (zh ? `将${title}列为来源` : `Added ${title.toLowerCase()} as a source`)
+          : title ?? headline(row, zh)}</span>
         {Number.isFinite(date.getTime()) && <time dateTime={first.timestamp}>
           {date.toLocaleTimeString(zh ? "zh-CN" : "en", { hour: "2-digit", minute: "2-digit" })}
         </time>}

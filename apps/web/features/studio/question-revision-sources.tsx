@@ -2,8 +2,10 @@
 
 import type { CitationReferencePointer, ExecutionEvent, MessageReferencePointer } from "@alcuin/contracts";
 import { Check, ChevronDown, Plus } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "@/shared/lib/i18n";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
+import { answerTitle, type AnswerHistory } from "./questions/answer-history";
 import { loadRunCitations } from "./citations/citation-access";
 import { collectCitationSources, isHumanAnswerCitation, isInternalCitationUrl, savedAnswer } from "./citations/citation-model";
 import { composerDrafts, messagePointer, messagePointerKey, sameCitation } from "./composer-draft-store";
@@ -18,7 +20,7 @@ function keyFor(item: Candidate) {
   return item.kind === "message" ? messagePointerKey(item.pointer) : JSON.stringify([item.pointer.run_id, item.pointer.event_id]);
 }
 
-function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], threadId: string | null, zh: boolean) {
+function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], threadId: string | null, zh: boolean, answers: AnswerHistory) {
   const fallback = zh ? "来源" : "Source";
   const options = new Map<string, Candidate>();
   function add(item: Candidate) {
@@ -33,7 +35,7 @@ function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], thread
     if (isHumanAnswerCitation(part.metadata, part.locator)) {
       const answer = savedAnswer(part, threadId);
       if (answer) add({ kind: "citation", pointer: { run_id: part.run_id, event_id: part.event_id },
-        title: (zh ? "你的回答 · " : "Your answer · ") + answer.question, excerpt: part.snippet });
+        title: answerTitle(answer, answers, zh) + " · " + answer.question, excerpt: part.snippet });
       continue;
     }
     const title = [part.metadata.filename, part.label, part.source].find((s): s is string => typeof s === "string" && !!s.trim() && !isInternalCitationUrl(s));
@@ -78,7 +80,8 @@ export function QuestionRevisionSources({ turn, threadId, draftKey, disabled }: 
       () => { if (active) setHistoryFailed(true); });
     return () => { active = false; };
   }, [runId, needsHistory, attempt]);
-  const options = useMemo(() => sourceOptions(turn, history, threadId, zh), [turn, history, threadId, zh]);
+  const answers = useContext(AnswerHistoryContext);
+  const options = useMemo(() => sourceOptions(turn, history, threadId, zh, answers), [turn, history, threadId, zh, answers]);
   const read = () => composerDrafts.read(draftKey);
   const draft = useSyncExternalStore(composerDrafts.subscribe, read, read);
   if ((!options.length && !historyFailed) || !runId || draft.questionRevision?.runId !== runId) return null;

@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
+import { answerPosition, answerTitle, createAnswerHistorySelector, matchesUpdate } from "../questions/answer-history.ts";
 import { answerInContext, answerUpdatePointers, latestAnswerUpdate } from "../questions/answer-update-model.ts";
 import { optimisticTurn } from "../thread-session-reducer.ts";
 import { quotedSources, verifiedQuoteMarkers } from "./quoted-sources.ts";
@@ -357,4 +358,64 @@ test("a reply can only point to the last accepted change at that time and its ve
   assert.equal(answerInContext(turns, "other", "reply", pointer), undefined);
   assert.equal(answerInContext([{ ...source, events: [...events, original] }, change], "t", "a", pointer), undefined);
   assert.equal(latestAnswerUpdate([source, { ...change, confirmedInput: undefined }], target), undefined);
+});
+
+test("quote the exact saved change, distinguish earlier updates and never roll a missing source back", () => {
+  const question = "Who is this for?";
+  const answered_at = "2026-12-01T00:12:00Z";
+  const metadata = { kind: "human_answer", thread_id: "t", run_id: "run-sources", input_id: "q1", question, answered_at };
+  const original = citation(3, { metadata, snippet: "Original", source: "human_answer", citation_id: "s1", locator: "answer://t/run-sources/q1" });
+  const events: ExecutionEvent[] = [
+    { ...citation(1, { input_id: "q1", question }), type: "input.required" },
+    { ...citation(2, { input_id: "q1", answer: "Original", answered_at }), type: "input.answered" },
+    original,
+  ];
+  const source = { ...optimisticTurn("source", "Draft", []), events, runId: "run-sources", optimistic: false, status: "completed" as const };
+  const target = { type: "answer_update" as const, run_id: source.runId, input_id: "q1", event_id: original.id, question };
+  const change = (id: string, text: string) => {
+    const payload = { source: "human_answer", snippet: text, locator: "answer://t/" + id + "/q1", citation_id: "s1",
+      metadata: { ...metadata, run_id: id, original_run_id: target.run_id, original_event_id: original.id } };
+    const event = { ...citation(4, payload), run_id: id, id: "event-" + id };
+    const snapshot = { ...payload, type: "citation_reference" as const, run_id: id, event_id: event.id, retrieved_at: answered_at, label: question };
+    const answer = savedAnswer(snapshot, "t")!;
+    const turn = { ...source, runId: id, answerUpdate: target, confirmedInput: text, events: [event] };
+    return { answer, turn, snapshot };
+  };
+  const originalAnswer = collectCitationSources([original])[0].answerReference!;
+  const first = change("a", "Intermediate");
+  const last = change("b", "Latest");
+  const select = createAnswerHistorySelector();
+  const turns = [source, first.turn, { ...last.turn, status: "failed" as const }];
+  const history = select("t", turns);
+  assert.equal(answerTitle(originalAnswer, history, true), "原回答");
+  assert.equal(answerTitle(first.answer, history, false), "Earlier update");
+  assert.equal(answerTitle(last.answer, history, false), "Latest answer");
+  const latest = answerPosition(originalAnswer, history).latest!;
+  assert.equal(latest.eventId, last.snapshot.event_id);
+  assert.equal(matchesUpdate(last.snapshot, latest), true);
+  for (const snapshot of [first.snapshot, { ...last.snapshot, snippet: "different" },
+    { ...last.snapshot, event_id: first.snapshot.event_id },
+    { ...last.snapshot, metadata: { ...last.snapshot.metadata, original_event_id: "other" } },
+    { ...last.snapshot, metadata: { ...last.snapshot.metadata, answered_at: "2026-12-02T00:00:00Z" } }]) {
+    assert.equal(matchesUpdate(snapshot, latest), false);
+  }
+  const requoted = savedAnswer({ ...last.snapshot, run_id: "other", event_id: "quote" }, "t")!;
+  assert.equal(answerPosition(requoted, history).role, "latest");
+  assert.equal(select("t", [...turns, optimisticTurn("id", "streaming", [])]), history);
+  assert.equal(select("other", turns).size, 0);
+  assert.equal(select("t", [{ ...source, events: events.slice(1) }, last.turn]).size, 0);
+  assert.equal(select("t", [last.turn, source]).size, 0);
+  assert.equal(select("t", [source, { ...last.turn, answerUpdate: { ...target, event_id: "forged" } }]).size, 0);
+  const event = last.turn.events[0];
+  for (const events of [[], [event, event], [first.turn.events[0]],
+    [{ ...event, payload: { ...event.payload, source_event_id: original.id } }],
+    [{ ...event, payload: { ...event.payload, snippet: "mismatch" } }]]) {
+    const missing = select("t", [source, first.turn, { ...last.turn, events }]);
+    assert.equal(answerPosition(originalAnswer, missing).role, "original");
+    assert.equal(answerPosition(originalAnswer, missing).latest, undefined);
+    assert.equal(answerPosition(first.answer, missing).role, "earlier");
+  }
+  for (const extra of [{ original_event_id: null }, { original_run_id: "b" }, { original_run_id: " " }, { original_event_id: "x/y" }]) {
+    assert.equal(savedAnswer({ ...last.snapshot, metadata: { ...last.snapshot.metadata, ...extra } }, "t"), undefined);
+  }
 });

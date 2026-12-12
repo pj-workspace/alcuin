@@ -189,6 +189,27 @@
 .citation-review-content .citation-snapshot-body { padding: 0; }
 .citation-review-content .citation-excerpt { max-height: none; overflow: visible; margin-block: 12px; font-size: 14px; }
 .citation-review-content .citation-snapshot-origin { font-size: 12px; }
+.citation-answer-switch {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  color: var(--ink); overflow-wrap: anywhere; font: 14px/1.6 var(--font-ui);
+}
+.citation-answer-switch strong { font-weight: 600; }
+.citation-answer-switch p { margin: 8px 0; white-space: pre-wrap; }
+.citation-answer-switch small, .citation-answer-switch time { display: block; color: var(--muted); font-size: 12px; }
+.citation-answer-switch time { margin-bottom: 10px; }
+.citation-answer-switch small[role=alert] { margin-top: 6px; color: var(--warning); }
+.citation-answer-switch button {
+  padding-inline: 10px; background: var(--ultramarine-soft); color: var(--ultramarine);
+  font: 550 13px/1.45 var(--font-ui);
+}
+.citation-answer-switch button:enabled:hover { color: var(--ultramarine); background: color-mix(in srgb, var(--ultramarine) 15%, transparent); }
+.citation-answer-switch button:disabled { cursor: default; opacity: .7; }
+@media (prefers-reduced-motion: no-preference) {
+  .citation-answer-switch, .citation-draft-item .citation-answer-body { animation: citation-review-in 180ms ease-out; }
+  .citation-answer-switch button { transition: background-color 160ms ease; }
+  .citation-answer-switch button[aria-busy=true] svg { animation: citation-check 850ms linear infinite; }
+}
+@keyframes citation-check { to { transform: rotate(360deg); } }
 .citation-review-shell > footer { justify-content: flex-end; border-top: 1px solid var(--line-soft); }
 .citation-review-shell > footer button { padding-inline: 14px; background: var(--ultramarine-soft); color: var(--ultramarine); font-size: 13px; font-weight: 560; }
 @keyframes citation-review-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }

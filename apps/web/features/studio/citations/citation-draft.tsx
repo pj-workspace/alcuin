@@ -30,7 +30,7 @@ export function CitationDraft({ items, draftKey, threadId, disabled }: {
   return <>
     {threadId && items.filter(item => !item.snapshot && !item.failed).map(item => <LoadCitation
       key={JSON.stringify([item.pointer.run_id, item.pointer.event_id])} item={item} draftKey={draftKey} threadId={threadId} />)}
-    <ComposerCitationReferences items={items} threadId={threadId} disabled={disabled}
+    <ComposerCitationReferences draftKey={draftKey} items={items} threadId={threadId} disabled={disabled}
       onRetry={pointer => composerDrafts.retryCitation(draftKey, pointer)} onRemove={pointer => {
         composerDrafts.removeCitations(draftKey, items.filter(item => sameCitation(item.pointer, pointer)));
       }} />
