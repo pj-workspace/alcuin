@@ -105,6 +105,7 @@ from alcuin_core.contracts import (
     QuestionRevision,
     MessageReferenceContext,
     MessageReferenceInput,
+    SavedMessageReference,
     MessageSearchRequest,
     MessageSearchResult,
     ThreadCreate,
@@ -140,7 +141,7 @@ from .knowledge_wiring import (
     knowledge_tool_definition,
 )
 from .mcp_gateway import MCPGateway
-from .message_context import build_message_context, overlaps_secret, public_reference, reference_snapshot
+from .message_context import answer_reference_snapshot, build_message_context, overlaps_secret, public_reference, reference_snapshot
 from .saved_passages import (
     PassagePage, PassageSearch, SavedPassage, SavedPassageInput, save_passage, search_passages,
 )
@@ -2171,6 +2172,36 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "Provide an answer of up to 4000 characters, or explicitly skip."})
         return await request_validation_exception_handler(request, exc)
 
+    def snapshot_answer_reference(scope: RequestScope, pointer: MessageReferenceInput) -> dict:
+        reference, text, _ = resolve_message_source(scope, pointer)
+        part = answer_reference_snapshot(reference, text)
+        if not part:
+            raise HTTPException(status_code=409, detail="Select the entire citation or line break")
+        return part
+
+    @app.get("/v1/runs/{run_id}/inputs/{input_id}/reply-reference", response_model_exclude_none=True)
+    def get_input_reply_reference(
+        run_id: str, input_id: str, scope: ScopeDependency, response: Response,
+    ) -> SavedMessageReference:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        saved = repository.get_input_reply_reference(scope.workspace_id, run_id, input_id)
+        if not saved:
+            raise missing("Reply reference")
+        # Titles can change. Preserve the saved title, but recheck visibility and
+        # exact source-relative citation markers under the current secret policy.
+        pointer = MessageReferenceInput.model_validate({key: saved[key] for key in MessageReferenceInput.model_fields})
+        try:
+            current = snapshot_answer_reference(scope, pointer)
+        except (ValueError, HTTPException) as exc:
+            raise missing("Reply reference") from exc
+        current["thread_title"] = saved["thread_title"]
+        if current != saved or any(correction_contains_credentials(saved[key], settings)
+                                   for key in ("excerpt", "thread_title", "created_at", "thread_id", "run_id")):
+            raise missing("Reply reference")
+        return SavedMessageReference.model_validate(saved)
+
     @app.post("/v1/runs/{run_id}/inputs/{input_id}", status_code=202)
     async def answer_input(run_id: str, input_id: str, payload: HumanAnswer, scope: ScopeDependency) -> dict:
         scope.require("run:create")
@@ -2180,14 +2211,14 @@ def create_app(
         require_run_agent(scope, run)
         if scope.embed and repository.get_task_run_link(scope.workspace_id, run_id):
             raise HTTPException(status_code=403, detail="Task orchestration is unavailable to embedded sessions")
-        if payload.step_reference:
+        if payload.step_reference or payload.reply_reference:
             require_workspace_operator(scope)
             scope.require("run:read")
 
-        def snapshot_step(pointer: MessageReferenceInput) -> dict:
-            part = snapshot_message_reference(scope, pointer)
+        def snapshot_selection(pointer: MessageReferenceInput) -> dict:
+            part = snapshot_answer_reference(scope, pointer)
             if correction_contains_credentials(part["excerpt"], settings):
-                raise ValueError("Unsafe step reference")
+                raise ValueError("Unsafe answer reference")
             if correction_contains_credentials(part["thread_title"], settings):
                 part["thread_title"] = "[REDACTED]"
             return part
@@ -2197,7 +2228,7 @@ def create_app(
         try:
             record = repository.answer_run_input(
                 scope.workspace_id, run_id, input_id, answer,
-                snapshot=snapshot_step if payload.step_reference else None,
+                snapshot=snapshot_selection if payload.step_reference or payload.reply_reference else None,
             )
         except RepositoryConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

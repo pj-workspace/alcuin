@@ -154,18 +154,85 @@ class HumanInputStorage:
         )
         if not source or selection.thread_id != task["thread_id"]:
             raise RepositoryConflict("The earlier step is unavailable")
+        return self._snapshot_selection(selection, snapshot)
+
+    @staticmethod
+    def _snapshot_selection(
+        selection: StepReferenceInput, snapshot: Callable[[MessageReferenceInput], dict],
+    ) -> dict:
         pointer = MessageReferenceInput.model_validate(selection.model_dump(exclude={"excerpt"}))
         saved = SavedMessageReference.model_validate(snapshot(pointer))
-        if saved.excerpt != selection.excerpt:
+        if any(getattr(saved, key) != value for key, value in selection.model_dump().items()):
             raise RepositoryConflict("The selected excerpt has changed")
         return saved.model_dump(exclude_none=True)
+
+    def _earlier_reply(
+        self, workspace_id: str, run_id: str, reference: MessageReferenceInput, *, lock: bool,
+    ) -> bool:
+        # The unique (run_id, role) messages establish turn order, independent of clock skew.
+        # Pin the same output that the snapshot resolver will read during an answer claim.
+        row = self._one(
+            """SELECT src.parts_json AS source_parts, dst.parts_json AS target_parts
+            FROM runs r JOIN messages m ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+              AND m.run_id = r.id AND m.role = 'assistant'
+            JOIN messages src ON src.workspace_id = r.workspace_id AND src.thread_id = r.thread_id
+              AND src.run_id = r.id AND src.role = 'user'
+            JOIN runs target ON target.workspace_id = r.workspace_id AND target.thread_id = r.thread_id
+            JOIN messages dst ON dst.workspace_id = target.workspace_id AND dst.thread_id = target.thread_id
+              AND dst.run_id = target.id AND dst.role = 'user'
+            WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ? AND target.id = ?
+              AND src.sequence < m.sequence AND m.sequence < dst.sequence
+              AND r.status = 'completed' AND m.status = 'completed'
+              AND src.status = 'completed' AND dst.status = 'completed'
+              AND NOT EXISTS (SELECT 1 FROM task_run_links l WHERE l.workspace_id = r.workspace_id
+                              AND l.run_id IN (r.id, target.id))
+              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id = r.workspace_id
+                              AND e.run_id IN (r.id, target.id) AND e.type = 'run.started'
+                              AND e.payload_json::jsonb->>'invocation' = 'requested_tool')"""
+            + (" FOR SHARE" if lock else ""),
+            (workspace_id, reference.thread_id, reference.run_id, run_id),
+        )
+        if not row:
+            return False
+        for key in ("source_parts", "target_parts"):
+            parts = json.loads(row[key])
+            if not isinstance(parts, list) or any(
+                not isinstance(part, dict) or part.get("type") == "task_instruction"
+                or part.get("source") in ("embed", "requested_tool") for part in parts
+            ):
+                return False
+        return True
+
+    def get_input_reply_reference(self, workspace_id: str, run_id: str, input_id: str) -> dict | None:
+        row = self._one(
+            """SELECT answer_json FROM run_inputs WHERE workspace_id = ? AND run_id = ? AND id = ?
+               AND status = 'answered' AND answered_at IS NOT NULL""",
+            (workspace_id, run_id, input_id),
+        )
+        if not row:
+            return None
+        try:
+            answer = json.loads(row["answer_json"])
+            if not isinstance(answer, dict) or answer.get("skip") is not False:
+                return None
+            saved = SavedMessageReference.model_validate(answer.pop("reply_reference", None), strict=True)
+            HumanAnswer.model_validate(answer, strict=True)
+            if saved.role != "assistant" or "step_reference" in answer:
+                return None
+            if not self._earlier_reply(workspace_id, run_id, saved, lock=False):
+                return None
+            result = saved.model_dump(exclude_none=True)
+            self._validate_no_raw_secrets(result)
+            return result
+        except (TypeError, ValueError):
+            return None
 
     def answer_run_input(
         self, workspace_id: str, run_id: str, input_id: str, answer: dict, *,
         snapshot: Callable[[MessageReferenceInput], dict] | None = None,
     ) -> dict | None:
         payload = HumanAnswer.model_validate(answer)
-        answer = payload.model_dump(exclude={"step_reference"})
+        answer = payload.model_dump(exclude={"step_reference", "reply_reference"})
         self._validate_no_raw_secrets(answer)
         answered_at = utc_now()
         with self.lock, self.connection:
@@ -184,7 +251,11 @@ class HumanInputStorage:
                 saved_answer["step_reference"] = self._step_reference_locked(
                     workspace_id, task, payload.step_reference, snapshot,
                 )
-                self._validate_no_raw_secrets(saved_answer)
+            if payload.reply_reference:
+                if task or not snapshot or not self._earlier_reply(workspace_id, run_id, payload.reply_reference, lock=True):
+                    raise RepositoryConflict("The earlier reply is unavailable")
+                saved_answer["reply_reference"] = self._snapshot_selection(payload.reply_reference, snapshot)
+            self._validate_no_raw_secrets(saved_answer)
             if task:
                 self._transition_task_input_locked(workspace_id, task, link, input_id, status)
             question = json.loads(row["question_json"])
@@ -200,6 +271,7 @@ class HumanInputStorage:
             owner = {key: link[key] for key in ("task_id", "step_id", "attempt_id")} if link else {}
             self._append_event_locked(workspace_id, run_id, "input.answered", {
                 **owner,
+                **({"has_reply_reference": True} if payload.reply_reference else {}),
                 "input_id": input_id, "call_id": question["call_id"],
                 "question": question["question"], **answer, "answered_at": answered_at,
             })
@@ -300,6 +372,7 @@ class HumanInputStorage:
             question.pop("call_id", None)
             prompt = HumanQuestion.model_validate(question, strict=True)
             answer.pop("step_reference", None)
+            answer.pop("reply_reference", None)
             reply = HumanAnswer.model_validate(answer, strict=True)
         except (TypeError, ValueError):
             return None
@@ -317,6 +390,7 @@ class HumanInputStorage:
         for row in reversed(rows):
             answer = json.loads(row["answer_json"])
             answer.pop("step_reference", None)
+            answer.pop("reply_reference", None)
             results.append({"id": row["id"], "run_id": row["run_id"],
                             "question": json.loads(row["question_json"]), "answer": answer})
         return results

@@ -190,6 +190,26 @@ event carry only the user's answer. The task detail returns the snapshot with
 its clarification so the question card and result history can reopen the
 original passage and its sources. Approvals cannot carry answer quotes.
 
+For ordinary chat questions, the same POST accepts `reply_reference` with
+the same selection fields. The two reference fields are mutually exclusive
+and both require a nonempty answer. Only a workspace operator with Run read
+and create permissions can attach a passage. The server locks and checks
+the source messages in the current workspace and thread. The completed
+assistant message must precede the question's user message by sequence.
+Task steps, direct tool invocations and embedded sessions are excluded.
+Selections that split a citation or a CRLF pair leave the question pending.
+
+Studio offers completed replies loaded in the current conversation. It
+encrypts the excerpt together with the answer under the existing question
+draft scope, including when the answer is a suggested option. The tool
+receives the excerpt as untrusted context for the resumed Run. The receipt
+event includes only `has_reply_reference: true` alongside the usual fields.
+As the receipt comes into view, Studio reads
+`GET /v1/runs/{run_id}/inputs/{input_id}/reply-reference` with operator
+and Run read permissions. This private, non-cacheable response contains the
+server-saved passage after the source text, visibility and citation spans
+are checked again. A failed read can be retried independently of submission.
+
 A pending question already suspends execution. Ordinary pause, interrupt and
 resume commands at that boundary return a conflict and preserve the pending
 input. The operator can answer, explicitly skip, or stop the Task. Stopping

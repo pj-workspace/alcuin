@@ -37,6 +37,25 @@ def reference_snapshot(reference: MessageReference, text: str) -> dict:
     return part
 
 
+def answer_reference_snapshot(reference: MessageReference, text: str) -> dict | None:
+    """Answer quotes must reopen at the same visible character boundaries."""
+    start, end = reference.start, reference.end
+    if any(text[edge - 1:edge + 1] == "\r\n" for edge in (start, end)):
+        return None
+    padding = len("[[cite:]]") + 128
+    if "[[cite:" not in text[max(0, start - padding):end + padding]:
+        return reference.model_dump()
+    # Reuse the reader's Markdown parser so code examples stay selectable.
+    window = build_message_context(reference, text, ())
+    edges = (len(window.before), len(window.before) + len(reference.excerpt))
+    if any(marker.start < edge < marker.end for marker in window.context_markers for edge in edges):
+        return None
+    part = reference.model_dump()
+    if "[[cite:" in reference.excerpt:
+        part["citation_markers"] = [marker.model_dump() for marker in window.citation_markers]
+    return part
+
+
 def build_message_context(
     reference: MessageReference, text: str, secrets: tuple[str | None, ...],
 ) -> MessageReferenceContext:
