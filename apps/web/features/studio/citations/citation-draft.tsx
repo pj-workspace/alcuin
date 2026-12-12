@@ -12,7 +12,9 @@ function LoadCitation({ draftKey, threadId, item }: { draftKey: string; threadId
     queueMicrotask(async () => {
       if (controller.signal.aborted) return;
       try {
-        const snapshot = await alcuinApi.previewCitation(threadId, item.pointer, controller.signal);
+        const request = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+        const snapshot = await alcuinApi.previewCitation(threadId, item.pointer, request);
+        request.throwIfAborted();
         const valid = !isHumanAnswerCitation(snapshot.metadata, snapshot.locator) || savedAnswer(snapshot, threadId);
         if (!controller.signal.aborted) composerDrafts.resolveCitation(draftKey, item, valid ? snapshot : null);
       } catch {

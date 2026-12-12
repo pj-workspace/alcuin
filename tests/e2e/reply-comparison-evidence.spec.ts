@@ -384,6 +384,47 @@ test("reuses verified excerpts from a citation preview and source list without c
   expect(saved.parts.filter(part => part.type === "message_reference")).toMatchObject([originals[1], originals[0]]);
 });
 
+test("one stalled excerpt can be retried without losing the other reply or the draft", async ({ page, request, isMobile }) => {
+  test.setTimeout(75_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const { thread, original, runsUrl } = await comparisonExcerpts(request, label);
+  const posted: string[] = [];
+  page.on("request", req => { if (req.method() === "POST" && req.url() === runsUrl) posted.push(req.url()); });
+  await page.addInitScript(locale => localStorage.setItem("alcuin-locale", locale), isMobile ? "zh" : "en");
+  await page.goto("/studio?thread=" + thread.id);
+  const draft = label("Which one should I use?", "我该采用哪一条？");
+  const editor = page.getByRole("textbox", { name: label("Message input", "消息输入") });
+  const tray = page.locator("section[data-draft-key]");
+  await editor.fill(draft);
+  await page.getByRole("button", { name: label("Compare replies", "对比回答"), exact: true }).click();
+  await page.getByRole("button", { name: label("Quote both replies", "引用两条回答"), exact: true }).click();
+  await expect(tray.locator("summary")).toHaveCount(2);
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let delayed = false;
+  await page.route(api + "/search/messages/preview", async route => {
+    if (delayed || route.request().postDataJSON().run_id !== original.run_id) return route.continue();
+    delayed = true;
+    await gate;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await page.reload();
+    await expect(tray.locator("summary")).toContainText(label("New reply", "新回答"));
+    const retry = tray.getByRole("button", { name: label("Retry", "重试"), exact: true });
+    await expect(retry).toBeEnabled({ timeout: 18_000 });
+    expect(delayed).toBe(true);
+    await expect(page.locator(".composer-wrap .send-button")).toBeDisabled();
+    await retry.click();
+    await expect(tray.locator("summary strong")).toHaveText([label("Original reply", "原回答"), label("New reply", "新回答")]);
+  } finally {
+    resume();
+  }
+  await expect(editor).toHaveValue(draft);
+  await expect(page.locator(".composer-wrap .send-button")).toBeEnabled();
+  expect(posted).toEqual([]);
+});
+
 test("reviews both draft excerpts in place and adjusts only the second reply's citation", async ({ page, request, isMobile }, info) => {
   test.setTimeout(90_000);
   const label = (en: string, zh: string) => isMobile ? zh : en;

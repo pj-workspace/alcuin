@@ -20,7 +20,9 @@ export function DraftExcerptStatus({ item, draftKey, disabled, position }: {
     queueMicrotask(async () => {
       if (signal.aborted) return;
       try {
-        const part = await alcuinApi.previewMessageReference(item.pointer, signal);
+        const request = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+        const part = await alcuinApi.previewMessageReference(item.pointer, request);
+        request.throwIfAborted();
         if (!signal.aborted) composerDrafts.resolveMessage(draftKey, item, part);
       } catch (error) {
         if (signal.aborted) return;

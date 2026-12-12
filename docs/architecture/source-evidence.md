@@ -136,8 +136,10 @@ The existing `citation-preview` and Run creation endpoints accept the same
 `{run_id, event_id}` pointer for a recorded answer. The operator selects a
 `citation.created` event in the current thread. The client sends no answer
 text, timestamp or locator in the pointer. Unsent source selections persist
-as event pointers only. A failed preview blocks sending until the user
-retries or removes that source.
+as event pointers only. When a draft reopens, each citation or message
+excerpt has its own 12-second preview timeout. A timeout keeps the draft
+and other previews intact. Sending stays blocked until the user successfully
+retries or removes the unresolved source.
 
 The API checks the workspace, thread, original Run and unique citation against
 the answered `run_inputs` row. It verifies the full question and answer against
