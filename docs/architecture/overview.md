@@ -690,6 +690,21 @@ Claims in the revised reply still require their own evidence. Studio uses
 the saved range to reopen the exact occurrence and the Run ID to compare
 the two replies. Both Messages remain intact.
 
+Studio derives **Correction history** from the active Thread’s saved messages.
+Each completed correction points to one earlier completed assistant reply.
+The index rejects ambiguous Run IDs and mismatched source text. Counts include
+descendants. Comparison follows each entry’s direct parent, including when
+several corrections start from the same reply. A compact before-and-after
+preview requires identical text on both sides of the selected range.
+
+Draft notices use only directly intersecting selections on that exact Run.
+Positions never transfer across a chain of edited replies. If the draft covers
+the whole change and the surrounding text matches, Studio can preselect the
+corresponding words in the new reply. The reader confirms or adjusts the range.
+Studio verifies it with the message preview endpoint, checks the original draft
+row again and persists the replacement pointer before publishing the change.
+A duplicate, failed verification or storage failure leaves the old row intact.
+
 **Compare replies** pairs completed replies by the persisted original Run ID
 within the current Thread. Each pane reads the model and effort from its own
 execution record and resolves citations against its own Run. Matching citation

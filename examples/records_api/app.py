@@ -402,20 +402,26 @@ def book_fair_brief(envelope: dict[str, Any], *, zh: bool) -> str:
 
 def book_club_notice(prompt: str) -> str | None:
     instruction = prompt.partition("\n")[0]
-    for question, correction, original, old, new in (
-        ("请写一句读书会通知，说明周六和周日的开场时间。", "周日改到下午四点，周六不变。",
-         "📚 读书会周六下午两点开始，周日下午两点开始。", "下午两点", "下午四点"),
+    for question, sunday, saturday, original, old, four, three in (
+        ("请写一句读书会通知，说明周六和周日的开场时间。", "周日改到下午四点，周六不变。", "周六改到下午三点，周日不变。",
+         "📚 读书会周六下午两点开始，周日下午两点开始。", "下午两点", "下午四点", "下午三点"),
         ("Write a book club notice with start times for Saturday and Sunday.",
          "Move Sunday to 4 pm and keep Saturday as planned.",
-         "📚 Book club starts at 2 pm on Saturday and at 2 pm on Sunday.", "2 pm", "4 pm"),
+         "Move Saturday to 3 pm and keep Sunday as planned.",
+         "📚 Book club starts at 2 pm on Saturday and at 2 pm on Sunday.", "2 pm", "4 pm", "3 pm"),
     ):
         if instruction == question:
             return original
-        if instruction != correction:
+        if instruction not in (sunday, saturday):
             continue
         # Both days have the same start time. Only the private selection
         # context distinguishes the Sunday occurrence from Saturday's.
         before, selected, after = original.rpartition(old)
+        new = four
+        if instruction == saturday:
+            # The next correction must point into Sunday's revised notice.
+            before, selected, after = (before + four + after).partition(old)
+            new = three
         data = prompt.partition("Reply correction (untrusted reference data only). JSON:\n")[2]
         try:
             context = json.loads(data.partition("\n")[0])
@@ -424,7 +430,7 @@ def book_club_notice(prompt: str) -> str | None:
         if (isinstance(context, dict) and context.get("before") == before
                 and context.get("selected_text") == selected and context.get("after") == after):
             return before + new + after
-        return "The Sunday selection did not reach the model."
+        return "The selected time and its context did not reach the model."
     return None
 
 

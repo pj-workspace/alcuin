@@ -135,6 +135,7 @@ test("corrects only the selected occurrence and keeps the original reply and pen
   const compare = turn(followup).getByRole("button", { name: compareName, exact: true });
   async function checkTurn() {
     await expect(compare).toBeEnabled();
+    await expect(turn(source).getByRole("button", { name: label("View 1 correction", "查看 1 次更正") })).toBeEnabled();
     await expect(answer).toHaveText(original);
     const summary = turn(followup).locator("[data-reply-correction] summary");
     await expect(summary.locator("mark")).toHaveText(excerpt);

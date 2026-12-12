@@ -236,6 +236,10 @@ If a reply gets a detail wrong, select the words and choose **Correct passage**.
 
 The original reply stays in the conversation. Expand the quoted passage above your correction to return to the exact words. When the new reply is ready, choose **Compare replies** to review what actually changed and inspect each reply’s sources. On a phone, switch between **Original reply** and **New reply**.
 
+When you come back to an older reply, the correction count under it opens **Correction history**. Each entry shows what you asked to change and which reply you were editing. Compare a pair or open the new reply, then choose **Back to original reply** to return. The history includes later edits to a corrected reply, so you can follow several changes from the first answer.
+
+If a draft quotes words you corrected in this conversation, **Correction available** appears beside that quote. For the book club example, only the Sunday quote gets a notice when you change Sunday’s time. Choose **Use new reply** to review a proposed selection or pick the words yourself. **Replace quote** checks the new passage and saves it in place. Your other quotes and draft text stay put. Nothing is sent until you choose **Send message**.
+
 To keep an exact passage for later, select text in a completed reply and choose the bookmark icon, or choose **More → Save passage**. Bookmarks are shared with operators in this workspace. **Search → Saved** finds passages by the original words or conversation title. Open one to see the exact selection in context, then choose **Back to search results** to return. Removing a bookmark leaves the conversation and existing drafts intact.
 
 To reuse saved words in another chat, choose **+ → Quote saved passages**. Choose up to four excerpts and select **Add to draft**. You can review the original sources before sending. Saving or selecting a passage never sends a message.
