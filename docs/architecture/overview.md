@@ -464,9 +464,28 @@ is a private, uncached download in plan order.
 Each section uses the full reply and that Run's own citation records. The
 document renderer numbers sources by first use across the file and links
 Word references to unique bookmarks. Missing and ambiguous references are
-labelled explicitly. The API excludes separate guidance, approvals, questions
+labelled explicitly. By default the API excludes separate guidance, approvals, questions
 and saved excerpts of human answers or conversation messages. The selected
 reply itself and cited file or knowledge excerpts can contain private text.
+
+An operator may explicitly add individual records to an **Answers and decisions**
+appendix. Opening this option reads `GET /v1/tasks/{task_id}/result/receipts`
+with the current `plan_id` and optional `locale` (`en` or `zh`). The response
+is private and uncached. Both endpoints require the same workspace and
+`run:read` operator access. The preview checks each completed step against
+its latest attempt, Run and saved reply. It projects the question and answer
+or action label, status and UTC decision time. Skipped questions carry no
+answer. A grant without a verified execution outcome is explicitly marked
+unconfirmed. Pending requests, tool parameters, approval notes, attached
+passages, private guidance and credential-bearing records are excluded.
+
+The optional `receipt_keys` field in the download request contains at most
+128 distinct fingerprints from this preview. Each fingerprint binds the
+workspace, thread, task, plan, step, attempt, Run, record and displayed content.
+The server recomputes them only for the selected steps. Unknown, stale,
+duplicate or unrelated keys fail the entire download with HTTP 409. Keys
+confer no access and never appear in the file. The appendix preserves
+plan order and renders user content literally before the cited sources.
 
 Studio checks the IDs, the last completed attempt and the exact summary prefix before enabling quotes. If that fails, the reader labels the preview and offers a retry. Quoting from a result uses the same server-verified message pointers as chat. Opening an earlier step or adding an excerpt never starts a Run.
 

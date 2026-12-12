@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 
 from alcuin_core.tasks import Task, TaskCommand, TaskCreate, TaskPlanUpdate, TaskStatus
 from alcuin_core.tasks import TaskPlanProposal, TaskPlanProposalRequest
@@ -14,7 +14,8 @@ from pydantic import UUID4
 
 from ..security import RequestScope, resolve_scope
 from .activity import ActivityScope, TaskActivityPage, activity_position
-from .downloads import TaskDownload, download_task_result
+from .downloads import ResourceId, TaskDownload, download_task_result, report_receipts
+from .report_receipts import ReportReceiptOption
 from .service import TaskNotFound, TaskService, TaskStateConflict
 from .planning import PlanningError
 
@@ -152,6 +153,19 @@ def create_task_router(service: TaskService) -> APIRouter:
         try:
             return service.get(scope.workspace_id, task_id)
         except TaskNotFound as exc:
+            raise _task_error(exc) from exc
+
+    @router.get("/v1/tasks/{task_id}/result/receipts")
+    def get_report_receipts(
+        task_id: str, plan_id: ResourceId, response: Response, scope: ScopeDependency,
+        locale: Literal["en", "zh"] = "en",
+    ) -> list[ReportReceiptOption]:
+        _ensure_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            return report_receipts(service, scope.workspace_id, task_id, plan_id, locale)
+        except (TaskNotFound, TaskStateConflict) as exc:
             raise _task_error(exc) from exc
 
     @router.post("/v1/tasks/{task_id}/result/download", response_class=Response)
