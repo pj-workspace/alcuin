@@ -439,12 +439,45 @@ test("message excerpts keep ordered scoped pointers across promotion, reload and
   assert.deepEqual(restored.read(thread).messages.map(item => item.pointer), [first, second]);
   const pending = restored.read(thread).messages[0]!;
   restored.resolveMessage(thread, pending, { ...part, end: 10 });
-  assert.equal(restored.read(thread).messages[0]!.failed, true);
+  assert.equal(restored.read(thread).messages[0]!.failure, "unavailable");
   restored.retryMessage(thread, restored.read(thread).messages[0]!);
   restored.removeMessages(thread, [pending]);
-  assert.equal(restored.read(thread).messages[0]!.failed, false);
+  assert.equal(restored.read(thread).messages[0]!.failure, null);
   assert.equal(restored.addMessages(thread, [10, 20, 30].map(start => ({ ...first, start, end: start + 7 }))), false);
   assert.equal(restored.read(thread).messages.length, 2);
+});
+
+test("retrying one restored excerpt preserves order and ignores late previews without persisting content", () => {
+  const { store, contents, reload } = fixture();
+  const first = { thread_id: "source", run_id: "r", role: "assistant" as const, start: 2, end: 4 };
+  const second = { ...first, role: "user" as const };
+  store.writeText(thread, "Keep this draft");
+  store.addMessages(thread, [first, second]);
+  const saved = contents.get(thread);
+  const restored = reload();
+  const [left, right] = restored.read(thread).messages;
+  assert.ok(left && right);
+  const part = { ...second, type: "message_reference" as const, excerpt: "🌿好", thread_title: "Private", created_at: "2026-12-01T00:00:00Z" };
+  restored.resolveMessage(thread, left, null, "temporary");
+  restored.resolveMessage(thread, right, { ...part, excerpt: "🌿" });
+  const [temporary, unavailable] = restored.read(thread).messages;
+  assert.ok(temporary && unavailable);
+  assert.equal(temporary.failure, "temporary");
+  assert.equal(unavailable.failure, "unavailable");
+  assert.equal(unavailable.snapshot, null);
+  restored.retryMessage(thread, unavailable);
+  const retry = restored.read(thread).messages[1]!;
+  assert.equal(retry.failure, null);
+  restored.resolveMessage(thread, right, null);
+  assert.equal(restored.read(thread).messages[1], retry);
+  restored.resolveMessage(thread, retry, part);
+  const ready = restored.read(thread);
+  assert.equal(ready.messages[0], temporary);
+  assert.equal(ready.messages[1]!.rowId, right.rowId);
+  assert.equal(ready.messages[1]!.snapshot, part);
+  assert.equal(ready.messages[1]!.failure, null);
+  assert.equal(ready.text, "Keep this draft");
+  assert.equal(contents.get(thread), saved);
 });
 
 test("adjusting a quote keeps its order and draft, and persists only its new range", () => {

@@ -33,6 +33,21 @@ offsets `start` and `end` relative to the excerpt. The full saved Markdown
 determines which native markers belong to prose. Incomplete markers, code,
 escaped syntax and link labels do not become citations.
 
+The optional `context_markers` field uses the same format relative to the entire
+visible window (`before` + excerpt + `after`). The API derives both lists
+from the same parse, trimming incomplete outer markers when possible without
+expanding the window. Studio validates the reference and marker spans before
+looking up records from that reply. Older responses support numbered sources
+within the verified excerpt only. Literal examples in clipped windows remain
+plain text.
+
+Within one open review, Studio keeps visited windows and scroll positions by
+draft row. Switching rows cancels pending reads. Adjustments convert the
+visible selection back to the saved Unicode offsets and require an exact
+preview match. A partially selected citation number cannot be saved.
+Reloading a draft verifies each pointer individually. A failed verification
+keeps the row in place and blocks sending until retry or removal.
+
 When an assistant excerpt includes marker syntax, the server saves the verified
 spans with the quote at submission. Only these spans are removed from the new
 Run's model input. A selection that starts inside a code block keeps its

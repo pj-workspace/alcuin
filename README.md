@@ -174,7 +174,11 @@ To follow up on a specific passage, select text in a completed reply and choose 
 
 To compare decisions from different conversations, choose **Select excerpts** in search. Select up to four messages across searches, then choose **Add to draft**. Open a selection to check the exact words or remove it before sending. Sending copies the selected words into the current conversation, where its readers can see them.
 
-To check the wording before sending, expand a draft excerpt and choose **Review original**. The current excerpt is highlighted in its message. Choose **Adjust excerpt**, select the words you want, then **Use selection**. To quote one sentence, place the cursor in it and choose **Select sentence**. Closing the reader without saving keeps your previous selection. For the full conversation, choose **Open original in new tab**. Your draft stays open.
+To check the wording before sending, expand a draft excerpt and choose **Review original**. Use the arrows to compare excerpts without closing the reader. Each keeps its reading position. Select a numbered source or its title to see the record behind that reply. The conversation title opens the original message in a new tab.
+
+Choose **Adjust excerpt**, select the words you want, then **Use selection**. To quote one sentence, place the cursor in it and choose **Select sentence**. Include the entire citation number to keep the source. Only the current excerpt changes. Closing the reader without saving keeps your previous selection.
+
+If an excerpt cannot be restored after a refresh, Studio shows its position, speaker and length. Retry that row or remove it before sending. Your question and other excerpts stay in place.
 
 In the answer, select a citation to read the excerpt, its speaker and its original time. Follow the original message link to see those words in context. **Back to citation** returns to the reference you were reading.
 

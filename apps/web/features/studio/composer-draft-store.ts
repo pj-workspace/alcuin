@@ -11,7 +11,7 @@ export interface DraftMessageReference {
   rowId: number;
   pointer: MessageReferencePointer;
   snapshot: MessageReferencePart | null;
-  failed: boolean;
+  failure: "temporary" | "unavailable" | null;
 }
 
 export function messagePointer({ thread_id, run_id, role, start, end }: MessageReferencePointer): MessageReferencePointer {
@@ -30,7 +30,7 @@ function restoredMessages(value: unknown): DraftMessageReference[] {
         !["user", "assistant"].includes(p.role) || !Number.isSafeInteger(p.start) ||
         !Number.isSafeInteger(p.end) || p.start < 0 || p.end <= p.start || p.end - p.start > 1200) continue;
     if (!items.some(item => messagePointerKey(item.pointer) === messagePointerKey(p))) {
-      items.push({ rowId: ++nextExcerptRowId, pointer: messagePointer(p), snapshot: null, failed: false });
+      items.push({ rowId: ++nextExcerptRowId, pointer: messagePointer(p), snapshot: null, failure: null });
     }
   }
   return items;
@@ -350,7 +350,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
         messages.push({ ...row, snapshot });
       } else {
         if (messages[index]!.snapshot?.excerpt === snapshot.excerpt) continue;
-        messages[index] = { ...messages[index]!, snapshot, failed: false };
+        messages[index] = { ...messages[index]!, snapshot, failure: null };
       }
       changed = true;
     }
@@ -419,11 +419,15 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       return stageVerifiedMessages(key, [snapshot]);
     },
     stageVerifiedMessages,
-    resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null) {
+    resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null, failure: NonNullable<DraftMessageReference["failure"]> = "unavailable") {
       const current = read(key).messages;
       if (!current.includes(expected)) return;
-      if (snapshot && messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)) snapshot = null;
-      update(key, { messages: current.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) }, "resolution");
+      if (snapshot && (snapshot.type !== "message_reference" || messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)
+        || typeof snapshot.excerpt !== "string" || !snapshot.excerpt.trim()
+        || Array.from(snapshot.excerpt).length !== expected.pointer.end - expected.pointer.start
+        || typeof snapshot.thread_title !== "string" || !Number.isFinite(Date.parse(snapshot.created_at)))) snapshot = null;
+      update(key, { messages: current.map(item => item === expected
+        ? { ...item, snapshot, failure: snapshot ? null : failure } : item) }, "resolution");
     },
     replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart) {
       const current = read(key).messages;
@@ -434,11 +438,11 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (!replacement || !snapshot.excerpt.trim() || Array.from(snapshot.excerpt).length !== pointer.end - pointer.start) return false;
       const nextKey = messagePointerKey(pointer);
       if (current.some(item => item !== expected && messagePointerKey(item.pointer) === nextKey)) return false;
-      update(key, { messages: current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failed: false } : item) });
+      update(key, { messages: current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failure: null } : item) });
       return true;
     },
     retryMessage(key: string, expected: DraftMessageReference) {
-      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failed: false } : item) }, "resolution");
+      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failure: null } : item) }, "resolution");
     },
     removeMessages(key: string, expected: DraftMessageReference[]) {
       update(key, { messages: read(key).messages.filter(item => !expected.includes(item)) });

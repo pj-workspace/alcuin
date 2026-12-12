@@ -10,8 +10,13 @@ export function verifiedQuoteMarkers(pointer: MessageReferencePointer, text: str
   if (pointer.role !== "assistant" || pointer.role !== reference.role || pointer.run_id !== reference.run_id ||
       pointer.thread_id !== reference.thread_id || pointer.start !== reference.start || pointer.end !== reference.end ||
       text !== reference.excerpt || !Array.isArray(markers)) return null;
+  if (Array.from(text).length !== pointer.end - pointer.start) return null;
+  return validatedMarkers(text, markers);
+}
+
+export function validatedMarkers(text: string, markers: Markers) {
+  if (!Array.isArray(markers)) return null;
   const chars = Array.from(text);
-  if (chars.length !== pointer.end - pointer.start) return null;
   let cursor = 0;
   for (const { start, end, citation_id } of markers) {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < cursor || end <= start || end > chars.length ||

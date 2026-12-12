@@ -4,6 +4,7 @@ import type { ExecutionEvent } from "@alcuin/contracts";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { collectCitationSources } from "./citation-model.ts";
+import { reviewMarkers, reviewSelection } from "./citation-selection.ts";
 import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, replyPickerSource, resolvePortableCitationMarkdown } from "./portable-citations.ts";
 
 function event(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
@@ -251,4 +252,52 @@ test("confirmed answers copy only the original number and a neutral source note"
 test("reply previews show readable prose without rebinding the old run’s source numbers", () => {
   assert.equal(replyExcerptPreview("**交接**\n\n确认时间。 [[cite:s1]]"), "交接 确认时间。");
   assert.equal(replyExcerptPreview("Show `[[cite:s1]]` in code."), "Show [[cite:s1]] in code.");
+});
+
+test("draft review maps citations on both sides of a quote without interpreting a clipped example", () => {
+  const before = "[[cite:s1]]\r\n```\n🌒见[[cite:s2]]\n";
+  const excerpt = "开放时间[[cite:s1]]";
+  const after = "参阅[[cite:s2]]。";
+  const start = [...before].length;
+  const end = start + [...excerpt].length;
+  const reference = { type: "message_reference" as const, thread_id: "t", thread_title: "Review", run_id: "run-copy",
+    role: "assistant" as const, created_at: "", start: start + 81, end: end + 81, excerpt };
+  const markers = [
+    { start: start - 12, end: start - 1, citation_id: "s2" },
+    { start: start + 4, end, citation_id: "s1" },
+    { start: end + 2, end: end + 13, citation_id: "s2" },
+  ];
+  const context = { before, after, reference, has_earlier: true, has_later: false, context_markers: markers,
+    citation_markers: [{ start: 4, end: 15, citation_id: "s1" }] };
+  assert.deepEqual(reviewMarkers(reference, context), markers);
+  assert.deepEqual(reviewMarkers(reference, { ...context, context_markers: undefined }), [markers[1]]);
+  assert.equal(reviewMarkers({ ...reference, excerpt: "错误时间[[cite:s1]]" }, context), null);
+  assert.equal(reviewMarkers(reference, { ...context, context_markers: [...markers].reverse() }), null);
+  const user = { ...reference, role: "user" as const };
+  assert.deepEqual(reviewMarkers(user, { ...context, reference: user }), []);
+  const sources = [
+    { ...event(0, { citation_id: "s1", locator: "https://other.example/" }), run_id: "another-reply" },
+    event(1, { citation_id: "s1", locator: "https://example.com/" }),
+    event(2, { citation_id: "s2", locator: "https://example.com/second" }),
+  ];
+  const selection = reviewSelection(context, markers, sources, true);
+  const { text, initialStart, initialEnd, offsets } = selection;
+  assert.equal(text, "[[cite:s1]]\n```\n🌒见[2]\n开放时间[1]参阅[2]。");
+  assert.equal(text.slice(initialStart, initialEnd), "开放时间[1]");
+  assert.deepEqual([offsets[initialStart], offsets[initialEnd]], [start, end]);
+  assert.equal(offsets[initialEnd - 1], -1);
+  assert.equal(selection.markers[1]?.source?.runId, "run-copy");
+  assert.ok(reviewSelection(context, markers, [], true).text.endsWith("开放时间[引用]参阅[引用]。"));
+});
+
+test("a partial legacy marker cannot silently widen a selection in the review editor", () => {
+  const text = "ab[[cite:s1]]ef";
+  for (const [start, end, visible] of [[0, 5, "ab"], [6, 14, "e"], [4, 7, ""]] as const) {
+    const reference = { type: "message_reference" as const, thread_id: "t", thread_title: "Review", run_id: "run-copy",
+      role: "assistant" as const, created_at: "", start, end, excerpt: text.slice(start, end) };
+    const context = { reference, before: text.slice(0, start), after: text.slice(end), has_earlier: false, has_later: false };
+    const result = reviewSelection(context, [{ start: 2, end: 13, citation_id: "s1" }], [], false);
+    assert.equal(result.splitMarker, true);
+    assert.equal(result.text.slice(result.initialStart, result.initialEnd), visible);
+  }
 });

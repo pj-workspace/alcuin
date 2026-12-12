@@ -4,7 +4,7 @@ import type { MessageReferencePart } from "@alcuin/contracts";
 import Link from "next/link";
 import { ChevronRight, ListChecks, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { alcuinApi } from "@/shared/lib/api";
+import { DraftExcerptStatus } from "./draft-excerpt-status";
 import { useI18n } from "@/shared/lib/i18n";
 import { AskAboutQuote } from "./ask-about-quote";
 import { composerDrafts, messagePointerKey, type DraftMessageReference } from "./composer-draft-store";
@@ -32,6 +32,14 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
   const today = date.toDateString() === new Date().toDateString();
   const shortTime = new Intl.DateTimeFormat(language, today ? { hour: "numeric", minute: "2-digit" } :
     { month: "short", day: "numeric" }).format(date);
+  const actions = <div className={styles.actions}>
+    {expanded && canRequote && <AskAboutQuote part={part} />}
+    {step && <button type="button" className={styles.viewStep} aria-controls="studio-canvas-panel"
+      onClick={event => step.view(event.currentTarget)}>
+      <ListChecks size={15} aria-hidden />{zh ? "查看这一步" : "View step"}
+    </button>}
+    {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
+  </div>;
   return <details className={styles.excerpt} onToggle={event => setExpanded(event.currentTarget.open)}
     data-reply={pairedRevision ? (pairedRevision === part.run_id ? "new" : "original") : undefined}>
     <summary>
@@ -43,40 +51,19 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
       <small>{!pairedRevision && !origin && speaker + " · "}<time dateTime={part.created_at} title={date.toLocaleString(language)}>{shortTime}</time></small>
       <span className={styles.preview}>{preview}</span>
     </summary>
+    {draftAction && actions}
     {expanded ? <QuotedPassage active pointer={part} text={part.excerpt}/> : <blockquote>{part.excerpt}</blockquote>}
-    <div className={styles.actions}>
-      {expanded && canRequote && <AskAboutQuote part={part} />}
-      {step && <button type="button" className={styles.viewStep} aria-controls="studio-canvas-panel"
-        onClick={event => step.view(event.currentTarget)}>
-        <ListChecks size={15} aria-hidden />{zh ? "查看这一步" : "View step"}
-      </button>}
-      {draftAction ?? <Link scroll={false} href={messageReferenceHref(part, returnTo)}>{zh ? "查看原消息" : "Open original message"}</Link>}
-    </div>
+    {!draftAction && actions}
   </details>;
 }
 
-function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision }: {pairedRevision?: string; onReview: () => void; item: DraftMessageReference; draftKey: string; disabled: boolean}) {
+function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision, position }: {position: number; pairedRevision?: string; onReview: () => void; item: DraftMessageReference; draftKey: string; disabled: boolean}) {
   const { locale } = useI18n();
   const zh = locale === "zh";
-  useEffect(() => {
-    if (item.snapshot || item.failed) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    queueMicrotask(() => {
-      if (signal.aborted) return;
-      void alcuinApi.previewMessageReference(item.pointer, signal).then(part => {
-        if (!signal.aborted) composerDrafts.resolveMessage(draftKey, item, part);
-      }).catch(() => {
-        if (!signal.aborted) composerDrafts.resolveMessage(draftKey, item, null);
-      });
-    });
-    return () => controller.abort();
-  }, [item, draftKey]);
   return <div className={styles.draft}>
-    {item.snapshot ? <MessageExcerpt part={item.snapshot} pairedRevision={pairedRevision} draftAction={<button className={styles.review} type="button" data-review-key={messagePointerKey(item.pointer)} disabled={disabled} onClick={onReview}>{zh ? "核对原文" : "Review original"}</button>}/> : <span role="status">{item.failed ?
-      (zh ? "无法加载消息片段" : "Excerpt unavailable") : (zh ? "正在加载消息片段…" : "Loading excerpt…")}</span>}
-    {item.failed && <button type="button" disabled={disabled} onClick={() => composerDrafts.retryMessage(draftKey, item)}>{zh ? "重试" : "Retry"}</button>}
-    <button type="button" className={styles.remove} disabled={disabled} aria-label={zh ? "移除片段" : "Remove excerpt"}
+    {item.snapshot ? <MessageExcerpt part={item.snapshot} pairedRevision={pairedRevision} draftAction={<button className={styles.review} type="button" data-review-key={messagePointerKey(item.pointer)} disabled={disabled} onClick={onReview}>{zh ? "核对原文" : "Review original"}</button>}/> :
+      <DraftExcerptStatus item={item} draftKey={draftKey} disabled={disabled} position={position}/>}
+    <button type="button" className={styles.remove} disabled={disabled} aria-label={zh ? `移除片段 ${position}` : `Remove excerpt ${position}`}
       title={zh ? "移除片段" : "Remove excerpt"} onClick={() => composerDrafts.removeMessages(draftKey, [item])}><X size={15} aria-hidden="true"/></button>
   </div>;
 }
@@ -96,12 +83,41 @@ export function DraftExcerpts({ items, draftKey, disabled, pairedRevision }: { p
       const target = Array.from(tray.current?.querySelectorAll<HTMLButtonElement>("[data-review-key]") ?? [])
         .find(button => button.dataset.reviewKey === focusKey);
       const details = target?.closest("details");
-      if (details) details.open = true;
-      target?.focus({ preventScroll: true });
+      if (!details || !target) return;
+      const reveal = () => {
+        if (!target.isConnected || tray.current?.dataset.draftKey !== draftKey || !details.open) return;
+        target.focus({ preventScroll: true });
+        // The source list can arrive after the first layout. Keep the reviewed
+        // words in the tray until the reader starts interacting again.
+        const container = tray.current;
+        const align = () => {
+          if (!details.open || !details.isConnected || container.dataset.draftKey !== draftKey) return;
+          container.scrollTop += details.getBoundingClientRect().top - container.getBoundingClientRect().top - 5;
+        };
+        align();
+        const observer = new ResizeObserver(align);
+        observer.observe(details);
+        const controller = new AbortController();
+        const stop = () => { observer.disconnect(); controller.abort(); };
+        for (const type of ["touchstart", "wheel", "pointerdown", "keydown"]) {
+          container.addEventListener(type, stop, { passive: true, capture: true, signal: controller.signal });
+        }
+        window.setTimeout(stop, 650);
+      };
+      if (details.open) return reveal();
+      // A newly opened <details> is inert while its content-visibility
+      // transition runs. Reveal it immediately when returning from a modal.
+      details.dataset.returning = "true";
+      details.open = true;
+      requestAnimationFrame(() => {
+        reveal();
+        delete details.dataset.returning;
+      });
     });
   }, [draftKey]);
   return <section ref={tray} data-draft-key={draftKey} className={styles.tray} aria-label={locale === "zh" ? "所选消息片段" : "Selected message excerpts"}>
-    {items.map(item => <DraftExcerpt key={item.rowId} item={item} pairedRevision={pairedRevision} draftKey={draftKey} disabled={disabled} onReview={() => setReview({ key: draftKey, item })} />)}
-    {active && <MessageSourceReader key={messagePointerKey(review.item.pointer)} item={review.item} draftKey={draftKey} onClose={closeReader}/>}
+    {items.map((item, index) => <DraftExcerpt position={index + 1} key={item.rowId} item={item} pairedRevision={pairedRevision} draftKey={draftKey} disabled={disabled} onReview={() => setReview({ key: draftKey, item })} />)}
+    {active && <MessageSourceReader item={review.item} items={items} pairedRevision={pairedRevision} draftKey={draftKey}
+      onMove={item => setReview({ key: draftKey, item })} onClose={closeReader}/>}
   </section>;
 }

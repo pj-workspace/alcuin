@@ -383,3 +383,149 @@ test("reuses verified excerpts from a citation preview and source list without c
   const saved = (await messages()).find(message => message.run_id === sent.id && message.role === "user")!;
   expect(saved.parts.filter(part => part.type === "message_reference")).toMatchObject([originals[1], originals[0]]);
 });
+
+test("reviews both draft excerpts in place and adjusts only the second reply's citation", async ({ page, request, isMobile }, info) => {
+  test.setTimeout(90_000);
+  const label = (en: string, zh: string) => isMobile ? zh : en;
+  const activate = (target: Locator) => isMobile ? target.tap() : target.click();
+  const { thread, runsUrl, original, revised, originals, pointers, messages } = await comparisonExcerpts(request, label);
+  const posted: string[] = [];
+  page.on("request", req => { if (req.method() === "POST" && req.url() === runsUrl) posted.push(req.url()); });
+  await page.addInitScript(zh => {
+    localStorage.setItem("alcuin-locale", zh ? "zh" : "en");
+    localStorage.setItem("alcuin-theme", zh ? "dark" : "light");
+  }, isMobile);
+  await page.goto("/studio?thread=" + thread.id);
+  const draft = label("Do both replies support this conclusion?", "两条回答都能支持这个结论吗？");
+  const editor = page.getByRole("textbox", { name: label("Message input", "消息输入") });
+  const tray = page.locator("section[data-draft-key]");
+  const send = page.locator(".composer-wrap .send-button");
+  await editor.fill(draft);
+  await activate(page.getByRole("button", { name: label("Compare replies", "对比回答"), exact: true }));
+  await activate(page.getByRole("button", { name: label("Quote both replies", "引用两条回答"), exact: true }));
+  await expect(tray.locator("summary")).toHaveCount(2);
+  const preview = api + "/search/messages/preview";
+  await page.route(preview, route => route.request().postDataJSON().run_id === revised.run_id ?
+    route.fulfill({ status: 503, json: { detail: "unavailable" } }) : route.continue());
+  await page.reload();
+  const status = tray.getByRole("status").filter({ hasText: label("Excerpt 2", "片段 2") });
+  await expect(status).toContainText(label("Excerpt 2 · Assistant", "片段 2 · 助手"));
+  await expect(status).toContainText(label("Couldn’t load excerpt right now", "暂时无法加载消息片段"));
+  await expect(status).not.toContainText(revised.run_id);
+  await expect(send).toBeDisabled();
+  await expect(editor).toHaveValue(draft);
+  await expect(tray.locator("summary").first()).toContainText(label("Original reply", "原回答"));
+  await page.screenshot({ path: info.outputPath("review-retry.png"), scale: "css", animations: "disabled" });
+  await page.unroute(preview);
+  await activate(tray.getByRole("button", { name: label("Retry", "重试"), exact: true }));
+  await expect(tray.locator("summary").nth(1)).toContainText(label("New reply", "新回答"));
+  await expect(send).toBeEnabled();
+
+  const review = label("Review original", "核对原文");
+  const dialog = page.getByRole("dialog", { name: review, exact: true });
+  const next = dialog.getByRole("button", { name: label("Next excerpt", "下一段引文") });
+  const previous = dialog.getByRole("button", { name: label("Previous excerpt", "上一段引文") });
+  const origin = page.locator("dialog.citation-origin-dialog");
+  await activate(tray.locator("summary").first());
+  await activate(tray.locator("details").first().getByRole("button", { name: review }));
+  async function checkSource(source: ExecutionEvent, other: ExecutionEvent, position: number) {
+    await expect(dialog.locator("header")).toContainText(position + " / 2");
+    await expect(dialog.locator("header")).toContainText(position === 1 ? label("Original reply", "原回答") : label("New reply", "新回答"));
+    const number = dialog.locator("mark").getByRole("button");
+    await expect(number).toHaveText("1");
+    await expect(dialog).not.toContainText("[[cite:");
+    await expect(number).toHaveAccessibleName(new RegExp(String(source.payload.label)));
+    const cited = dialog.getByRole("group", { name: label("Cited in this passage", "这段话的来源") });
+    await expect(cited).toContainText(source.payload.label);
+    await expect(cited).not.toContainText(other.payload.label);
+    const trigger = position === 1 ? number : cited.getByRole("button");
+    await page.screenshot({ path: info.outputPath("review-" + position + ".png"), scale: "css", animations: "disabled" });
+    await activate(trigger);
+    await expect(origin).toContainText(source.payload.snippet);
+    await expect(origin).not.toContainText(other.payload.snippet);
+    await page.keyboard.press("Escape");
+    await expect(origin).toBeHidden();
+    await expect(trigger).toBeFocused();
+  }
+  await checkSource(original, revised, 1);
+  await expect(previous).toBeDisabled();
+  // Leave the second page while its context is still loading. The first
+  // page remains usable and the late result must never replace its sources.
+  const contextUrl = api + "/search/messages/context";
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let waiting = false;
+  await page.route(contextUrl, async route => {
+    if (route.request().postDataJSON().run_id !== revised.run_id) return route.continue();
+    const response = await route.fetch();
+    waiting = true;
+    await held;
+    await route.fulfill({ response });
+  });
+  try {
+    if (isMobile) await activate(next);
+    else await page.keyboard.press("ArrowRight");
+    await expect.poll(() => waiting).toBe(true);
+    await expect(dialog.locator("mark")).toHaveCount(0);
+    if (isMobile) await activate(previous);
+    else await page.keyboard.press("ArrowLeft");
+    await expect(dialog.locator("header")).toContainText("1 / 2");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await expect(dialog.locator("mark")).toContainText("City Archives");
+  if (isMobile) await activate(next);
+  else await page.keyboard.press("ArrowRight");
+  await checkSource(revised, original, 2);
+  await expect(next).toBeDisabled();
+  await activate(previous);
+  await expect(dialog.locator("mark")).toContainText("City Archives");
+  await activate(next);
+  await activate(dialog.getByRole("button", { name: label("Adjust excerpt", "调整引文") }));
+  await expect(previous).toBeDisabled();
+  const field = dialog.getByRole("textbox", { name: label("Select source text", "选择原文") });
+  const raw = originals[1]!.excerpt;
+  const display = raw.replace("[[cite:s1]]", "[1]");
+  await expect(field).toHaveValue(display);
+  const use = dialog.getByRole("button", { name: label("Use selection", "使用选段") });
+  const from = display.indexOf("composes");
+  expect(from).toBeGreaterThan(0);
+  const select = async (end: number) => field.evaluate((el: HTMLTextAreaElement, range) => {
+    el.focus();
+    el.setSelectionRange(range.from, range.end);
+  }, { from, end });
+  await select(display.indexOf("[1]") + 2);
+  await expect(use).toBeDisabled();
+  await expect(dialog.getByRole("status")).toContainText(label("citation numbers", "引用编号"));
+  await select(display.length);
+  await expect(use).toBeEnabled();
+  await page.screenshot({ path: info.outputPath("review-selection.png"), scale: "css", animations: "disabled" });
+  await page.route(preview, async route => {
+    const response = await route.fetch();
+    const part = await response.json();
+    await route.fulfill({ response, json: { ...part, excerpt: part.excerpt.replace("composes", "CHANGED!") } });
+  }, { times: 1 });
+  await activate(use);
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await activate(use);
+  await expect(dialog).toBeHidden();
+  const focus = tray.locator("details").nth(1).getByRole("button", { name: review });
+  await expect(focus).toBeFocused();
+  await expect(tray.locator("details").last().locator("blockquote")).toBeInViewport();
+  await expect(focus).toBeInViewport();
+  await expect(editor).toHaveValue(draft);
+  expect(posted).toHaveLength(0);
+  const accepted = page.waitForResponse(r => r.request().method() === "POST" && r.url() === runsUrl);
+  await activate(send);
+  const response = await accepted;
+  expect(response.status()).toBe(202);
+  const start = [...raw.slice(0, from)].length;
+  expect(response.request().postDataJSON()).toMatchObject({ input: draft, message_references: [pointers[0], { ...pointers[1], start }] });
+  const run = await response.json();
+  const sent = (await messages()).find(m => m.run_id === run.id && m.role === "user");
+  expect(sent?.parts.filter(p => p.type === "message_reference")).toMatchObject([
+    originals[0], { ...originals[1], start, excerpt: raw.slice(from) },
+  ]);
+  expect(posted).toHaveLength(1);
+});

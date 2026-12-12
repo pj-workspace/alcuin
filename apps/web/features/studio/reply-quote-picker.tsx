@@ -2,6 +2,7 @@
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/shared/lib/i18n";
+import { selectVisibleRange, useQuoteField } from "./use-quote-field";
 import { sentenceSelection } from "./message-source-selection";
 import type { CitationSource } from "./citations/citation-model";
 import { replyPickerSource } from "./citations/portable-citations";
@@ -32,33 +33,6 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-// Native readonly textareas can keep scrollTop at zero after setSelectionRange.
-function revealInitialSelection(input: HTMLTextAreaElement, start: number, end: number) {
-  if (!start || input.scrollHeight <= input.clientHeight) return;
-  const mirror = document.createElement("div");
-  const computed = getComputedStyle(input);
-  for (const property of ["font", "font-variation-settings", "font-feature-settings", "line-height",
-    "letter-spacing", "word-spacing", "direction", "text-align", "text-indent", "tab-size",
-    "white-space", "overflow-wrap", "word-break", "line-break", "text-transform", "padding"]) {
-    mirror.style.setProperty(property, computed.getPropertyValue(property));
-  }
-  Object.assign(mirror.style, { position: "fixed", visibility: "hidden", pointerEvents: "none",
-    boxSizing: "border-box", width: input.clientWidth + "px", top: "0", left: "0" });
-  mirror.setAttribute("aria-hidden", "true");
-  const text = document.createTextNode(input.value);
-  mirror.append(text);
-  input.after(mirror);
-  try {
-    const range = document.createRange();
-    range.setStart(text, start);
-    range.setEnd(text, end);
-    const bounds = range.getBoundingClientRect();
-    input.scrollTop = bounds.top - mirror.getBoundingClientRect().top - Math.max(8, (input.clientHeight - bounds.height) / 2);
-  } finally {
-    mirror.remove();
-  }
-}
-
 export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbort, onFinish, step, taskStep }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
@@ -68,7 +42,6 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const zh = useI18n().locale === "zh";
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
   const submitting = useRef(false);
   const closing = useRef(false);
   const closeTimer = useRef<number | undefined>(undefined);
@@ -84,6 +57,12 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const [selection, setSelection] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  useQuoteField(field, true, (start, end) => {
+    if (submitting.current || closing.current || (selection.start === start && selection.end === end)) return;
+    setSelection({ start, end });
+    setError("");
+  });
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -105,14 +84,12 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     const observer = new ResizeObserver(fit);
     observer.observe(input.parentElement!, { box: "content-box" });
     return () => observer.disconnect();
-  }, [source]);
+  }, [source, field]);
   useLayoutEffect(() => {
     const input = field.current!;
-    input.focus({ preventScroll: true });
-    input.setSelectionRange(initial.start, initial.end);
-    revealInitialSelection(input, initial.start, initial.end);
+    selectVisibleRange(input, initial.start, initial.end);
     setSelection({ start: initial.start, end: initial.end });
-  }, [source, initial.start, initial.end]);
+  }, [source, initial.start, initial.end, field]);
   function selectSentence() {
     const input = field.current;
     if (!input || submitting.current) return;
@@ -122,8 +99,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
       setError(zh ? "请先点选一句话中的文字。" : "Place the cursor within a sentence first.");
       return;
     }
-    input.focus({ preventScroll: true });
-    input.setSelectionRange(...sentence);
+    selectVisibleRange(input, ...sentence);
     setSelection({ start: sentence[0], end: sentence[1] });
     setError("");
   }
@@ -148,6 +124,12 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
 
   async function confirm() {
     if (!valid || submitting.current || closing.current) return;
+    const input = field.current;
+    if (!input) return;
+    if (input.selectionStart !== selection.start || input.selectionEnd !== selection.end) {
+      setSelection({ start: input.selectionStart, end: input.selectionEnd });
+      return;
+    }
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -175,12 +157,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
     <p id={id + "-help"}>{zh ? "拖选或长按选取文字，也可用 Shift + 方向键调整。"
       : "Drag or touch and hold to select. Adjust with Shift + arrow keys."}</p>
     <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
-      aria-describedby={id + "-help"} onSelect={event => {
-        if (submitting.current) return;
-        const { selectionStart, selectionEnd } = event.currentTarget;
-        setSelection({ start: selectionStart, end: selectionEnd });
-        setError("");
-      }} />
+      aria-describedby={id + "-help"} />
     <div className={styles.selectionTools}>
     <button type="button" disabled={busy} onClick={selectSentence}>{zh ? "选中当前句" : "Select sentence"}</button>
     <p role="status" data-invalid={!valid && !((step || taskStep) && !length)}>{(step || taskStep) && !length
