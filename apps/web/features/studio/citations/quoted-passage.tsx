@@ -89,7 +89,8 @@ function TraceablePassage({ pointer, text, className, onLeave }: Props) {
           ? "unavailable" : "error");
       }
     }
-    void read();
+    // A transient mount must not start a second read or consume a retry.
+    queueMicrotask(() => { if (!signal.aborted) void read(); });
     return () => controller.abort();
   }, [thread_id, run_id, start, end, text, attempt]);
 

@@ -45,10 +45,14 @@ function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision }: {p
   useEffect(() => {
     if (item.snapshot || item.failed) return;
     const controller = new AbortController();
-    void alcuinApi.previewMessageReference(item.pointer, controller.signal).then(part => {
-      if (!controller.signal.aborted) composerDrafts.resolveMessage(draftKey, item, part);
-    }).catch(() => {
-      if (!controller.signal.aborted) composerDrafts.resolveMessage(draftKey, item, null);
+    const { signal } = controller;
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      void alcuinApi.previewMessageReference(item.pointer, signal).then(part => {
+        if (!signal.aborted) composerDrafts.resolveMessage(draftKey, item, part);
+      }).catch(() => {
+        if (!signal.aborted) composerDrafts.resolveMessage(draftKey, item, null);
+      });
     });
     return () => controller.abort();
   }, [item, draftKey]);

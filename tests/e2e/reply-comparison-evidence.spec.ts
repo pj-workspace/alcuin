@@ -189,11 +189,17 @@ test("quotes two replies atomically, then gives each its own traceable source af
   const origin = page.locator("dialog.citation-origin-dialog");
   const first = tray.locator("details").first();
   // Opening a collapsed quote is the first time its original citations are needed.
-  await page.route(context, route => route.fulfill({ status: 503 }), { times: 1 });
+  let reads = 0;
+  await page.route(context, route => ++reads === 1 ? route.fulfill({ status: 503 }) : route.continue());
   await activate(summaries.first());
-  await activate(first.getByRole("button", { name: label("Retry", "重试") }));
+  const retry = first.getByRole("button", { name: label("Retry", "重试") });
+  await expect(retry).toBeVisible();
+  expect(reads).toBe(1);
+  await activate(retry);
   const group = first.getByRole("group", { name: cited });
   await expect(group).toContainText(original.payload.label);
+  expect(reads).toBe(2);
+  await page.unroute(context);
   await activate(group.getByRole("button"));
   await expect(origin).toContainText(original.payload.snippet);
   await page.keyboard.press("Escape");
