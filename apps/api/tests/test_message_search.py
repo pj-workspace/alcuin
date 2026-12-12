@@ -1,6 +1,8 @@
+import json
 import time
 from datetime import datetime
 
+from alcuin_api.evidence import RunCitationRegistry
 from alcuin_api.security import issue_embed_token
 from alcuin_core.contracts import EmbedClaims
 from test_api import make_client
@@ -330,3 +332,33 @@ def test_context_returns_only_complete_assistant_citations_relative_to_the_selec
             response = client.post(context, json={**pointer, **change}, headers=headers)
             assert response.status_code == 200
             assert response.json()["citation_markers"] == []
+
+
+def test_quoted_code_without_its_fence_keeps_literal_markers_in_model_input():
+    with make_client() as client:
+        store = client.app.state.store
+        source = store.create_thread("ws_demo", "agt_starter", "Source", {})
+        run = store.create_run("ws_demo", source["id"], source["agent_version_id"], "Example")
+        code = 'print("[[cite:s1]]")'
+        prefix = "🚀\n\n~~~python\n"
+        body = prefix + code + "\n~~~\n\nClaim [[cite:s1]]"
+        store.finalize_assistant_message("ws_demo", run["id"], "completed", body, 1)
+        pointer = dict(thread_id=source["id"], run_id=run["id"], role="assistant", start=len(prefix))
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        for end in (len(prefix) + len(code), len(body)):
+            destination = store.create_thread("ws_demo", "agt_starter", "Destination", {})
+            path = f"/v1/threads/{destination['id']}"
+            selection = {**pointer, "end": end}
+            data = {"input": "Explain", "message_references": [selection]}
+            forged = {**data, "message_references": [{**selection, "citation_markers": []}]}
+            assert client.post(path + "/runs", json=forged, headers=headers).status_code == 422
+            response = client.post(path + "/runs", json=data, headers=headers)
+            assert response.status_code == 202
+            messages = client.get(path, headers=headers).json()["messages"]
+            part = next(m for m in reversed(messages) if m["role"] == "user")["parts"][-1]
+            assert part["excerpt"] == body[len(prefix):end]
+            assert len(part["citation_markers"]) == int(end == len(body))
+            result = RunCitationRegistry("new").register_references([part])
+            assert result.citation_events[0]["snippet"] == part["excerpt"]
+            model = json.loads(result.model_content.split("JSON:\n", 1)[1])
+            assert model["evidence"][0]["snippet"] == part["excerpt"].replace("Claim [[cite:s1]]", "Claim ")

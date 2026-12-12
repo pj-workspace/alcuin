@@ -584,6 +584,8 @@ export interface MessageReferencePart extends MessageReferencePointer {
   thread_title: string;
   created_at: string;
   excerpt: string;
+  /** Server-resolved prose markers on saved assistant quotes. An empty list means literal examples only. */
+  citation_markers?: { start: number; end: number; citation_id: string }[];
 }
 
 /** A temporary reading window around a verified excerpt from one saved message. */

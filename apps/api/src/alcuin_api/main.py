@@ -1257,9 +1257,13 @@ def create_app(
 
         return reference, text, secrets
 
-    def resolve_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> MessageReference:
-        reference, _, _ = resolve_message_source(scope, pointer)
-        return reference
+    def snapshot_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> dict:
+        reference, text, _ = resolve_message_source(scope, pointer)
+        part = reference.model_dump()
+        if reference.role == "assistant" and "[[cite:" in reference.excerpt:
+            # The selected range can start inside a code fence or link label.
+            part["citation_markers"] = citation_markers_in_range(text, pointer.start, pointer.end)
+        return part
 
     @app.post("/v1/search/messages/context", response_model=MessageReferenceContext)
     def message_reference_context(
@@ -1294,7 +1298,8 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         response.headers["Cache-Control"] = "private, no-store"
-        return resolve_message_reference(scope, payload)
+        reference, _, _ = resolve_message_source(scope, payload)
+        return reference
 
     @app.post("/v1/search/messages", response_model=list[MessageSearchResult])
     def search_messages(
@@ -1725,7 +1730,7 @@ def create_app(
                 for pointer in payload.citation_references
             )
         message_parts.extend(
-            resolve_message_reference(scope, pointer).model_dump() for pointer in payload.message_references
+            snapshot_message_reference(scope, pointer) for pointer in payload.message_references
         )
         message_parts.extend(artifact_references)
         if payload.passage_reference:

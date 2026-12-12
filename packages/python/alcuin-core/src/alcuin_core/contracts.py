@@ -187,6 +187,26 @@ class MessageCitationMarker(StrictModel):
     citation_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$", strict=True)
 
 
+class SavedMessageReference(MessageReference):
+    """Only the server may add source-relative marker spans to a saved quote."""
+
+    citation_markers: list[MessageCitationMarker] | None = None
+
+    @model_validator(mode="after")
+    def validate_markers(self) -> "SavedMessageReference":
+        if self.citation_markers is None:
+            return self
+        if self.role != "assistant":
+            raise ValueError("Only assistant excerpts can have citation markers")
+        cursor = 0
+        for marker in self.citation_markers:
+            if (not cursor <= marker.start < marker.end <= len(self.excerpt)
+                    or self.excerpt[marker.start:marker.end] != f"[[cite:{marker.citation_id}]]"):
+                raise ValueError("Citation marker does not match the selected text")
+            cursor = marker.end
+        return self
+
+
 class MessageReferenceContext(StrictModel):
     reference: MessageReference
     before: str = Field(max_length=800)

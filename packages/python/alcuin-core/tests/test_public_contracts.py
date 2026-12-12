@@ -7,8 +7,26 @@ from alcuin_core.contracts import (
     ExtensionManifest,
     ReasoningEffort,
     RunCreate,
+    SavedMessageReference,
 )
 from alcuin_core.tools import ToolContext, ToolResult
+
+
+def test_saved_quote_only_accepts_ordered_exact_assistant_marker_spans():
+    marker = {"start": 1, "end": 12, "citation_id": "s1"}
+    quote = {
+        "type": "message_reference", "thread_id": "thread", "thread_title": "Report", "run_id": "run",
+        "role": "assistant", "start": 800, "end": 812, "excerpt": "🌍[[cite:s1]]",
+        "created_at": "2026-12-12T12:00:00Z", "citation_markers": [marker],
+    }
+    assert SavedMessageReference.model_validate(quote).model_dump() == quote
+    for change in [
+        {"role": "user"}, {"citation_markers": [marker, marker]},
+        {"citation_markers": [{**marker, "citation_id": "s2"}]},
+        {"citation_markers": [{**marker, "end": 13}]},
+    ]:
+        with pytest.raises(ValidationError):
+            SavedMessageReference.model_validate({**quote, **change})
 
 
 def test_core_contracts_are_importable_without_the_api_application() -> None:

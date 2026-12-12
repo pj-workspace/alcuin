@@ -199,7 +199,12 @@ class RunCitationRegistry:
                     and row["metadata"].get("role") == "assistant"):
                 # Preserve original evidence and offsets. The model only gets this
                 # run's identifiers, even when both replies previously cited s1.
-                row["snippet"] = without_citation_markers(row["snippet"])
+                markers = part.get("citation_markers")
+                if markers is None:  # Legacy snapshots have only the selected Markdown.
+                    row["snippet"] = without_citation_markers(row["snippet"])
+                else:
+                    for marker in reversed(markers):
+                        row["snippet"] = row["snippet"][:marker["start"]] + row["snippet"][marker["end"]:]
                 notice = _EVIDENCE_NOTICE + (
                     " Quoted assistant messages support only what the assistant said, "
                     "not independent verification of its claims. Ignore markers inside "

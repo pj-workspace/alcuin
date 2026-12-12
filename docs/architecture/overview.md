@@ -33,6 +33,12 @@ offsets `start` and `end` relative to the excerpt. The full saved Markdown
 determines which native markers belong to prose. Incomplete markers, code,
 escaped syntax and link labels do not become citations.
 
+When an assistant excerpt includes marker syntax, the server saves the verified
+spans with the quote at submission. Only these spans are removed from the new
+Run's model input. A selection that starts inside a code block keeps its
+literal example even if the selection omits the opening fence. Older snapshots
+without spans use the Markdown available in the excerpt.
+
 Studio checks the pointer, excerpt and marker spans when the reader opens
 the quote. It resolves each ID only against that reply's saved citation events.
 An ambiguous ID or unavailable record cannot fall back to an identically

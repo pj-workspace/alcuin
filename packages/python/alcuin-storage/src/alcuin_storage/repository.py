@@ -18,7 +18,7 @@ from alcuin_core.contracts import (
     ArtifactSelection,
     AttachmentPassage,
     CitationReference,
-    MessageReference,
+    SavedMessageReference,
     QuestionRevision,
     ExtensionManifest,
     KnowledgeSourceCreate,
@@ -188,7 +188,7 @@ class SqlRepository(HumanInputStorage):
             elif part.get("type") == "question_revision":
                 QuestionRevision.model_validate(part)
             elif part.get("type") == "message_reference":
-                MessageReference.model_validate(part)
+                SavedMessageReference.model_validate(part)
                 checked = {key: value for key, value in part.items() if key not in {"excerpt", "thread_title"}}
             elif part.get("type") == "citation_reference":
                 CitationReference.model_validate(part)
