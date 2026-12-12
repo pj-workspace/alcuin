@@ -8,10 +8,11 @@ import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { credentialValue } from "../shared/draft-credentials";
 import { ReportStep, type ReportEntry } from "./task-report-preview";
+import { ReportReceipts, useReportReceipts } from "./task-report-receipts";
 import type { StepResult } from "./task-result-model";
 import styles from "./task-report.module.css";
 
-type Status = "idle" | "busy" | "started" | "invalid" | "unavailable" | "error";
+type Status = "idle" | "busy" | "started" | "invalid" | "changed" | "unavailable" | "error";
 
 export function TaskReport({ task, replies }: { task: Task; replies: StepResult[] }) {
   const zh = useI18n().locale === "zh";
@@ -48,6 +49,8 @@ function ReportDialog({ task, steps, id, label, onClose }: {
   // A step that finishes after the dialog opens must not silently join the file.
   const [selected, setSelected] = useState(() => new Set(steps.map(step => step.runId)));
   const included = steps.filter(step => selected.has(step.runId));
+  const receipts = useReportReceipts(task, steps, included, locale);
+  const count = receipts.keys.length;
   const all = included.length === steps.length;
   const busy = status === "busy";
   const titleError = [...title.trim()].length > 100 ? (zh ? "标题最多 100 个字符。" : "Keep the title within 100 characters.")
@@ -93,6 +96,7 @@ function ReportDialog({ task, steps, id, label, onClose }: {
     try {
       const { blob, filename } = await alcuinApi.downloadTaskReport(task.id, {
         title: title.trim(), format, locale, plan_id: task.plan.id,
+        ...(count ? { receipt_keys: receipts.keys } : {}),
         steps: included.map(step => ({ step_id: step.id, run_id: step.runId })),
       }, AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]));
       if (controller.signal.aborted || !dialog.current?.open) return;
@@ -110,11 +114,15 @@ function ReportDialog({ task, steps, id, label, onClose }: {
     } catch (error) {
       if (controller.signal.aborted) return;
       const code = error instanceof AlcuinApiError ? error.status : null;
-      setStatus(code === 422 ? "invalid" : code === 409 || code === 404 ? "unavailable" : "error");
+      if (code === 409 || code === 404) {
+        receipts.reset();
+        setStatus(count ? "changed" : "unavailable");
+      } else setStatus(code === 422 ? "invalid" : "error");
     } finally { if (request.current === controller) request.current = null; }
   }
 
-  const error = status === "unavailable" ? (zh ? "部分回复无法核对，请重新选择步骤。" : "Some replies couldn’t be verified. Review your selection.")
+  const error = status === "changed" ? (zh ? "已清除附加记录，请重新核对或仅导出结果。" : "Records cleared. Review them again or export results only.")
+    : status === "unavailable" ? (zh ? "部分回复无法核对，请重新选择步骤。" : "Some replies couldn’t be verified. Review your selection.")
     : status === "invalid" ? (zh ? "请使用纯文本标题，或减少导出步骤后重试。" : "Try a plain title or select fewer steps.")
     : status === "error" ? (zh ? "暂时无法下载，请重试。" : "Couldn’t download. Please try again.") : null;
 
@@ -166,6 +174,7 @@ function ReportDialog({ task, steps, id, label, onClose }: {
               })}
               expanded={expanded === step.runId} onPreview={() => setExpanded(expanded === step.runId ? undefined : step.runId)} />)}
           </ol>
+          {receipts.available && <ReportReceipts picker={receipts} zh={zh}/>}
         </fieldset>
       </div>
       <footer>
@@ -173,6 +182,7 @@ function ReportDialog({ task, steps, id, label, onClose }: {
           {error ? <span role="alert">{error}</span>
             : status === "started" ? <span className={styles.success}><Check size={16} aria-hidden/>{zh ? "已开始下载" : "Download started"}</span>
             : !included.length ? (zh ? "请至少选择一个步骤。" : "Select at least one step.")
+            : count ? (zh ? `含完整回复、引用来源及 ${count} 条附加记录。` : `Replies, sources and ${count} extra ${count === 1 ? "record" : "records"}.`)
             : (zh ? "仅含所选步骤的完整回复与引用来源。" : "Includes the selected replies and their cited sources.")}
         </div>
         <button type="submit" className={styles.save} disabled={!valid} aria-disabled={busy || !valid} aria-busy={busy}>
