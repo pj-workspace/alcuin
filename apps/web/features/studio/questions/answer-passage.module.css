@@ -12,7 +12,7 @@
   container-type: inline-size;
 }
 .header { display: flex; align-items: center; gap: 4px; }
-.header button, .status button {
+.header button, .status button, .fullReply {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -25,6 +25,7 @@
   color: var(--ultramarine);
   cursor: pointer;
 }
+.fullReply { width: fit-content; max-width: 100%; margin-inline-start: auto; text-decoration: none; }
 .header svg { flex: none; }
 .header .toggle { flex: 1; min-width: 0; }
 .toggle > span:first-of-type {
@@ -40,9 +41,9 @@
 .toggle[aria-expanded="true"] .action svg { transform: rotate(180deg); }
 .header .remove { color: var(--muted); }
 .header .remove:disabled { opacity: .55; cursor: default; }
-.header button:enabled:hover, .status button:hover { background: var(--panel-hover); }
+.header button:enabled:hover, .status button:hover, .fullReply:hover { background: var(--panel-hover); }
 .header .remove:enabled:hover { color: var(--danger); }
-.passage :is(button, .reading):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.passage :is(button, .reading, .fullReply):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
 .body { overflow: clip; }
 .body strong { font-weight: 620; }
 .preview {
@@ -88,7 +89,7 @@
   .action span { display: none; }
 }
 @media (max-width: 640px), (pointer: coarse) {
-  .header button, .status button { min-height: 44px; }
+  .header button, .status button, .fullReply { min-height: 44px; }
   .reading > p button { min-width: 30px; min-height: 30px; }
 }
 @media (prefers-reduced-motion: no-preference) {

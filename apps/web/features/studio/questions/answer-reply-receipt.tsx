@@ -35,7 +35,7 @@ export function AnswerReplyReceipt({ scope }: { scope: QuestionDraftScope }) {
     } else void load();
     return () => { controller.abort(); observer?.disconnect(); };
   }, [scope, part, failed]);
-  if (part) return <AnswerPassage part={part} stepLabel={zh ? "回答时引用的上文" : "Quoted in your answer"} />;
+  if (part) return <AnswerPassage part={part} question={scope} stepLabel={zh ? "回答时引用的上文" : "Quoted in your answer"} />;
   return <div className="question-quote-status" role="status" ref={placeholder}>
     {failed ? <>
       {zh ? "暂时无法读取引用。" : "Couldn’t load the quote."}

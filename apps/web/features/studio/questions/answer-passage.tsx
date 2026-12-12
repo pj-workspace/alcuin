@@ -1,12 +1,14 @@
 "use client";
 
 import type { MessageReferencePart } from "@alcuin/contracts";
-import { ChevronDown, Quote, X } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, ChevronDown, Quote, X } from "lucide-react";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import { validatedMarkers } from "../citations/quoted-sources";
 import { messagePointer, messagePointerKey } from "../composer-draft-store";
+import { messageReferenceHref, type QuestionReturnLocation } from "../message-search-location";
 import { ReviewPassage } from "../review-passage";
 import { useMessageReview } from "../use-message-review";
 import styles from "./answer-passage.module.css";
@@ -14,6 +16,7 @@ import styles from "./answer-passage.module.css";
 type Props = {
   part: MessageReferencePart;
   stepLabel?: string;
+  question?: QuestionReturnLocation;
   onRemove?: () => void;
   disabled?: boolean;
 };
@@ -58,7 +61,7 @@ export function AnswerPassage(props: Props) {
   return <Passage key={messagePointerKey(part) + part.excerpt} {...props}/>;
 }
 
-function Passage({ part, stepLabel, onRemove, disabled }: Props) {
+function Passage({ part, question, stepLabel, onRemove, disabled }: Props) {
   const zh = useI18n().locale === "zh";
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -108,14 +111,14 @@ function Passage({ part, stepLabel, onRemove, disabled }: Props) {
       </button>}
     </div>
     <div id={id} ref={body} className={styles.body}>
-      <div>{open ? <Reading part={part} zh={zh}/> : <div dir="auto" className={styles.preview}>
+      <div>{open ? <Reading part={part} question={question} zh={zh}/> : <div dir="auto" className={styles.preview}>
         <PassageText text={preview(part, zh)}/>
       </div>}</div>
     </div>
   </div>;
 }
 
-function Reading({ part, zh }: { part: MessageReferencePart; zh: boolean }) {
+function Reading({ part, question, zh }: Pick<Props, "part" | "question"> & { zh: boolean }) {
   // Passage is keyed by the full selection. Keep the review identity stable
   // when a parent rerenders the same snapshot during typing or polling.
   const [item] = useState(() => ({ rowId: 0, pointer: messagePointer(part), snapshot: part, failure: null }));
@@ -130,20 +133,27 @@ function Reading({ part, zh }: { part: MessageReferencePart; zh: boolean }) {
   }, [source]);
   const unavailable = failed || source?.splitMarker || source?.splitNewline;
   const missing = sourcesFailed || source?.markers.some(marker => !marker.source);
-  return <div className={styles.reading} ref={area} tabIndex={0} role="region"
-    aria-label={zh ? "原文与上下文" : "Passage in context"}>
-    {source && context && !unavailable ? <>
-      {context.has_earlier && <small>{zh ? "前文已省略" : "Earlier text omitted"}</small>}
-      <ReviewPassage source={source} threadId={part.thread_id} highlight={highlight}
-        renderText={(text, offset) => <PassageText key={"part-" + offset} text={text}/>}/>
-      {context.has_later && <small>{zh ? "后文已省略" : "Later text omitted"}</small>}
-    </> : <div dir="auto"><PassageText text={preview(part, zh)}/></div>}
-    {(unavailable || missing) ? <div className={styles.status} role="status">
-      {unavailable ? (zh ? "无法核对原文" : "Couldn’t verify the passage") :
-        (zh ? "部分出处暂时无法核对" : "Some sources are unavailable")}
-      <button type="button" onClick={() => { area.current?.focus({ preventScroll: true }); retry(); }}>
-        {zh ? "重试" : "Retry"}
-      </button>
-    </div> : !source && <div className={styles.status} role="status">{zh ? "正在加载原文…" : "Loading original…"}</div>}
-  </div>;
+  const verified = source && context && !unavailable;
+  return <>
+    <div className={styles.reading} ref={area} tabIndex={0} role="region"
+      aria-label={zh ? "原文与上下文" : "Passage in context"}>
+      {verified ? <>
+        {context.has_earlier && <small>{zh ? "前文已省略" : "Earlier text omitted"}</small>}
+        <ReviewPassage source={source} threadId={part.thread_id} highlight={highlight}
+          renderText={(text, offset) => <PassageText key={"part-" + offset} text={text}/>}/>
+        {context.has_later && <small>{zh ? "后文已省略" : "Later text omitted"}</small>}
+      </> : <div dir="auto"><PassageText text={preview(part, zh)}/></div>}
+      {(unavailable || missing) ? <div className={styles.status} role="status">
+        {unavailable ? (zh ? "无法核对原文" : "Couldn’t verify the passage") :
+          (zh ? "部分出处暂时无法核对" : "Some sources are unavailable")}
+        <button type="button" onClick={() => { area.current?.focus({ preventScroll: true }); retry(); }}>
+          {zh ? "重试" : "Retry"}
+        </button>
+      </div> : !source && <div className={styles.status} role="status">{zh ? "正在加载原文…" : "Loading original…"}</div>}
+    </div>
+    {verified && question && part.role === "assistant" && part.thread_id === question.threadId && part.run_id !== question.runId &&
+      <Link className={styles.fullReply} data-view-full-reply="" href={messageReferenceHref(item.pointer, question)} scroll={false}>
+        {zh ? "查看完整回复" : "View full reply"}<ArrowUpRight size={14} aria-hidden/>
+      </Link>}
+  </>;
 }

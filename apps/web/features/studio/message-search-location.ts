@@ -48,12 +48,20 @@ export type MessageReturnLocation = {
   citation?: { id: string; occurrence: number };
 };
 
-export function messageReferenceHref(pointer: MessageReferencePointer, returnTo?: MessageReturnLocation) {
+export type QuestionReturnLocation = { threadId: string; runId: string; inputId: string };
+
+export function messageReferenceHref(pointer: MessageReferencePointer, returnTo?: MessageReturnLocation | QuestionReturnLocation) {
   const params = new URLSearchParams({
     thread: pointer.thread_id, run: pointer.run_id, speaker: pointer.role,
     start: String(pointer.start), end: String(pointer.end),
   });
-  if (returnTo) {
+  if (returnTo && "inputId" in returnTo) {
+    if (pointer.role === "assistant" && pointer.thread_id === returnTo.threadId && pointer.run_id !== returnTo.runId) {
+      params.set("fromThread", returnTo.threadId);
+      params.set("fromRun", returnTo.runId);
+      params.set("fromQuestion", returnTo.inputId);
+    }
+  } else if (returnTo) {
     params.set("fromThread", returnTo.threadId);
     params.set("fromRun", returnTo.runId);
     params.set("fromSpeaker", returnTo.speaker);
@@ -65,7 +73,10 @@ export function messageReferenceHref(pointer: MessageReferencePointer, returnTo?
   return `/studio?${params}`;
 }
 
-export function messageReturnHref(location: MessageReturnLocation) {
+export function messageReturnHref(location: MessageReturnLocation | QuestionReturnLocation) {
+  if ("inputId" in location) {
+    return "/studio?" + new URLSearchParams({ thread: location.threadId, run: location.runId, question: location.inputId });
+  }
   const params = new URLSearchParams({ thread: location.threadId, run: location.runId, speaker: location.speaker });
   if (location.citation) {
     params.set("cite", location.citation.id);

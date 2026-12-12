@@ -282,6 +282,16 @@ export function StudioView({
   const refreshThread = session.refresh;
   const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
+  const questionReturnLink = useRef<HTMLAnchorElement>(null);
+  const returnTo = useMemo(() => {
+    const origin = destination && "returnTo" in destination ? destination.returnTo : undefined;
+    if (!origin || !("inputId" in origin)) return origin;
+    if (origin.threadId !== passageThreadId) return;
+    const turn = state.turns.find(item => item.runId === origin.runId);
+    if (turn && questionRecords(turn.events, turn.status).some(record => !record.taskId && record.id === origin.inputId)) {
+      return origin;
+    }
+  }, [destination, passageThreadId, state.turns]);
   const proposal = useTaskProposal({
     workspaceId: workspace.id, agentId: agent?.id, threadId: state.thread?.id ?? activeThreadId,
     verified: Boolean(passageThreadId), ensureThread: session.ensureThread,
@@ -1405,6 +1415,13 @@ export function StudioView({
     : undefined;
   const branchVisit = destination?.kind === "message" && destination.branchVisit?.workspaceId === workspace.id
     && destination.threadId === passageThreadId ? destination.branchVisit : undefined;
+  const questionOrigin = returnTo && "inputId" in returnTo && !origin.fromActivity ? returnTo : null;
+  const returnInComposer = questionOrigin && questionOrigin.runId === waitingTurn?.runId && questionOrigin.inputId === questionId;
+  const backToQuestion = questionOrigin && <Link ref={questionReturnLink} data-back-to-question=""
+    aria-keyshortcuts="Escape" className={returnInComposer ? undefined : entryStyles.backToResults}
+    href={messageReturnHref(questionOrigin)} scroll={false}>
+    <Undo2 size={15} aria-hidden />{locale === "zh" ? "返回提问" : "Back to question"}
+  </Link>;
   const branchOrigin = passageThreadId ? state.thread?.branch_origin : null;
   const planLanding = !state.turns.length && !taskSession.task && !branchOrigin && !taskHydrating && Boolean(recovery.saved);
   const draftReturn = !hasProposal && !pendingRequest && !taskDestination && (recovery.saved || recovery.unavailable) &&
@@ -1442,11 +1459,11 @@ export function StudioView({
         <header className={clsx("surface-header conversation-header", entryStyles.header)}>
           {!blankConversation && <h1 title={threadHeading}>{threadHeading}</h1>}
           <div className="header-actions">
-            {showJumpToLatest && !origin.targetRun && !(destination && "returnTo" in destination && destination.returnTo) &&
+            {showJumpToLatest && !origin.targetRun && !returnTo &&
               <button type="button" className={entryStyles.mobileLatest} aria-label={t("Back to latest")} aria-describedby={latestTurn ? "mobile-latest-update" : undefined}
                 onClick={jumpToLatest}>{latestTurn && <LatestReplyUpdate key={turnKey} id="mobile-latest-update" turn={latestTurn} zh={locale === "zh"} />}
                 <ArrowDown size={15} aria-hidden/>{locale === "zh" ? "最新" : "Latest"}</button>}
-            {onBackToResults
+            {backToQuestion && !returnInComposer ? backToQuestion : onBackToResults
               ? <button type="button" className={entryStyles.backToResults} onClick={onBackToResults}>
                 <Undo2 size={15} aria-hidden/>{locale === "zh" ? "返回搜索结果" : "Back to search results"}
               </button>
@@ -1467,9 +1484,16 @@ export function StudioView({
         <div className="conversation-scroll" data-thread-id={passageThreadId ?? undefined} data-awaiting-answer={pendingRequest ? true : undefined} ref={timelineRef} tabIndex={0} role="region" aria-label={t("Conversation history")}
           onKeyDown={event => {
             const target = event.target;
-            if (event.key !== "Escape" || event.defaultPrevented || !origin.targetRun || !(target instanceof HTMLElement)) return;
-            if (!target.closest('.conversation-turn[data-source-current="true"], .conversation-turn[data-activity-target]') || target.isContentEditable ||
-                target.closest('input, textarea, select, [role="combobox"]') || document.querySelector('dialog:modal, .citation-preview')) return;
+            if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !(target instanceof HTMLElement)) return;
+            if (target.isContentEditable || target.closest('input, textarea, select, [role="combobox"]') ||
+                document.querySelector('dialog:modal, .citation-preview')) return;
+            if (questionReturnLink.current && target.matches(".agent-turn") &&
+                target.closest<HTMLElement>(".conversation-turn")?.dataset.runId === quotedTurn?.runId) {
+              event.preventDefault();
+              questionReturnLink.current.click();
+              return;
+            }
+            if (!origin.targetRun || !target.closest('.conversation-turn[data-source-current="true"], .conversation-turn[data-activity-target]')) return;
             event.preventDefault();
             origin.goBack();
           }}>
@@ -1553,8 +1577,8 @@ export function StudioView({
           {canStop && state.stop?.error && <p className="run-stop-error" role="alert">{t(state.stop.error === "Connection lost while stopping. Retry to check the result." ? "Connection lost while stopping. Retry to check the result." : "Stop is not confirmed. Try again.")}</p>}
           {origin.fromActivity ? <button type="button" className="jump-to-latest visible citation-return" aria-keyshortcuts="Escape" onClick={origin.goBack}>
             <Undo2 size={14} aria-hidden />{locale === "zh" ? "返回执行过程" : "Back to activity"}
-          </button> : destination && "returnTo" in destination && destination.returnTo ? <Link className="jump-to-latest visible citation-return"
-            href={messageReturnHref(destination.returnTo)} scroll={false}><Undo2 size={14} aria-hidden/>{destination.returnTo.speaker === "user"
+          </button> : returnTo && "inputId" in returnTo ? null : returnTo ? <Link className="jump-to-latest visible citation-return"
+            href={messageReturnHref(returnTo)} scroll={false}><Undo2 size={14} aria-hidden/>{returnTo.speaker === "user"
               ? (locale === "zh" ? "返回提问" : "Back to question")
               : (locale === "zh" ? "返回引用处" : "Back to citation")}</Link> : branchVisit ? <Link className="jump-to-latest visible branch-return" scroll={false}
             href={`/studio?thread=${encodeURIComponent(branchVisit.branchId)}`} onNavigate={() => returnToBranch(branchVisit)}>
@@ -1680,7 +1704,7 @@ export function StudioView({
               {pendingApproval ? <ShieldCheck size={15} aria-hidden /> : <MessageCircleQuestion size={15} aria-hidden />}
               <span id="studio-pending-request" role="status">{pendingApproval
                 ? (locale === "zh" ? "有操作等你确认" : "An action needs your review") : t("Waiting for your answer")}</span>
-              <button type="button" onClick={goToPendingRequest}>{requestAction}<ArrowUpRight size={13} aria-hidden /></button>
+              {returnInComposer ? backToQuestion : <button type="button" onClick={goToPendingRequest}>{requestAction}<ArrowUpRight size={13} aria-hidden /></button>}
             </div>}
             {draft.questionRevision && <QuestionRevisionDraft source={draft.questionRevision}
               keepsMaterial={Boolean(draft.webSource || draft.passagePointer || selectedReference || attachmentController.items.length

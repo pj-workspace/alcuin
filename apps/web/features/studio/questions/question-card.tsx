@@ -137,7 +137,7 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer, source, stepRefe
           </label>)}
         </fieldset>}
         {hasOptions && <span id={`${id}-options-hint`} className="visually-hidden">{t("Choose a suggestion to fill in the answer. You can edit it before sending.")}</span>}
-        {part && scope && <AnswerPassage part={part} stepLabel={stepLabel?.(part)} disabled={disabled} onRemove={() => {
+        {part && scope && <AnswerPassage part={part} question={record.taskId ? undefined : scope} stepLabel={stepLabel?.(part)} disabled={disabled} onRemove={() => {
           if (questionDraftStore.setPassage(scope, record, null)) {
             setFailure(null);
             (answerField.current ?? root.current?.querySelector<HTMLElement>(".question-edit-answer"))?.focus({ preventScroll: true });
