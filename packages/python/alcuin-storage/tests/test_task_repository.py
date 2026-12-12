@@ -356,9 +356,9 @@ def test_sequential_steps_runs_attempts_and_completion_are_durable(
     assert task["plan"]["steps"][0]["attempts"][0]["run_id"] == run["id"]
     second_step = task["plan"]["steps"][1]
     assert task["current_step_id"] == second_step["id"]
-    first_types = [
-        event["type"] for event in store.list_task_events("ws_demo", task["id"])
-    ]
+    events = store.list_task_events("ws_demo", task["id"])
+    assert events[-2]["payload"]["run_id"] == run["id"]
+    first_types = [event["type"] for event in events]
     assert first_types[-4:] == [
         "task.step.started",
         "task.attempt.started",
@@ -377,8 +377,9 @@ def test_sequential_steps_runs_attempts_and_completion_are_durable(
         task["id"],
         second_step["id"],
         expected_revision=task["revision"],
-        output={"artifact_id": "art_test"},
+        output={"artifact_id": "art_test", "run_id": "unbound"},
     )
+    assert "run_id" not in store.list_task_events("ws_demo", task["id"])[-2]["payload"]
     assert task["current_step_id"] is None
     with pytest.raises(RepositoryConflict, match="non-empty result"):
         store.complete_task(

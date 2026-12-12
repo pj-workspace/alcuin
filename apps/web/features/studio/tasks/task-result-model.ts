@@ -24,10 +24,63 @@ export function guidanceMatchesReply(taskId: string, item: TaskIntervention, ste
     && item.target_run_id === step.runId;
 }
 
+function validId(id: unknown): id is string {
+  return typeof id === "string" && id.length > 0 && id.trim() === id;
+}
+
 export function matchesStepReply(step: Pick<StepResult, "completedReply" | "content" | "messageId" | "runId">, threadId: string, reply: ThreadReply) {
-  return step.completedReply && reply.thread_id === threadId && reply.run_id === step.runId
-    && Boolean(reply.message_id) && (!step.messageId || reply.message_id === step.messageId)
-    && typeof reply.text === "string" && reply.text.startsWith(step.content);
+  return step.completedReply && validId(threadId) && reply.thread_id === threadId
+    && validId(step.runId) && reply.run_id === step.runId
+    && validId(reply.message_id) && (!step.messageId || reply.message_id === step.messageId)
+    && typeof reply.text === "string" && !!reply.text.trim() && reply.text.startsWith(step.content);
+}
+
+function uniqueIds(ids: unknown[]) {
+  const seen = new Set<string>();
+  const unique = new Set<string>();
+  for (const id of ids) {
+    if (!validId(id)) continue;
+    if (seen.has(id)) unique.delete(id);
+    else unique.add(id);
+    seen.add(id);
+  }
+  return unique;
+}
+
+export function availableStepReplies(task: Task): StepResult[] {
+  if (!validId(task.id) || !validId(task.thread_id) || task.plan.task_id !== task.id) return [];
+  const steps = task.plan.steps;
+  // The reply endpoint only receives the thread and run. Include stale and
+  // unfinished attempts in ambiguity checks even though they aren't readable.
+  const attempts = steps.flatMap(step => step.attempts);
+  const stepIds = uniqueIds(steps.map(step => step.id));
+  const attemptIds = uniqueIds(attempts.map(attempt => attempt.id));
+  const runIds = uniqueIds(attempts.map(attempt => attempt.run_id));
+  const result = task.status === "completed" ? taskResultModel(task) : null;
+  const saved = new Map(result?.steps.map(step => [step.id, step]));
+  if (result?.source) saved.set(result.source.id, result.source);
+
+  const replies: StepResult[] = [];
+  for (const step of steps) {
+    const attempt = step.attempts.at(-1);
+    if (step.status !== "completed" || step.task_id !== task.id || !stepIds.has(step.id)
+      || attempt?.status !== "completed" || attempt.task_id !== task.id || attempt.step_id !== step.id
+      || !attemptIds.has(attempt.id) || !attempt.run_id || !runIds.has(attempt.run_id)) continue;
+    if (task.status === "completed") {
+      const reply = saved.get(step.id);
+      if (reply?.completedReply) replies.push(reply);
+      continue;
+    }
+    // Intermediate results and checkpoints can predate a retry. Only load
+    // the original reply on demand, without borrowing a saved preview.
+    replies.push({
+      id: step.id, ordinal: step.ordinal, title: step.title, content: "",
+      runId: attempt.run_id, attemptId: attempt.id, messageId: null, completedReply: true, needsFullText: true,
+      hasSources: step.evidence.some(item => item.kind === "citation" && item.task_id === task.id
+        && item.step_id === step.id && item.attempt_id === attempt.id),
+    });
+  }
+  return replies.sort((a, b) => a.ordinal - b.ordinal);
 }
 
 export type ResultDecision = { id: string; at?: string | null } & (

@@ -64,9 +64,11 @@ export function projectTaskEvents(
   if (incoming.length === 0) return previous;
   const merged = new Map(previous.events.map((event) => [event.id, event]));
   const knownTaskId = previous.task?.id ?? previous.baseTask?.id;
+  const workspaceId = previous.task?.workspace_id ?? previous.baseTask?.workspace_id;
 
   for (const event of incoming) {
     if (knownTaskId && event.task_id !== knownTaskId) continue;
+    if (workspaceId && event.workspace_id !== workspaceId) continue;
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 1) continue;
     if (!merged.has(event.id)) merged.set(event.id, event);
   }
@@ -216,7 +218,8 @@ function applyStepEvent(task: TaskProjectionRecord, event: TaskEvent): TaskProje
   if (index < 0) return task;
 
   const previous = task.plan.steps[index];
-  const requested = stepStatus(raw.status) ?? statusForStepEvent(event.type);
+  // For a question, payload.status describes the input ("pending"), not the step.
+  const requested = statusForStepEvent(event.type) ?? stepStatus(raw.status);
   const retry = event.type === "task.step.retry_requested" && previous.status === "failed";
   const status = retry ? "running" : requested && canMoveStep(previous.status, requested) ? requested : previous.status;
   const evidence = recordArray(raw.evidence)
@@ -256,12 +259,15 @@ function applyAttemptEvent(task: TaskProjectionRecord, event: TaskEvent): TaskPr
   if (!step) return task;
   const index = step.attempts.findIndex((attempt) => attempt.id === attemptId);
   const previous = index >= 0 ? step.attempts[index] : null;
+  // A Run is bound once. An older frame cannot relink a saved attempt.
+  const runId = optionalString(raw.run_id);
+  if (previous?.run_id && runId && previous.run_id !== runId) return task;
   const status = attemptStatus(raw.status) ?? statusForAttemptEvent(event.type);
   const attempt: TaskAttempt = {
     id: attemptId,
     task_id: task.id,
     step_id: stepId,
-    run_id: optionalString(raw.run_id) ?? previous?.run_id,
+    run_id: runId ?? previous?.run_id,
     number: finiteNumber(raw.number) ?? previous?.number ?? step.attempts.length + 1,
     status: status ?? previous?.status ?? "queued",
     started_at: optionalString(raw.started_at) ?? previous?.started_at ?? (event.type === "task.attempt.started" ? event.timestamp : null),

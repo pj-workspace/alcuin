@@ -6853,6 +6853,13 @@ class SqlRepository(HumanInputStorage):
             )
             if attempt is None or attempt["status"] in self._TASK_ATTEMPT_TERMINAL_STATUSES:
                 raise RepositoryConflict("Task step has no active attempt")
+            # The stream can reach a reader before the next full Task snapshot.
+            # Only the durable link identifies this attempt's original reply.
+            link = self._one(
+                """SELECT run_id FROM task_run_links
+                WHERE workspace_id = ? AND task_id = ? AND step_id = ? AND attempt_id = ?""",
+                (workspace_id, task_id, step_id, attempt["id"]),
+            )
             normalized_evidence = self._normalized_task_evidence(
                 task_id,
                 step_id,
@@ -6949,6 +6956,7 @@ class SqlRepository(HumanInputStorage):
                             "step_id": step_id,
                             "attempt_id": attempt["id"],
                             "attempt": attempt["attempt"],
+                            **({"run_id": link["run_id"]} if link else {}),
                         },
                     )
                 ],

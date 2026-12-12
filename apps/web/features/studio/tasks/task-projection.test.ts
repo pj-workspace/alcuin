@@ -5,7 +5,7 @@ import type { Task, TaskApproval, TaskClarification, TaskEvidence, TaskEvent, Ta
 
 import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
 
-import { guidanceMatchesReply, matchesStepReply, resultDecisionGroups, taskResultModel } from "./task-result-model.ts";
+import { availableStepReplies, guidanceMatchesReply, matchesStepReply, resultDecisionGroups, taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
 import { canWithdrawGuidance, guidanceDestinations, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
 import { initialTaskSessionState, taskSessionReducer, withdrawalCommand } from "./task-session-reducer.ts";
@@ -88,6 +88,23 @@ test("projects overlapping and out-of-order SSE pages exactly once", () => {
 
   const replayed = projectTaskEvents(projected, [page[1], page[0]]);
   assert.strictEqual(replayed, projected, "an overlapping reconnect page is an idempotent no-op");
+});
+
+test("live replies require a bound completed attempt and step, and replay cannot reassign the Run", () => {
+  const attempt = (sequence: number, run_id: string) => ({
+    ...event(sequence, "task.attempt.completed", { run_id }, "step_1"), attempt_id: "at_1",
+  });
+  const linked = projectTaskEvents(initialTaskProjection(task("running")), [
+    event(1, "task.step.started", {}, "step_1"), attempt(2, "r1"),
+  ]);
+  assert.deepEqual(availableStepReplies(linked.task!), []);
+  const live = projectTaskEvents(linked, [
+    { ...event(3, "task.step.completed", {}, "step_1"), workspace_id: "other" },
+    attempt(4, "r2"),
+  ]);
+  assert.deepEqual(availableStepReplies(live.task!), []);
+  const settled = projectTaskEvents(live, [event(3, "task.step.completed", { output: { run_id: "wrong" } }, "step_1")]);
+  assert.deepEqual(availableStepReplies(settled.task!).map(step => step.runId), ["r1"]);
 });
 
 test("a later stale step event cannot move progress backwards", () => {
@@ -348,9 +365,10 @@ test("session reducer preserves projection across reconnect and de-duplicates co
 test("question boundaries preserve the original attempt and select the newly waiting step once", () => {
   const base = task("running");
   base.plan.steps[1].attempts = [{ id: "att", task_id: base.id, step_id: "step_2", run_id: "run", status: "running", number: 1 }];
-  const boundary = { input_id: "input", attempt_id: "att", run_id: "run" };
+  const boundary = { input_id: "input", attempt_id: "att", run_id: "run", status: "pending" };
   let session = taskSessionReducer(initialTaskSessionState, { type: "hydrate.completed", task: base });
   session = taskSessionReducer(session, { type: "events.received", events: [event(1, "task.waiting_for_user", boundary, "step_2")] });
+  assert.equal(session.projection.task?.plan.steps[1].status, "waiting_for_user");
   assert.equal(session.projection.task?.plan.steps[1].attempts[0].status, "waiting_for_user");
   const waiting = { ...base, revision: 2, clarifications: [{
     id: "input", attempt_id: "att", step_id: "step_2", run_id: "run", status: "pending" as const,
