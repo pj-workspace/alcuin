@@ -191,6 +191,26 @@ failures remain explicit failed Runs requiring user verification, not automatic
 retries. Task, Embed, legacy approvals and explicitly requested one-off tools keep
 their previous adapter/receipt behavior; they do not gain model-loop continuation.
 
+### Reviewing an action
+
+Run and thread reads, decision responses and event streams project approval
+requests and mutating `tool.requested` events through the public preview.
+Both public `arguments` and `display_arguments` contain the filtered fields.
+Missing previews produce an empty object with `arguments_partial: true`.
+Execution uses the original server-side arguments. Tool results and messages
+have their own visibility rules.
+
+Studio ties the original message to the accepted input of that run. Task
+confirmations show the goal and recorded step title. A form or an unverified
+message gets an explicit origin label. Optional `approval_labels` are captured
+with the request so later extension edits do not rename historical actions.
+
+The decision and execution receipt are separate. Task approvals expose nullable
+`requested_at`, `decided_at` and `completed_at` timestamps. Studio checks the
+run, call and approval identity and event order before attaching an outcome.
+Legacy receipts without an approval ID require an unambiguous match. A refusal
+or ambiguous receipt never supplies a completion time.
+
 ### Composer and model selection
 
 The composer shows the effective model and, when supported, its reasoning level. Its picker reads the configured providers' catalogs, including each model's supported levels, default level and input modalities. A workspace operator can select a provider and model for a general chat. A dedicated assistant and an embedded session remain scoped to the assistant's provider. Provider and model identify a selection together, including when two providers advertise the same model ID.

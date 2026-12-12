@@ -67,6 +67,10 @@ def operations_demo_manifest() -> ExtensionManifest:
                     },
                     {
                         "name": "ops.update_ticket",
+                        "approval_labels": {
+                            "zh": {"title": "更新工单", "fields": {"ticket_id": "工单编号", "status": "目标状态"}},
+                            "en": {"title": "Update ticket", "fields": {"ticket_id": "Ticket ID", "status": "New status"}},
+                        },
                         "description": "Update an incident ticket",
                         "input_schema": {
                             "type": "object",

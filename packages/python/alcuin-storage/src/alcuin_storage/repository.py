@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from alcuin_core.tasks import TERMINAL_TASK_STATUSES, approval_preview_fields
+from alcuin_core.tasks import TERMINAL_TASK_STATUSES, approval_display_labels, approval_preview_fields
 from alcuin_core.contracts import (
     PUBLIC_RUN_FAILURE_CODES,
     AgentCreate,
@@ -5758,8 +5758,10 @@ class SqlRepository(HumanInputStorage):
                    COALESCE(req.body->>'title', '') AS title,
                    COALESCE(req.body->>'description', '') AS description,
                    req.body->'display_arguments' AS display_arguments,
+                   req.body->'approval_labels' AS approval_labels,
                    COALESCE(req.body->>'arguments_partial', 'true') <> 'false' AS arguments_partial,
                    a.status, a.note, a.decided_at, receipt.status AS receipt_status,
+                   req.created_at AS requested_at, receipt.created_at AS completed_at,
                    EXISTS (SELECT 1 FROM task_events h
                      WHERE h.workspace_id = l.workspace_id AND h.task_id = l.task_id
                        AND h.type = 'task.resumed' AND h.payload_json::jsonb->>'approval_id' = a.id
@@ -5777,7 +5779,7 @@ class SqlRepository(HumanInputStorage):
                  AND x.step_id = s.id AND x.id = l.attempt_id
                JOIN approvals a ON a.workspace_id = l.workspace_id AND a.run_id = r.id
                JOIN LATERAL (
-                   SELECT e.payload_json::jsonb AS body FROM events e
+                   SELECT e.payload_json::jsonb AS body, e.created_at FROM events e
                    WHERE e.workspace_id = a.workspace_id AND e.run_id = a.run_id AND e.type = 'approval.required'
                      AND e.payload_json::jsonb->>'approval_id' = a.id ORDER BY e.sequence LIMIT 1
                ) req ON true
@@ -5787,21 +5789,26 @@ class SqlRepository(HumanInputStorage):
                    ORDER BY h.sequence DESC LIMIT 1
                ) suspension ON true
                LEFT JOIN LATERAL (
-                   SELECT CASE WHEN COUNT(*) FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id) = 1
-                       THEN MAX(e.payload_json::jsonb->>'status') FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id)
-                       WHEN COUNT(*) = 1 THEN MAX(e.payload_json::jsonb->>'status') END AS status
-                   FROM events e WHERE a.status = 'approved' AND e.workspace_id = a.workspace_id AND e.run_id = a.run_id
-                     AND e.type = 'tool.completed' AND e.payload_json::jsonb->>'status' IN ('failed', 'succeeded')
-                     AND e.payload_json::jsonb->>'tool' = req.body->>'tool'
-                     AND e.payload_json::jsonb->>'call_id' = req.body->>'call_id'
-                     AND e.sequence > (SELECT MIN(d.sequence) FROM events d WHERE d.workspace_id = a.workspace_id
-                         AND d.run_id = a.run_id AND d.type = 'approval.decided'
-                         AND d.payload_json::jsonb->>'approval_id' = a.id)
-                     AND (e.payload_json::jsonb->>'approval_id' = a.id OR (
-                       e.payload_json::jsonb->>'approval_id' IS NULL AND NOT EXISTS (
-                         SELECT 1 FROM approvals other WHERE other.workspace_id = a.workspace_id
-                           AND other.run_id = a.run_id AND other.id <> a.id
-                           AND other.request_json::jsonb->>'call_id' = req.body->>'call_id')))
+                   -- Prefer a unique explicit match, otherwise accept only a sole legacy receipt.
+                   SELECT candidate.status, candidate.created_at FROM (
+                       SELECT e.payload_json::jsonb->>'status' AS status, e.created_at,
+                           e.payload_json::jsonb->>'approval_id' AS approval_id,
+                           COUNT(*) FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id) OVER () AS exact_count,
+                           COUNT(*) OVER () AS total_count
+                       FROM events e WHERE a.status = 'approved' AND e.workspace_id = a.workspace_id AND e.run_id = a.run_id
+                         AND e.type = 'tool.completed' AND e.payload_json::jsonb->>'status' IN ('failed', 'succeeded')
+                         AND e.payload_json::jsonb->>'tool' = req.body->>'tool'
+                         AND e.payload_json::jsonb->>'call_id' = req.body->>'call_id'
+                         AND e.sequence > (SELECT MIN(d.sequence) FROM events d WHERE d.workspace_id = a.workspace_id
+                             AND d.run_id = a.run_id AND d.type = 'approval.decided'
+                             AND d.payload_json::jsonb->>'approval_id' = a.id)
+                         AND (e.payload_json::jsonb->>'approval_id' = a.id OR (
+                           e.payload_json::jsonb->>'approval_id' IS NULL AND NOT EXISTS (
+                             SELECT 1 FROM approvals other WHERE other.workspace_id = a.workspace_id
+                               AND other.run_id = a.run_id AND other.id <> a.id
+                               AND other.request_json::jsonb->>'call_id' = req.body->>'call_id')))
+                   ) candidate
+                   WHERE candidate.total_count = 1 OR (candidate.exact_count = 1 AND candidate.approval_id = a.id)
                ) receipt ON true
                WHERE t.workspace_id = ? AND t.id = ? ORDER BY a.created_at, a.id""",
             (workspace_id, task_id),
@@ -5817,9 +5824,10 @@ class SqlRepository(HumanInputStorage):
                 item.update(state=receipt or status, decision=status)
             else:
                 item.update(state="pending" if status == "pending" and actionable else "unavailable",
-                            decision=None, note=None, decided_at=None)
+                            decision=None, note=None, decided_at=None, completed_at=None)
             display = item.pop("display_arguments")
             arguments = approval_preview_fields(display)
+            item["approval_labels"] = approval_display_labels(item["approval_labels"], arguments)
             item["arguments_partial"] = item["arguments_partial"] or not isinstance(display, dict) or arguments != display
             approvals.append({**item, "arguments": arguments})
         return approvals

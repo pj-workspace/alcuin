@@ -32,6 +32,7 @@ from .tools import ToolContext, ToolError, ToolExecutor
 from .artifact_stream import ArtifactStream, OUTPUT_PROTOCOL, final_answer_committed
 from .evidence import RunCitationRegistry
 from alcuin_core.human_input import HumanQuestion
+from alcuin_core.tasks import approval_display_labels
 from .continuations import prepare_continuation
 from .run_control import RunControls
 
@@ -932,6 +933,7 @@ class OpenAICompatibleRuntime:
                                 {
                                     "title": "Approve tool execution",
                                     "description": f"{name} can change an external system.",
+                                    "approval_labels": getattr(definition, "approval_labels", None),
                                     "tool": name,
                                     "call_id": call_id,
                                     "arguments": arguments,
@@ -1102,6 +1104,13 @@ class RuntimeOrchestrator:
         shaped = redact_sensitive(payload)
         serialized = json.dumps(shaped, ensure_ascii=False, default=str)
         return json.loads(redact_text(serialized, self.sensitive_values))
+
+    def _snapshot_approval_labels(self, payload: dict[str, Any]) -> None:
+        # Freeze display names against the visible keys at request time. A later
+        # extension update must not relabel an earlier authorization.
+        labels = approval_display_labels(payload.pop("approval_labels", None), payload["display_arguments"])
+        if labels and labels == self.redact_payload(labels):
+            payload["approval_labels"] = labels
 
     def _persist_artifact_update(
         self,
@@ -1387,10 +1396,14 @@ class RuntimeOrchestrator:
                     delta = payload.get("delta")
                     if isinstance(delta, str):
                         visible_text.append(delta)
-                if emission.type == EventType.APPROVAL_REQUIRED:
+                if emission.type == EventType.APPROVAL_REQUIRED or (
+                    emission.type == EventType.TOOL_REQUESTED and payload.get("mutating") is True
+                ):
                     arguments = payload.get("arguments")
                     preview = approval_display_arguments(arguments, self.sensitive_values)
                     payload.update(display_arguments=preview, arguments_partial=arguments != preview)
+                if emission.type == EventType.APPROVAL_REQUIRED:
+                    self._snapshot_approval_labels(payload)
                     if request.interactive and emission.continuation:
                         checkpoint = prepare_continuation(emission.continuation, {
                             "effective_model": request.effective_model,
@@ -1474,8 +1487,13 @@ class RuntimeOrchestrator:
                 workspace_id=request.workspace_id,
             )
         except ToolError as error:
-            self._fail_requested_tool(request, tool, call_id, error, event_arguments)
+            self._fail_requested_tool(request, tool, call_id, error)
             return
+
+        preview_fields = {}
+        if definition.mutating:
+            preview = approval_display_arguments(event_arguments, self.sensitive_values)
+            preview_fields = {"display_arguments": preview, "arguments_partial": preview != event_arguments}
 
         self.store.append_event(
             request.workspace_id,
@@ -1486,6 +1504,7 @@ class RuntimeOrchestrator:
                 "call_id": call_id,
                 "summary": f"Declarative UI requested {tool}",
                 "arguments": event_arguments,
+                **preview_fields,
                 "mutating": definition.mutating,
                 "source": "extension.ui_block",
                 "extension_manifest_id": extension_manifest_id,
@@ -1505,24 +1524,23 @@ class RuntimeOrchestrator:
                         "tool_denied",
                         "Agent policy denies this mutating UI action",
                     ),
-                    event_arguments,
                 )
                 return
             if policy == "ask":
-                preview = approval_display_arguments(event_arguments, self.sensitive_values)
                 approval_payload = {
                     "title": "Approve extension action",
+                    "approval_labels": definition.approval_labels,
                     "description": f"The declarative UI requested {tool}.",
                     "tool": tool,
                     "call_id": call_id,
                     "arguments": event_arguments,
-                    "display_arguments": preview,
-                    "arguments_partial": preview != event_arguments,
+                    **preview_fields,
                     "risk": "high",
                     "source": "extension.ui_block",
                     "extension_manifest_id": extension_manifest_id,
                     "ui_block_id": ui_block_id,
                 }
+                self._snapshot_approval_labels(approval_payload)
                 approval = self.store.create_approval(
                     request.workspace_id,
                     request.run_id,
@@ -1557,7 +1575,7 @@ class RuntimeOrchestrator:
                 ),
             )
         except ToolError as error:
-            self._fail_requested_tool(request, tool, call_id, error, event_arguments)
+            self._fail_requested_tool(request, tool, call_id, error)
             return
 
         result = self.redact_payload(execution.result.event_data())
@@ -1628,7 +1646,6 @@ class RuntimeOrchestrator:
         tool: str,
         call_id: str,
         error: ToolError,
-        arguments: dict[str, Any],
     ) -> None:
         self.store.append_event(
             request.workspace_id,
@@ -1638,7 +1655,6 @@ class RuntimeOrchestrator:
                 "tool": tool,
                 "call_id": call_id,
                 "status": "failed",
-                "arguments": arguments,
                 "error": {"code": error.code, "message": error.message},
                 "duration_ms": 0,
             },

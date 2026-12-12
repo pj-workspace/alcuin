@@ -289,3 +289,33 @@ def test_public_task_schemas_do_not_expose_private_reasoning_fields() -> None:
             timestamp="2026-08-30T00:00:00Z",
             payload={"nested": {"raw_reasoning": "never public"}},
         )
+
+
+def test_approval_labels_only_describe_visible_fields() -> None:
+    from alcuin_core.tasks import approval_display_labels
+
+    preview = {"item_id": "A-1", "token": "hidden", "other": {"private": True}, "unsafe": "sk-example"}
+    labels = {
+        "zh": {"title": "更新记录", "fields": {"item_id": "编号", "missing": "不存在"}, "extra": "hidden"},
+        "en": {"fields": {"item_id": "Item ID", "token": "Key", "other": "Extra", "unsafe": "Unsafe"}},
+        "fr": {"title": "Modifier"},
+    }
+    assert approval_display_labels(labels, preview) == {
+        "zh": {"title": "更新记录", "fields": {"item_id": "编号"}},
+        "en": {"fields": {"item_id": "Item ID"}},
+    }
+    assert preview["item_id"] == "A-1" and "编号" not in preview
+    assert approval_display_labels(labels, None) == {"zh": {"title": "更新记录"}}
+    assert approval_display_labels(None, preview) == {}
+    assert approval_display_labels({"en": [], "zh": {"fields": "invalid"}}, preview) == {}
+
+
+@pytest.mark.parametrize("unsafe", [
+    "Line\nbreak", "Tab\t", "Title\u202e", "a" * 49, "<b>Run</b>", "[Run](url)", "  ", "密码",
+    "API key", "Bearer example", "sk-example", "ghp_example", "AKIAexample", "abc123" * 5, {}, None,
+])
+def test_approval_labels_reject_unsafe_text(unsafe: Any) -> None:
+    from alcuin_core.tasks import approval_display_labels
+
+    labels = {"en": {"title": unsafe, "fields": {"name": unsafe}}}
+    assert approval_display_labels(labels, {"name": "Example"}) == {}

@@ -663,6 +663,7 @@ def test_approved_tool_fails_truthfully_when_runtime_handler_is_unavailable() ->
             event for event in body["events"] if event["type"] == "approval.required"
         )
         approval_id = approval_event["payload"]["approval_id"]
+        assert approval_event["payload"]["approval_labels"]["zh"]["title"] == "更新工单"
         client.app.state.extension_tool_service.builtin_adapters.clear()
         decision = client.post(
             f"/v1/runs/{run['id']}/approvals/{approval_id}",
@@ -738,6 +739,7 @@ def test_declarative_ui_tool_runs_validate_forms_and_gate_mutations() -> None:
         )
         assert approval_event["payload"]["source"] == "extension.ui_block"
         assert approval_event["payload"]["ui_block_id"] == "update-incident"
+        assert approval_event["payload"]["approval_labels"]["en"]["fields"]["ticket_id"] == "Ticket ID"
         assert not any(
             event["type"] == "tool.completed" for event in write_body["events"]
         )

@@ -152,6 +152,7 @@ from .context_composition import (
     persisted_user_parts,
     public_context_assembly,
 )
+from .public_events import public_approval_request, public_execution_event
 from .security import RequestScope, branch_history_text, configured_secrets, public_query_contains_credentials, issue_embed_token, redact_text, resolve_scope, thread_title_secrets
 from .chat_sse import project_execution_event
 from .tools import ToolExecutor, ToolRegistry
@@ -201,6 +202,11 @@ def create_app(
     web_search_service: WebSearchService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    preview_secrets = thread_title_secrets(settings)
+
+    def public_events(events: list[dict]) -> list[dict]:
+        return [public_execution_event(event, preview_secrets) for event in events]
+
     repository = store or open_repository(
         database_url=settings.database_url,
         postgres_pool_min_size=settings.postgres_pool_min_size,
@@ -1528,9 +1534,9 @@ def create_app(
                 scope.workspace_id, thread_id, [run["id"] for run in runs if run["status"] == "failed"][-50:],
             ),
             "citation_events": citation_events,
-            "approval_events": repository.list_thread_approval_events(
+            "approval_events": public_events(repository.list_thread_approval_events(
                 scope.workspace_id, thread_id, run_ids[-50:]
-            ),
+            )),
             "input_events": repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:]),
             "web_lookup_events": repository.list_thread_web_lookup_events(
                 scope.workspace_id, thread_id,
@@ -1828,7 +1834,7 @@ def create_app(
         require_run_agent(scope, run)
         if run["status"] in {"completed", "failed", "cancelled"}:
             run["can_revise_question"] = run_id in revisable_questions(scope, run["thread_id"], [run_id])
-        return {**run, "events": repository.list_events(scope.workspace_id, run_id, after)}
+        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id, after))}
 
     def saved_reply(
         thread_id: str, run_id: str, scope: RequestScope, *, allow_partial: bool,
@@ -1925,7 +1931,7 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not run:
             raise missing("Run")
-        return {**run, "events": repository.list_events(scope.workspace_id, run_id)}
+        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id))}
 
     @app.get("/v1/runs/{run_id}/citations")
     async def get_run_citations(run_id: str, scope: ScopeDependency) -> list[dict]:
@@ -2051,7 +2057,7 @@ def create_app(
                 events = repository.list_events(scope.workspace_id, run_id, cursor)
                 if events:
                     idle_ticks = 0
-                    for event in events:
+                    for event in public_events(events):
                         cursor = event["sequence"]
                         if protocol == "chat":
                             for payload in project_execution_event(event):
@@ -2192,13 +2198,14 @@ def create_app(
             if not decided:
                 raise HTTPException(status_code=409, detail="Approval already decided")
 
+        public_decision = {**decided, "request": public_approval_request(decided["request"], preview_secrets)}
         if task_link is None and repository.has_approval_continuation(scope.workspace_id, run_id, approval_id):
             task = app.state.runtime.run_controls.schedule(scope.workspace_id, run_id, lambda: app.state.runtime.continue_approval_in_background(
                 scope.workspace_id, run_id, payload.decision == "approved", approval["request"], approval_id,
             ))
             app.state.tasks.add(task)
             task.add_done_callback(app.state.tasks.discard)
-            return decided
+            return public_decision
 
         try:
             if task_link is None:
@@ -2260,7 +2267,7 @@ def create_app(
                 scope.workspace_id,
                 str(resumed_task["id"]),
             )
-        return decided
+        return public_decision
 
     @app.get("/v1/extensions")
     async def list_extensions(scope: ScopeDependency) -> list[dict]:

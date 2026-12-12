@@ -48,7 +48,7 @@ def _create_task(store: PostgresStore) -> dict[str, Any]:
     )
 
 
-def _waiting_approval_fixture(store: PostgresStore) -> dict[str, Any]:
+def _waiting_approval_fixture(store: PostgresStore, *, with_labels: bool = False) -> dict[str, Any]:
     task = _create_task(store)
     task = store.start_task(
         WORKSPACE_ID,
@@ -84,9 +84,16 @@ def _waiting_approval_fixture(store: PostgresStore) -> dict[str, Any]:
         {
             "tool": "test.write",
             "call_id": "call_task_approval_race",
-            "arguments": {"record_id": "REC-task-approval-race"},
+            "arguments": {"record_id": "REC-approval-race"},
         },
     )
+    preview = {
+        "display_arguments": {"record_id": "REC-approval-race", "hidden": "sk-preview-filter"},
+        "approval_labels": {
+            "zh": {"title": "更新记录", "fields": {"record_id": "编号", "missing": "隐藏字段", "hidden": "过滤字段"}},
+            "en": {"title": "Bearer example"},
+        },
+    } if with_labels else {}
     store.append_event(
         WORKSPACE_ID,
         str(run["id"]),
@@ -94,7 +101,7 @@ def _waiting_approval_fixture(store: PostgresStore) -> dict[str, Any]:
         {"approval_id": approval["id"], "tool": "test.write",
          "call_id": "call_task_approval_race", "title": "Update record",
          "description": "Write the requested change.", "arguments": {"record_id": "private-record"},
-         "task_id": "spoofed"},
+         "task_id": "spoofed", **preview},
     )
     store.set_run_status(WORKSPACE_ID, str(run["id"]), "waiting_for_approval")
     task = store.mark_task_waiting_for_approval(
@@ -145,6 +152,17 @@ def test_task_list_and_command_record_skip_approval_history(monkeypatch: pytest.
         store.close()
 
 
+def test_task_approval_restores_only_visible_labels() -> None:
+    store = create_test_store()
+    try:
+        fixture = _waiting_approval_fixture(store, with_labels=True)
+        current = store.get_task(WORKSPACE_ID, fixture["task"]["id"])["approvals"][0]
+        assert current["approval_labels"] == {"zh": {"title": "更新记录", "fields": {"record_id": "编号"}}}
+        assert current["arguments"] == {"record_id": "REC-approval-race"}
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("receipt_status", ["succeeded", "failed"])
 def test_task_approval_snapshot_traces_only_the_authorized_call(receipt_status: str) -> None:
     store = create_test_store()
@@ -154,17 +172,20 @@ def test_task_approval_snapshot_traces_only_the_authorized_call(receipt_status: 
         step = task["plan"]["steps"][0]
         current = task["approvals"][0]
         assert current["state"] == "pending" and current["arguments"] == {}
+        assert current["approval_labels"] == {}
         assert current["step_id"] == step["id"] and current["attempt_id"] == step["attempts"][0]["id"]
         assert current["title"] == "Update record" and "private-record" not in str(current)
         assert _create_task(store)["approvals"] == []
         assert store.get_task("ws_other", task["id"]) is None
-        assert store.list_events(WORKSPACE_ID, run["id"])[-1]["payload"]["task_id"] == task["id"]
+        request = store.list_events(WORKSPACE_ID, run["id"])[-1]
+        assert request["payload"]["task_id"] == task["id"]
+        assert current["requested_at"] == request["timestamp"] and current["completed_at"] is None
 
-        def receipt(**overrides: str) -> None:
-            store.append_event(WORKSPACE_ID, run["id"], "tool.completed", {
+        def receipt(**overrides: str) -> str:
+            return store.append_event(WORKSPACE_ID, run["id"], "tool.completed", {
                 "tool": "test.write", "call_id": "call_task_approval_race", "status": receipt_status,
                 "result": {"private": "hidden result"}, **overrides,
-            })
+            })["timestamp"]
 
         receipt()  # Even the same tool and call cannot precede the authorization.
         store.decide_task_approval(WORKSPACE_ID, approval["id"], "approved", "Reviewed")
@@ -174,9 +195,15 @@ def test_task_approval_snapshot_traces_only_the_authorized_call(receipt_status: 
         current = store.get_task(WORKSPACE_ID, task["id"])["approvals"][0]
         assert current["state"] == "approved" and current["note"] == "Reviewed"
         assert current["decided_at"] and current["decision"] == "approved"
-        receipt(approval_id=approval["id"])
+        assert current["completed_at"] is None
+        completed_at = receipt(approval_id=approval["id"])
+        receipt(status="failed" if receipt_status == "succeeded" else "succeeded")
         current = store.get_task(WORKSPACE_ID, task["id"])["approvals"][0]
         assert current["state"] == receipt_status and "hidden result" not in str(current)
+        assert current["requested_at"] == request["timestamp"] and current["completed_at"] == completed_at
+        receipt(approval_id=approval["id"])  # Duplicate explicit receipts are ambiguous.
+        current = store.get_task(WORKSPACE_ID, task["id"])["approvals"][0]
+        assert current["state"] == "approved" and current["completed_at"] is None
         assert store.decide_task_approval(WORKSPACE_ID, approval["id"], "denied", None) is None
     finally:
         store.close()
@@ -191,9 +218,10 @@ def test_task_approval_keeps_the_original_step_after_replanning() -> None:
         assert task["approvals"][0]["arguments_partial"]  # Legacy event contained only raw arguments.
         store.decide_task_approval(WORKSPACE_ID, approval["id"], "approved", "Reviewed")
         legacy_receipt = {"tool": "test.write", "call_id": "call_task_approval_race", "status": "succeeded"}
-        store.append_event(WORKSPACE_ID, run["id"], "tool.completed", legacy_receipt)
+        event = store.append_event(WORKSPACE_ID, run["id"], "tool.completed", legacy_receipt)
         task = store.get_task(WORKSPACE_ID, task["id"])
         assert task["approvals"][0]["state"] == "succeeded"
+        assert task["approvals"][0]["completed_at"] == event["timestamp"]
         store.create_approval(WORKSPACE_ID, run["id"], {"call_id": legacy_receipt["call_id"]})
         task = store.request_task_pause(WORKSPACE_ID, task["id"], expected_revision=task["revision"])
         task = store.mark_task_paused(WORKSPACE_ID, task["id"], expected_revision=task["revision"])
@@ -202,6 +230,7 @@ def test_task_approval_keeps_the_original_step_after_replanning() -> None:
         assert task["plan"]["steps"][0]["id"] != old_step["id"]
         historical = next(item for item in task["approvals"] if item["id"] == approval["id"])
         assert historical["state"] == "approved"  # Reused call ID cannot prove which old receipt belongs to it.
+        assert historical["completed_at"] is None
         assert historical["step_title"] == old_step["title"] and historical["step_id"] == old_step["id"]
         assert historical["attempt_id"] == old_step["attempts"][0]["id"]
     finally:
@@ -225,6 +254,7 @@ def test_task_approval_distinguishes_operator_denial_from_cancel(user_decided: b
         current = store.get_task(WORKSPACE_ID, task["id"])["approvals"][0]
         assert current["state"] == ("denied" if user_decided else "unavailable")
         assert current["decision"] == ("denied" if user_decided else None)
+        assert current["requested_at"] and current["completed_at"] is None
     finally:
         store.close()
 

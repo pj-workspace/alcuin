@@ -44,6 +44,8 @@ def test_decision_note_receipt_and_history_are_durable_and_scoped(decision):
         assert client.get(f"/v1/runs/{run['id']}", headers=HEADERS).json()["events"] == snapshot["events"]
         history = client.get(f"/v1/threads/{thread['id']}", headers=HEADERS).json()["approval_events"]
         assert [e["type"] for e in history] == ["approval.required", "approval.decided", "tool.completed"]
+        assert history[0]["payload"]["approval_labels"]["zh"]["fields"]["status"] == "目标状态"
+        assert history[0]["payload"]["display_arguments"] == history[0]["payload"]["arguments"]
         assert "result" not in history[-1]["payload"]
         store = client.app.state.store
         assert store.list_thread_approval_events("ws_other", thread["id"], [run["id"]]) == []

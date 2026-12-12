@@ -405,3 +405,28 @@ async def test_approved_mutating_extension_tool_executes_real_handler() -> None:
         "result": {"id": "R-9"},
     }
     assert events[-1]["type"] == "run.completed"
+
+
+def test_extension_approval_labels_are_display_only() -> None:
+    import json
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from alcuin_operations_copilot import operations_demo_manifest
+
+    manifest = operations_demo_manifest()
+    store = Mock()
+    store.list_extensions.return_value = [{
+        "id": "ext_demo", "status": "enabled", "health": "healthy", "manifest": manifest.model_dump(),
+    }]
+    service = ExtensionToolService(store, RecordingMCPGateway(), RecordingOpenAPIGateway())
+    definitions = {tool.name: tool for tool in service.definitions("ws_demo")}
+    assert definitions["ops.search_incidents"].approval_labels is None
+    update = definitions["ops.update_ticket"]
+    path = Path(__file__).resolve().parents[3] / "extensions/operations-copilot/alcuin.extension.json"
+    tools = json.loads(path.read_text())["contributions"]["tools"]
+    labels = next(tool["approval_labels"] for tool in tools if tool["name"] == update.name)
+    assert labels == update.approval_labels
+    assert labels["zh"]["title"] == "更新工单" and labels["en"]["fields"]["status"] == "New status"
+    assert "approval_labels" not in str(update.provider_schema())
+    assert "更新工单" not in str(update.provider_schema())

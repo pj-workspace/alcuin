@@ -68,6 +68,27 @@ Credentials are requirements, never values. Store only a `secret://` reference
 during installation. Raw credentials must remain in the host's secret backend
 and must not appear in the Manifest, Agent Definition, events, or logs.
 
+### Labels for confirmations
+
+A tool in `contributions.tools` may supply `approval_labels` to explain the action
+and its fields in Studio. For example, a tool that changes a status can include
+the following property in its definition.
+
+```json
+{
+  "approval_labels": {
+    "en": { "title": "Update ticket", "fields": { "status": "New status" } },
+    "zh": { "title": "更新工单", "fields": { "status": "目标状态" } }
+  }
+}
+```
+
+Use short, static plain text of up to 48 characters in each label. The runtime
+discards unsupported or sensitive labels and only keeps names for visible
+preview fields. It snapshots these labels when requesting approval. Reviewers
+can still inspect the tool ID, field keys and visible values. Labels cannot
+change the arguments, reveal hidden fields or grant permission.
+
 ## Declarative UI blocks
 
 Extensions may contribute `card`, `table`, and `form` blocks to the Studio

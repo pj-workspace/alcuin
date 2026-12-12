@@ -148,6 +148,11 @@ export interface TaskPlanUpdate {
   steps: TaskStepDraft[];
 }
 
+export type ApprovalLabels = Partial<Record<"zh" | "en", {
+  title?: string;
+  fields?: Record<string, string>;
+}>>;
+
 export interface TaskApproval {
   id: string;
   run_id: string;
@@ -159,10 +164,13 @@ export interface TaskApproval {
   description: string;
   arguments: Record<string, unknown>;
   arguments_partial?: boolean;
+  approval_labels?: ApprovalLabels;
   state: "pending" | "approved" | "denied" | "succeeded" | "failed" | "unavailable";
   decision?: "approved" | "denied" | null;
   note?: string | null;
+  requested_at?: string | null;
   decided_at?: string | null;
+  completed_at?: string | null;
 }
 
 export interface TaskClarification {

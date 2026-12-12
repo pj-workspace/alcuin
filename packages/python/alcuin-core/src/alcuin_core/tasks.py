@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
 from pydantic import Field, model_validator
+from typing_extensions import TypedDict
 
 from .contracts import ReasoningEffort, StrictModel
 
@@ -331,6 +332,20 @@ class TaskClarification(StrictModel):
     answered_at: str | None
 
 
+_PREVIEW_CREDENTIAL = re.compile(
+    r"(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|AIza|Bearer\s+|eyJ[A-Za-z0-9_-]{10,})", re.I
+)
+
+
+def _sensitive_preview_name(key: str) -> bool:
+    canonical = re.sub(r"[\W_]", "", key.casefold())
+    return canonical in {"pin", "otp", "passcode"} or any(part in canonical for part in (
+        "secret", "token", "credential", "password", "authorization", "apikey", "privatekey",
+        "cookie", "signature", "transcript", "content", "payload", "body", "prompt", "script",
+        "密码", "口令", "密钥", "秘钥", "私钥", "令牌", "凭据", "验证码", "授权码", "正文",
+    ))
+
+
 def approval_preview_fields(arguments: Any) -> dict[str, Any]:
     """A bounded human-readable preview; never project nested tool data or credentials."""
     if not isinstance(arguments, dict):
@@ -341,22 +356,57 @@ def approval_preview_fields(arguments: Any) -> dict[str, Any]:
             break
         if not isinstance(key, str) or not re.fullmatch(r"[\w.-]{1,64}", key):
             continue
-        canonical = re.sub(r"[\W_]", "", key.casefold())
-        if canonical in {"pin", "otp", "passcode"} or any(part in canonical for part in (
-            "secret", "token", "credential", "password", "authorization", "apikey", "privatekey",
-            "cookie", "signature", "transcript", "content", "payload", "body", "prompt", "script",
-            "密码", "口令", "密钥", "秘钥", "私钥", "令牌", "凭据", "验证码", "授权码", "正文",
-        )):
+        if _sensitive_preview_name(key):
             continue
         if isinstance(value, str):
-            if not re.fullmatch(r"[\w .,'’()\-]{1,96}", value) or re.search(
-                r"(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|AIza|Bearer\s+|eyJ[A-Za-z0-9_-]{10,})", value, re.I
-            ):
+            if not re.fullmatch(r"[\w .,'’()\-]{1,96}", value) or _PREVIEW_CREDENTIAL.search(value):
                 continue
         elif type(value) not in (int, float, bool) or (type(value) is float and not math.isfinite(value)):
             continue
         preview[key] = value
     return preview
+
+
+class ApprovalLabel(TypedDict, total=False):
+    title: str
+    fields: dict[str, str]
+
+
+ApprovalLabels = dict[Literal["zh", "en"], ApprovalLabel]
+
+
+def _approval_label_text(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9\u3400-\u9fff .,'’()（）·\-]{1,48}", value):
+        return ""
+    text = value.strip()
+    if not re.search(r"[A-Za-z\u3400-\u9fff]", text) or _sensitive_preview_name(text):
+        return ""
+    if re.search(r"[A-Za-z0-9]{24,}|\d{8,}", text) or _PREVIEW_CREDENTIAL.search(text):
+        return ""
+    return text
+
+
+def approval_display_labels(labels: Any, preview: Any) -> ApprovalLabels:
+    """Keep only display text for the visible preview. Never merge labels into arguments."""
+    result: ApprovalLabels = {}
+    if not isinstance(labels, dict):
+        return result
+    visible = approval_preview_fields(preview)
+    for locale in ("zh", "en"):
+        raw = labels.get(locale)
+        if not isinstance(raw, dict):
+            continue
+        entry: ApprovalLabel = {}
+        if title := _approval_label_text(raw.get("title")):
+            entry["title"] = title
+        fields = raw.get("fields")
+        if isinstance(fields, dict):
+            names = {key: name for key in visible if (name := _approval_label_text(fields.get(key)))}
+            if names:
+                entry["fields"] = names
+        if entry:
+            result[locale] = entry
+    return result
 
 
 class TaskApproval(StrictModel):
@@ -370,10 +420,13 @@ class TaskApproval(StrictModel):
     description: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     arguments_partial: bool = False
+    approval_labels: ApprovalLabels = Field(default_factory=dict)
     state: Literal["pending", "approved", "denied", "succeeded", "failed", "unavailable"]
     decision: Literal["approved", "denied"] | None = None
     note: str | None = None
+    requested_at: str | None = None
     decided_at: str | None = None
+    completed_at: str | None = None
 
 
 class Task(StrictModel):
