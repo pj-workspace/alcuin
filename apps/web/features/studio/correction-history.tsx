@@ -130,8 +130,8 @@ function HistoryDialog({ threadId, onCopy, records: local, external, trigger, dr
                 onClick={() => pair.move(pair.index + 1)}><ChevronRight size={16} aria-hidden/></button>
             </div>}
           </div>
-          <p className={styles.hint}>{zh ? "替换只影响当前草稿，原对话和收藏保持不变。"
-            : "Replacing this quote only changes your draft. The original chat and saved passages stay intact."}</p>
+          <p className={styles.hint}>{zh ? "只改当前草稿，原对话和收藏不变。"
+            : "Only your draft changes. Your chat and saved passages stay intact."}</p>
         </> : draft && <p className={styles.hint}>{zh ? "草稿仍在引用原文。你可以保留它，也可以从新回答中重新选段。"
           : "Your draft still quotes the original. Keep it or choose a passage from a new reply."}</p>}
         {external && !pair.record ? <div className={styles.pending} role="status">
