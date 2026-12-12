@@ -2,16 +2,17 @@
 
 import type { AnswerUpdateMessagePart } from "@alcuin/contracts";
 import { AlcuinApiError } from "@alcuin/sdk";
-import { ArrowRight, ArrowDownRight, PencilLine } from "lucide-react";
+import { ArrowRight, ArrowDownRight, History, PencilLine } from "lucide-react";
 import Link from "next/link";
 import { createContext, useContext, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { useAttachmentDialog } from "../attachments/use-attachment-dialog";
-import { CorrectionSources } from "../approvals/correction-context";
 import { AddCitationReference } from "../citations/citation-followup";
 import type { CitationSource } from "../citations/citation-model";
-import { latestAnswerUpdate } from "./answer-update-model";
+import { AnswerHistoryDialog } from "./answer-history-dialog";
+import { AnswerHistoryContext } from "./answer-history-context";
+import { answerEntries } from "./answer-history";
 import styles from "./answer-update.module.css";
 
 type SendUpdate = (target: AnswerUpdateMessagePart, value: string, accepted: (runId: string) => void) => Promise<void>;
@@ -20,7 +21,7 @@ export const SendAnswerUpdate = createContext<SendUpdate | null>(null);
 export function AnswerActions({ source, original, editable }: {
   source: CitationSource; original: string; editable: boolean;
 }) {
-  const turns = useContext(CorrectionSources);
+  const history = useContext(AnswerHistoryContext);
   const send = useContext(SendAnswerUpdate);
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const zh = useI18n().locale === "zh";
@@ -29,14 +30,17 @@ export function AnswerActions({ source, original, editable }: {
   const target: AnswerUpdateMessagePart = {
     type: "answer_update", run_id: receipt.runId, input_id: receipt.inputId, event_id: source.eventId, question: receipt.question,
   };
-  const latest = latestAnswerUpdate(turns, target);
+  const latest = answerEntries(history, receipt.threadId, target).at(-1);
   return <>
-    {latest?.runId && <Link className={styles.latest} scroll={false}
-      href={{ pathname: "/studio", query: { thread: receipt.threadId, run: latest.runId, speaker: "user",
-        fromThread: receipt.threadId, fromRun: receipt.runId, fromSpeaker: "assistant" } }}>
-      <ArrowDownRight size={15} aria-hidden />
-      <span>{zh ? "已更正，查看最新回答" : "Updated · View latest answer"}</span>
-    </Link>}
+    {latest?.runId && <div className={styles.history}>
+      <Link className={styles.latest} scroll={false}
+        href={{ pathname: "/studio", query: { thread: receipt.threadId, run: latest.runId, speaker: "user",
+          fromThread: receipt.threadId, fromRun: receipt.runId, fromSpeaker: "assistant" } }}>
+        <ArrowDownRight size={15} aria-hidden />
+        <span>{zh ? "已更正，查看最新回答" : "Updated · View latest answer"}</span>
+      </Link>
+      <AnswerHistoryButton target={target} threadId={receipt.threadId} />
+    </div>}
     <div className={styles.actions}>
       <AddCitationReference source={source} originalAnswer={!!latest} />
       {editable && <button type="button" className={styles.edit} disabled={!send} aria-haspopup="dialog"
@@ -44,18 +48,47 @@ export function AnswerActions({ source, original, editable }: {
         <PencilLine size={14} aria-hidden />{zh ? "更正回答" : "Update answer"}
       </button>}
     </div>
-    {trigger && createPortal(<Editor trigger={trigger} target={target} previous={latest?.confirmedInput ?? original}
+    {trigger && createPortal(<Editor trigger={trigger} target={target} previous={latest?.text ?? original}
       onClose={() => setTrigger(null)} send={send} />, document.body)}
   </>;
 }
 
-function Editor({ trigger, target, previous, onClose, send }: {
+export function AnswerHistoryButton({ target, threadId, fromUpdate }: {
+  target: AnswerUpdateMessagePart; threadId: string; fromUpdate?: string;
+}) {
+  const entries = answerEntries(useContext(AnswerHistoryContext), threadId, target);
+  const send = useContext(SendAnswerUpdate);
+  const zh = useI18n().locale === "zh";
+  const [panel, setPanel] = useState<{ trigger: HTMLButtonElement; prefill?: string } | null>(null);
+  const current = entries.at(-1);
+  const position = fromUpdate ? entries.findIndex(entry => entry.runId === fromUpdate) : 0;
+  if (!current || position < 0) return fromUpdate ? <span>{zh ? "更正回答" : "Updated answer"}</span> : null;
+  const label = zh ? "回答记录" : "Answer history";
+  const title = !fromUpdate ? label : current.runId === fromUpdate ? (zh ? "最新回答" : "Latest answer")
+    : (zh ? `第 ${position} 次更正` : `Update ${position}`);
+  const dismiss = () => setPanel(null);
+  return <>
+    <button className={styles.historyButton} type="button" aria-label={label} title={label} aria-haspopup="dialog"
+      data-update={Boolean(fromUpdate)} onClick={event => setPanel({ trigger: event.currentTarget })}>
+      <History size={15} aria-hidden/>{title}
+    </button>
+    {panel && createPortal(panel.prefill === undefined
+      ? <AnswerHistoryDialog trigger={panel.trigger} entries={entries} target={target} threadId={threadId}
+          fromUpdate={fromUpdate} label={label} onClose={dismiss}
+          onReuse={send ? prefill => setPanel({ trigger: panel.trigger, prefill }) : undefined} />
+      : <Editor trigger={panel.trigger} target={target} previous={current.text} prefill={panel.prefill}
+          onClose={dismiss} send={send} />, document.body)}
+  </>;
+}
+
+function Editor({ trigger, target, previous, prefill, onClose, send }: {
+  prefill?: string;
   trigger: HTMLButtonElement; target: AnswerUpdateMessagePart; previous: string; onClose(): void; send: SendUpdate | null;
 }) {
   const { dialog, closing, close, closeThen } = useAttachmentDialog(trigger, onClose);
   const id = useId();
   const zh = useI18n().locale === "zh";
-  const [value, setValue] = useState(previous);
+  const [value, setValue] = useState(prefill ?? previous);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
@@ -107,7 +140,9 @@ function Editor({ trigger, target, previous, onClose, send }: {
           }
         }} />
       <div className={styles.hint} id={id + "-hint"}>
-        <p>{zh ? "原回答会保留。AI 将根据这次更正重新回复。请勿填写密码或密钥。"
+        <p>{prefill !== undefined ? (zh ? "已填入以前的回答。确认后，它会成为最新要求，AI 将重新回复。"
+          : "Review this earlier answer. Confirm to use it as your latest instruction and get a new reply.")
+          : zh ? "原回答会保留。AI 将根据这次更正重新回复。请勿填写密码或密钥。"
           : "You’ll get a new reply. Your earlier answer stays in the chat. Keep passwords and keys out."}</p>
         {length >= 3600 && <span data-limit={length > 4000}>{length}/4000</span>}
       </div>

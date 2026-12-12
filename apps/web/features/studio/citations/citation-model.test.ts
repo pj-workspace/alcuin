@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
-import { answerPosition, answerTitle, createAnswerHistorySelector, matchesUpdate } from "../questions/answer-history.ts";
+import { answerEntries, answerPosition, answerTitle, createAnswerHistorySelector, loadedAnswerSource, matchesAnswerSnapshot, matchesUpdate } from "../questions/answer-history.ts";
 import { answerInContext, answerUpdatePointers, latestAnswerUpdate } from "../questions/answer-update-model.ts";
 import { optimisticTurn } from "../thread-session-reducer.ts";
 import { quotedSources, verifiedQuoteMarkers } from "./quoted-sources.ts";
@@ -360,7 +360,7 @@ test("a reply can only point to the last accepted change at that time and its ve
   assert.equal(latestAnswerUpdate([source, { ...change, confirmedInput: undefined }], target), undefined);
 });
 
-test("quote the exact saved change, distinguish earlier updates and never roll a missing source back", () => {
+function answerFixture() {
   const question = "Who is this for?";
   const answered_at = "2026-12-01T00:12:00Z";
   const metadata = { kind: "human_answer", thread_id: "t", run_id: "run-sources", input_id: "q1", question, answered_at };
@@ -381,6 +381,71 @@ test("quote the exact saved change, distinguish earlier updates and never roll a
     const turn = { ...source, runId: id, answerUpdate: target, confirmedInput: text, events: [event] };
     return { answer, turn, snapshot };
   };
+  const snapshot = { type: "citation_reference" as const, run_id: source.runId, event_id: original.id, metadata, label: question, citation_id: "s1",
+    locator: "answer://t/run-sources/q1", source: "human_answer", snippet: "Original", retrieved_at: answered_at };
+  return { change, source, original, target, snapshot };
+}
+
+test("answer history binds each confirmed text to its own receipt and numbers earlier changes in conversation order", () => {
+  const { change, source, target, snapshot } = answerFixture();
+  const first = change("a", "First");
+  const second = change("b", "Second");
+  const latest = change("c", "Latest");
+  const pending = { ...change("d", "Unsent").turn, confirmedInput: undefined };
+  const select = createAnswerHistorySelector();
+  const turns = [source, first.turn, { ...second.turn, events: [], createdAt: "2026-01-01T00:00:00Z" }, latest.turn, pending];
+  const history = select("t", turns);
+  const entries = answerEntries(history, "t", target);
+  assert.deepEqual(entries.map(entry => [entry.runId, entry.text, entry.source?.eventId]), [
+    [source.runId, "Original", target.event_id], ["a", "First", first.snapshot.event_id],
+    ["b", "Second", undefined], ["c", "Latest", latest.snapshot.event_id],
+  ]);
+  assert.equal(select("t", turns.map(turn => ({ ...turn, assistantText: "streaming" }))), history);
+  assert.equal(answerTitle(first.answer, history, true), "较早的更正 · 1");
+  assert.equal(answerTitle(second.answer, history, true), "较早的更正 · 2");
+  assert.equal(answerTitle(latest.answer, history, true), "最新回答");
+  assert.equal(matchesAnswerSnapshot(snapshot, entries[0].source!), true);
+  assert.equal(matchesUpdate(snapshot, entries[0].source!), false);
+  assert.equal(matchesAnswerSnapshot({ ...snapshot, event_id: "wrong" }, entries[0].source!), false);
+  assert.equal(matchesAnswerSnapshot({ ...snapshot, metadata: { ...snapshot.metadata,
+    original_run_id: "other", original_event_id: "e" } }, entries[0].source!), false);
+  const events = second.turn.events;
+  const loaded = loadedAnswerSource("t", target, entries[2], events)!;
+  assert.equal(matchesAnswerSnapshot(second.snapshot, loaded), true);
+  assert.equal(matchesAnswerSnapshot(first.snapshot, loaded), false);
+  assert.equal(entries[2].source, undefined);
+  assert.equal(loadedAnswerSource("other", target, entries[2], events), undefined);
+  assert.deepEqual(answerEntries(history, "other", target), []);
+  for (const mismatch of [{ input_id: "other" }, { run_id: "other" }, { event_id: "other" }, { question: "Other?" }]) {
+    const wrong = { ...target, ...mismatch };
+    assert.deepEqual(answerEntries(history, "t", wrong), []);
+    assert.equal(loadedAnswerSource("t", wrong, entries[2], events), undefined);
+  }
+  for (const invalid of [first.turn.events, [...events, ...events],
+    [{ ...events[0], payload: { ...events[0].payload, tool: "external" } }]]) {
+    assert.equal(loadedAnswerSource("t", target, entries[2], invalid), undefined);
+  }
+  assert.equal(loadedAnswerSource("t", target, { ...entries[2], text: "different" }, events), undefined);
+});
+
+test("history retains full answers when the original and update have identical truncated excerpts", () => {
+  const { change, source, target } = answerFixture();
+  const snippet = "📚".repeat(1200);
+  const [required, answered, receipt] = source.events;
+  const events = [required, { ...answered, payload: { ...answered.payload, answer: snippet + "original" } },
+    { ...receipt, payload: { ...receipt.payload, snippet } }];
+  const update = change("a", snippet);
+  const history = createAnswerHistorySelector()("t", [{ ...source, events }, { ...update.turn, confirmedInput: snippet + "update" }]);
+  const entries = answerEntries(history, "t", target);
+  assert.deepEqual(entries.map(entry => entry.text), [snippet + "original", snippet + "update"]);
+  assert.deepEqual(entries.map(entry => entry.source?.answerReference?.truncated), [true, true]);
+  assert.equal(matchesAnswerSnapshot(update.snapshot, entries[1].source!), false);
+  assert.equal(matchesAnswerSnapshot({ ...update.snapshot, metadata: { ...update.snapshot.metadata, truncated: true } }, entries[1].source!), true);
+});
+
+test("quote the exact saved change, distinguish earlier updates and never roll a missing source back", () => {
+  const { change, source, target, original } = answerFixture();
+  const events = source.events;
   const originalAnswer = collectCitationSources([original])[0].answerReference!;
   const first = change("a", "Intermediate");
   const last = change("b", "Latest");
@@ -388,7 +453,7 @@ test("quote the exact saved change, distinguish earlier updates and never roll a
   const turns = [source, first.turn, { ...last.turn, status: "failed" as const }];
   const history = select("t", turns);
   assert.equal(answerTitle(originalAnswer, history, true), "原回答");
-  assert.equal(answerTitle(first.answer, history, false), "Earlier update");
+  assert.equal(answerTitle(first.answer, history, false), "Earlier update · 1");
   assert.equal(answerTitle(last.answer, history, false), "Latest answer");
   const latest = answerPosition(originalAnswer, history).latest!;
   assert.equal(latest.eventId, last.snapshot.event_id);

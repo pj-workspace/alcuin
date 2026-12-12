@@ -1,6 +1,6 @@
 "use client";
 
-import type { StudioAssistant, AttachmentPassageMessagePart, AttachmentPassagePointer, ArtifactReferenceMessagePart, ArtifactResource, ArtifactSelection, CitationReferencePointer, ContextAssembly, Extension, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
+import type { StudioAssistant, AttachmentPassageMessagePart, AttachmentPassagePointer, ArtifactReferenceMessagePart, ArtifactResource, ArtifactSelection, CitationReferenceMessagePart, CitationReferencePointer, ContextAssembly, Extension, Rule, Skill, Thread, ThreadConfiguration } from "@alcuin/contracts";
 import { AlcuinApiError, type ProviderStatus, type ReasoningEffort } from "@alcuin/sdk";
 import {
   ArrowUp,
@@ -93,6 +93,7 @@ import { CitationNavigationContext, useCitationNavigation } from "./citations/ci
 import { AnswerHistoryContext } from "./questions/answer-history-context";
 import { createAnswerHistorySelector } from "./questions/answer-history";
 import { CitationFollowupContext } from "./citations/citation-followup";
+import { savedAnswer } from "./citations/citation-model";
 import { draftReference, useSourceRecovery } from "./use-source-recovery";
 import { PassageFollowupContext, PassageFollowupConflictError } from "./attachments/passage-followup";
 import { FollowupInterrupt } from "./followup-interrupt";
@@ -408,6 +409,12 @@ export function StudioView({
   }, [stageEnabled, passageThreadId, draftKey, locale]);
   const citationActions = useMemo(() => stageEnabled && passageThreadId ? {
     threadId: passageThreadId,
+    availableSlots: draft.citations.some(item => !item.snapshot) ? 0 : 4 - draft.citations.length,
+    stageAnswers(snapshots: readonly CitationReferenceMessagePart[]) {
+      if (stageScope.current !== draftKey || !composerDrafts.addAnswerSnapshots(draftKey, snapshots)) return false;
+      setMobileSurface("conversation");
+      return true;
+    },
     stage(pointer: CitationReferencePointer) {
       if (stageScope.current !== draftKey) return false;
       if (!composerDrafts.addCitation(draftKey, pointer)) {
@@ -419,6 +426,12 @@ export function StudioView({
     has(pointer: CitationReferencePointer, answerLocator?: string) {
       return draft.citations.some(item => sameCitation(item.pointer, pointer)
         || Boolean(answerLocator && item.snapshot?.locator === answerLocator));
+    },
+    hasAnswer(runId: string, inputId: string) {
+      return draft.citations.some(item => {
+        const answer = item.snapshot && savedAnswer(item.snapshot, passageThreadId);
+        return answer?.runId === runId && answer.inputId === inputId;
+      });
     },
     focusComposer() { if (stageScope.current === draftKey) promptRef.current?.focus(); },
   } : null, [stageEnabled, passageThreadId, draftKey, locale, draft.citations]);

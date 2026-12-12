@@ -149,7 +149,7 @@ def compare_audience_answers(evidence: list[Any], *, zh: bool) -> str:
         return missing
     # Selection order need not match chronology. Only the selected evidence
     # can supply the two excerpts and this turn's citation IDs.
-    answers = {}
+    answers = []
     for row in evidence:
         if not isinstance(row, dict) or row.get("source") != "human_answer":
             return missing
@@ -159,19 +159,26 @@ def compare_audience_answers(evidence: list[Any], *, zh: bool) -> str:
                 or not isinstance(row.get("snippet"), str) or not row["snippet"].strip()
                 or not re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", "")))):
             return missing
-        answers["latest" if meta.get("original_event_id") else "original"] = row
-    if len(answers) != 2:
-        return missing
-    original, latest = answers["original"], answers["latest"]
-    before, after = original["metadata"], latest["metadata"]
-    if (after.get("original_run_id") != before["run_id"] or after["run_id"] == before["run_id"]
+        answers.append(row)
+    # Put the original first if present. For two updates preserve the supplied order.
+    answers.sort(key=lambda row: bool(row["metadata"].get("original_event_id")))
+    before, after = (row["metadata"] for row in answers)
+    if (not after.get("original_event_id") or after["run_id"] == before["run_id"]
             or any(not before.get(key) or after.get(key) != before[key] for key in ("thread_id", "input_id"))
-            or original["citation_id"] == latest["citation_id"]):
+            or answers[0]["citation_id"] == answers[1]["citation_id"]):
         return missing
-    labels = ("原回答：", "更正后的回答：") if zh else ("Original answer: ", "Updated answer: ")
+    if before.get("original_event_id"):
+        if (before["original_event_id"] != after["original_event_id"] or not before.get("original_run_id")
+                or before["original_run_id"] != after.get("original_run_id")):
+            return missing
+        labels = ("更正一：", "更正二：") if zh else ("Update A: ", "Update B: ")
+    else:
+        if after.get("original_run_id") != before["run_id"]:
+            return missing
+        labels = ("原回答：", "更正后的回答：") if zh else ("Original answer: ", "Updated answer: ")
     return "\n\n".join(
         f"{label}{row['snippet']} [[cite:{row['citation_id']}]]"
-        for label, row in zip(labels, (original, latest), strict=True)
+        for label, row in zip(labels, answers, strict=True)
     )
 
 

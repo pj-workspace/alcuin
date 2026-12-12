@@ -17,8 +17,11 @@ import "./citation-evidence.css";
 
 export const CitationFollowupContext = createContext<{
   threadId: string;
+  availableSlots: number;
+  stageAnswers(snapshots: readonly CitationReferenceMessagePart[]): boolean;
   stage(pointer: CitationReferencePointer): boolean;
   has(pointer: CitationReferencePointer, answerLocator?: string): boolean;
+  hasAnswer(runId: string, inputId: string): boolean;
   focusComposer(): void;
 } | null>(null);
 

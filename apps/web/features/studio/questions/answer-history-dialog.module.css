@@ -1,0 +1,149 @@
+.dialog {
+  --quiet: color-mix(in srgb, var(--muted) 82%, var(--ink));
+  margin: auto;
+  width: min(530px, calc(100vw - 32px));
+  max-width: none;
+  max-height: none;
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 0;
+  color: var(--ink);
+  box-shadow: 0 24px 76px rgb(0 0 0 / 20%);
+  overflow: hidden;
+}
+.dialog::backdrop { background: rgb(12 15 20 / 32%); }
+.sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82dvh, 740px);
+}
+.sheet header { padding: 14px 20px 16px; border-bottom: 1px solid var(--line-soft); }
+.heading { display: flex; align-items: center; gap: 9px; }
+.heading > svg { color: var(--ultramarine); }
+.heading h2 { font-size: 16px; line-height: 1.5; font-weight: 600; margin: 0; }
+.sheet header p {
+  margin: 5px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  max-height: 14dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.sheet button, .sheet a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--quiet);
+}
+.heading button, .sheet a { width: 34px; height: 34px; }
+.heading button { margin-inline: auto -7px; }
+.heading button:hover, .sheet a:hover, .reuse:hover { background: var(--panel-hover); color: var(--ink); }
+.sheet ol {
+  list-style: none;
+  padding: 8px 10px;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  scroll-padding: 8px;
+}
+.sheet li {
+  position: relative;
+  border-radius: 12px;
+  scroll-margin-block: 4px;
+}
+.sheet li + li { margin-top: 4px; }
+.sheet li a { position: absolute; top: 4px; right: 3px; }
+.sheet label { display: flex; padding: 12px; align-items: flex-start; gap: 12px; cursor: pointer; }
+.sheet li[data-checked=true] { background: color-mix(in srgb, var(--ultramarine) 6%, transparent); }
+.sheet li:has(input:disabled) label { cursor: default; }
+.sheet li:has(input:disabled:not(:checked)) .box { opacity: .5; }
+.box { position: relative; flex: 0 0 17px; height: 17px; margin-top: 2px; }
+.box input {
+  cursor: inherit;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border-radius: 5px;
+  border: 1.5px solid color-mix(in srgb, var(--line) 50%, var(--muted));
+}
+.box input:checked { background: var(--ultramarine); border-color: transparent; }
+.box svg { position: absolute; inset: 2px; pointer-events: none; color: var(--surface-strong); opacity: 0; }
+.box input:checked + svg { opacity: 1; }
+.sheet :is(a, button, input):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+.entry { min-width: 0; display: grid; gap: 6px; flex: 1; }
+.meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; padding-right: 32px; }
+.meta strong { font-size: 13px; font-weight: 580; line-height: 21px; }
+.sheet [data-latest=true] strong { color: var(--ultramarine); }
+.meta time, .entry small { color: var(--quiet); font-size: 12px; line-height: 1.5; }
+.meta time { font-variant-numeric: tabular-nums; }
+.words { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; font-size: 15px; }
+.words del, .words ins {
+  border-radius: 3px;
+  padding-block: 1px;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .15em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.words del { background: color-mix(in srgb, var(--danger) 12%, transparent); text-decoration-color: var(--danger); }
+.words ins { background: color-mix(in srgb, var(--success) 19%, transparent); text-decoration-color: var(--success); }
+.sheet footer {
+  border-top: 1px solid var(--line-soft);
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sheet footer p { color: var(--quiet); font-size: 13px; line-height: 1.55; margin: 0; }
+.sheet footer [role=alert] { color: var(--danger); }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-inline-start: auto; flex-wrap: wrap; }
+.actions button { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 540; border-radius: 10px; }
+.actions .quote { color: var(--surface-strong); background: var(--ink); }
+.actions .quote:disabled { color: var(--quiet); background: var(--panel-hover); cursor: default; }
+.actions .quote:enabled:hover { background: color-mix(in srgb, var(--ink) 85%, var(--muted)); }
+@media (hover: hover) {
+  .sheet li[data-checked=false]:has(input:enabled):hover { background: var(--panel); }
+  .box input:enabled:hover { border-color: var(--ultramarine); }
+}
+@media (pointer: coarse), (max-width: 540px) {
+  .heading button, .sheet a { width: 44px; height: 44px; }
+  .actions button { min-height: 44px; }
+  .sheet li a { right: 0; top: 1px; }
+}
+@media (max-width: 540px) {
+  .dialog { width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0; }
+  .sheet { max-height: calc(94dvh - env(safe-area-inset-top, 0px)); }
+  .sheet header { padding: 6px 16px 12px; }
+  .sheet header p { margin-top: 0; }
+  .sheet ol { padding: 6px; }
+  .sheet footer { padding: 10px 16px max(12px, env(safe-area-inset-bottom)); gap: 7px; }
+  .sheet label { padding-inline: 10px; gap: 10px; }
+  .actions { flex: 1 1 100%; }
+  .actions button { padding-inline: 9px; }
+  .actions .quote { flex: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dialog[open] { animation: enter 190ms var(--ease-spring) both; }
+  .dialog[open]::backdrop { animation: fade 160ms ease both; }
+  .dialog[data-closing=true] { animation: enter 150ms ease reverse both; }
+  .dialog[data-closing=true]::backdrop { animation: fade 150ms ease reverse both; }
+  .sheet li, .sheet input, .sheet a, .sheet button { transition: background-color 160ms, color 160ms, border-color 160ms; }
+  .box input:checked + svg { animation: tick 165ms var(--ease-spring); }
+  .words :is(ins,del), .reuse { animation: fade 180ms var(--ease-out); }
+  .quote[aria-busy=true] svg { animation: spin 800ms linear infinite; }
+}
+@keyframes enter { from { opacity: 0; transform: translateY(18px); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes tick { from { transform: scale(.5); opacity: 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }

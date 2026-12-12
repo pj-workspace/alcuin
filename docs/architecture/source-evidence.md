@@ -221,3 +221,14 @@ the link to the change and offers no shortcut to an older change as latest.
 Following a citation to an update focuses the exact user message that
 supplied it, even after later changes. Quoting an earlier answer supplies
 historical evidence and grants no permission to act.
+
+**Answer history** groups accepted updates by thread, original run, question,
+input and original receipt. The timeline can show a confirmed message before
+the thread preview includes its citation. When the user quotes that message,
+Studio fetches its source on demand and checks each selected excerpt against
+the server preview. A missing or mismatched source cancels the entire addition.
+New quotes are appended in conversation order, skipping answers already in
+the draft. Session storage retains only their event pointers. Comparing two
+full answers is local and flags changes beyond the 1,200-character excerpt.
+**Reuse as update** copies the full text into the editor. Only a confirmed
+submission creates another update to the original question.

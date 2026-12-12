@@ -856,3 +856,79 @@ test("two verified replies are staged atomically by source, including across rel
   assert.equal(store.read(thread), full);
   assert.deepEqual(store.read(key).messages, []);
 });
+
+function answerSnapshot(run_id: string) {
+  const retrieved_at = "2026-12-12T08:00:00Z";
+  return {
+    type: "citation_reference" as const, run_id, event_id: `event-${run_id}`, citation_id: null,
+    source: "human_answer", label: "Private question", snippet: "Private answer",
+    locator: `answer://thread/${run_id}/input`, retrieved_at,
+    metadata: { kind: "human_answer", thread_id: "thread", run_id, input_id: "input",
+      question: "Private question", answered_at: retrieved_at },
+  };
+}
+
+test("answer snapshots append in selection order with one edit and persist only pointers", () => {
+  const { store, contents, reload } = fixture();
+  store.writeText(thread, "Compare these");
+  store.setReference(thread, part);
+  const existing = { ...answerSnapshot("web"), source: "web", locator: "https://example.org", metadata: {} };
+  store.addCitation(thread, { run_id: existing.run_id, event_id: existing.event_id });
+  store.resolveCitation(thread, store.read(thread).citations[0]!, existing);
+  const before = store.read(thread);
+  let changes = 0;
+  store.subscribe(() => changes++);
+  const answers = ["original", "update-1", "update-2"].map(answerSnapshot);
+  assert.ok(store.addAnswerSnapshots(thread, answers));
+  const after = store.read(thread);
+  assert.equal(changes, 1);
+  assert.equal(after.citations[0], before.citations[0]);
+  assert.deepEqual(after.citations.map(item => item.snapshot), [existing, ...answers]);
+  assert.equal(after.text, before.text);
+  assert.equal(after.reference, part);
+  const pointers = [existing, ...answers].map(({ run_id, event_id }) => ({ run_id, event_id }));
+  assert.deepEqual(JSON.parse(contents.get(thread)!).citations, pointers);
+  assert.deepEqual(reload().read(thread).citations, pointers.map(pointer => ({ pointer, snapshot: null, failed: false })));
+});
+
+test("invalid, duplicate and oversized answer selections leave the entire draft untouched", () => {
+  const { store, contents } = fixture();
+  const first = answerSnapshot("first");
+  const second = answerSnapshot("second");
+  const third = answerSnapshot("third");
+  assert.ok(store.addAnswerSnapshots(thread, [first]));
+  const before = store.read(thread);
+  const saved = contents.get(thread);
+  let changes = 0;
+  store.subscribe(() => changes++);
+  for (const invalid of [
+    { ...third, source: "web" }, { ...third, snippet: " " }, { ...third, event_id: "" },
+    { ...third, retrieved_at: "" }, { ...third, locator: "answer://other/third/input" },
+    { ...third, metadata: { ...third.metadata, kind: "web" } },
+    ...[first, second].flatMap(answer => [
+      { ...third, run_id: answer.run_id, event_id: answer.event_id },
+      { ...answer, event_id: "repeated-locator" },
+    ]),
+  ]) assert.equal(store.addAnswerSnapshots(thread, [second, invalid]), false);
+  assert.equal(store.addAnswerSnapshots(thread, []), false);
+  const four = [second, third, answerSnapshot("fourth"), answerSnapshot("fifth")];
+  assert.equal(store.addAnswerSnapshots(thread, four), false);
+  assert.equal(store.addAnswerSnapshots(composerDraftKey("workspace", "agent", "other"), four), false);
+  assert.equal(changes, 0);
+  assert.equal(store.read(thread), before);
+  assert.equal(contents.get(thread), saved);
+  assert.ok(fixture().store.addAnswerSnapshots(thread, four));
+});
+
+test("pending or failed citation previews block adding answers until resolved", () => {
+  const { store } = fixture();
+  const answer = answerSnapshot("new");
+  store.addCitation(thread, { run_id: "old", event_id: "old" });
+  const pending = store.read(thread);
+  assert.equal(store.addAnswerSnapshots(thread, [answer]), false);
+  assert.equal(store.read(thread), pending);
+  store.resolveCitation(thread, pending.citations[0]!, null);
+  const failed = store.read(thread);
+  assert.equal(store.addAnswerSnapshots(thread, [answer]), false);
+  assert.equal(store.read(thread), failed);
+});

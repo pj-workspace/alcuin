@@ -15,7 +15,8 @@
   padding: 4px 6px;
   font: 500 13px/1.45 var(--font-ui);
 }
-.latest { color: var(--ultramarine); margin-top: 6px; }
+.history { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin-top: 6px; }
+.latest { color: var(--ultramarine); }
 .edit:disabled { opacity: .55; }
 .edit:enabled:hover, .latest:hover { color: var(--ink); background: var(--panel); }
 .dialog {
@@ -90,3 +91,25 @@
 @keyframes enter { from { opacity: 0; transform: translateY(16px); } }
 @keyframes leave { to { opacity: 0; transform: translateY(10px); } }
 @keyframes fade { from { opacity: 0; } }
+
+.historyButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  padding: 4px 6px;
+  font: 500 13px/1.45 var(--font-ui);
+  color: var(--muted);
+}
+.historyButton[data-update=true] { color: var(--ultramarine); margin-inline-start: -6px; }
+.historyButton:hover, .historyButton:focus-visible { color: var(--ink); background: var(--panel-hover); }
+.historyButton:focus-visible { outline: 2px solid var(--ultramarine); }
+@media (pointer: coarse) { .historyButton { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .historyButton { transition: color var(--motion-fast), background-color var(--motion-fast); }
+  .historyButton svg { transition: transform var(--motion-base) var(--ease-spring); }
+  .historyButton:hover svg { transform: rotate(-24deg); }
+}

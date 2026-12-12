@@ -18,6 +18,7 @@ import { CorrectionContext } from "./approvals/correction-context";
 import { ApprovalCard } from "@/features/studio/approvals/approval-card";
 import { approvalRecords, type ApprovalDecision } from "@/features/studio/approvals/approval-model";
 import { QuestionCard } from "@/features/studio/questions/question-card";
+import { AnswerHistoryButton } from "./questions/answer-update";
 import { questionRecords } from "@/features/studio/questions/question-model";
 import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
 import { RewriteReview } from "@/features/studio/artifacts/rewrite-review";
@@ -100,7 +101,7 @@ export const ConversationTurn = memo(function ConversationTurn({
         <article className="user-turn" tabIndex={-1} ref={userRef} aria-label={t("You said")}>
           <div className="user-message" role={queryIsMessage ? "group" : undefined} aria-label={queryIsMessage ? queryLabel : undefined}>
             {turn.answerUpdate && threadId && turn.runId && turn.confirmedInput && <div className={turnStyles.update}>
-              <span>{zh ? "更正回答" : "Updated answer"}</span>
+              <AnswerHistoryButton target={turn.answerUpdate} threadId={threadId} fromUpdate={turn.runId} />
               <Link className={turnStyles.followup} scroll={false}
                 href={{ pathname: "/studio", query: { thread: threadId, run: turn.answerUpdate.run_id, question: turn.answerUpdate.input_id,
                   fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }}>

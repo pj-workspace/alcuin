@@ -1,5 +1,6 @@
 import type { MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 import type { ReasoningEffort } from "@alcuin/sdk";
+import { savedAnswer } from "./citations/citation-model.ts";
 import { toggleVoiceHighlight, type ParkedVoiceTranscript, type VoiceCallReview } from "./media/voice-excerpt.ts";
 
 export type SavedPassage = AttachmentPassagePointer & { name: string };
@@ -141,6 +142,14 @@ export type DraftSelection = { start: number; end: number; direction: "forward" 
 
 export function composerDraftKey(workspaceId: string, agentId: string, threadId: string | null): string {
   return composerPrefix + JSON.stringify([workspaceId, agentId, threadId]);
+}
+
+function draftThreadId(key: string): string | null {
+  if (!key.startsWith(composerPrefix)) return null;
+  try {
+    const parts = JSON.parse(key.slice(composerPrefix.length));
+    return Array.isArray(parts) && typeof parts[2] === "string" ? parts[2] : null;
+  } catch { return null; }
 }
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
@@ -454,6 +463,26 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (citations.some(item => sameCitation(item.pointer, pointer))) return true;
       if (citations.length >= 4) return false;
       update(key, { citations: [...citations, { pointer, snapshot: null, failed: false }] });
+      return true;
+    },
+    addAnswerSnapshots(key: string, snapshots: readonly CitationReferenceMessagePart[]): boolean {
+      if (!snapshots.length || snapshots.length > 4) return false;
+      const threadId = draftThreadId(key);
+      const { citations } = read(key);
+      if (!threadId || citations.length + snapshots.length > 4 ||
+          citations.some(item => item.failed || !item.snapshot)) return false;
+      const next = citations.slice();
+      for (const snapshot of snapshots) {
+        if (snapshot?.type !== "citation_reference" || typeof snapshot.run_id !== "string" || !snapshot.run_id.trim() ||
+            typeof snapshot.event_id !== "string" || !snapshot.event_id.trim() ||
+            typeof snapshot.snippet !== "string" || typeof snapshot.locator !== "string" ||
+            !Number.isFinite(Date.parse(snapshot.retrieved_at)) || !snapshot.metadata ||
+            !savedAnswer(snapshot, threadId) || next.some(item =>
+              sameCitation(item.pointer, snapshot) || item.snapshot?.locator === snapshot.locator)) return false;
+        const { run_id, event_id } = snapshot;
+        next.push({ pointer: { run_id, event_id }, snapshot, failed: false });
+      }
+      update(key, { citations: next });
       return true;
     },
     replaceCitation(key: string, expected: DraftCitation, snapshot: CitationReferenceMessagePart): boolean {

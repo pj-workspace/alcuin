@@ -194,6 +194,8 @@ When the assistant asks who a report is for, your answer stays with the original
 
 If the audience changes, choose **Update answer** on the original question. A quote already in your draft still points to your original words. Open **Review question sources** and select **Use latest answer** to replace just that quote. To ask what changed, select both **Quote original answer** and **Quote latest answer** and send them together.
 
+If you changed your answer several times, open **Answer history** from the original question or the history icon on any update. Select two answers to highlight what changed. **Quote selected answers** adds the verified excerpts to your draft in chronological order. To bring back an earlier answer, select it alone and choose **Reuse as update**. Review the text before choosing **Update and reply**. Canceling keeps the current answer and your draft intact.
+
 Expand the quoted answer in your sent message and select **View original question** or **View update** to read the exact message you quoted. **Back to question** returns you to the follow-up. If you revise the follow-up, choose **Reuse sources** to include the answer again. A quoted answer supplies context only. Any action that requires your approval still needs a separate decision.
 
 ### Find an earlier message
