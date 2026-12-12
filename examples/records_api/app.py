@@ -50,6 +50,7 @@ async def release_provider_gate(gate_id: str) -> dict[str, bool]:
 # check the exact outbound keywords without collecting ordinary searches.
 web_lookup_cases: dict[str, list[str]] = {}
 ARCHIVE_HOURS = "The City Archives reading room opens at 10 am on Saturdays."
+ARCHIVE_QUERY = "City Archives Saturday reading room hours"
 
 
 @app.get("/_test/web-lookups/{case_id}", include_in_schema=False)
@@ -71,6 +72,7 @@ def search_fixture(q: str = Query(min_length=1), format: str = "json") -> dict:
             return {"query": q, "results": []}
         if "outage" in q:
             raise HTTPException(status_code=503, detail="Fixture search unavailable")
+    if case or q == ARCHIVE_QUERY:
         return {
             "query": q,
             "results": [{
@@ -314,8 +316,20 @@ def reading_club_reply(prompt: str) -> str | None:
     return "\n".join(f"{n}. {line}" if ordered else f"- {line}" for n, line in enumerate(lines, 1))
 
 
+def archive_visit_step(prompt: str) -> str:
+    goal = prompt.partition("Task goal:\n")[2].partition("\n")[0].strip()
+    if goal not in {"安排周六市档案馆之行", "Organize Saturday’s visit to the City Archives"}:
+        return ""
+    return prompt.partition("Current step:\n")[2].partition("\n")[0].strip()
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
+    visit_step = archive_visit_step(last_user)
+    if visit_step in {"整理随身清单", "Make a packing list"}:
+        return "- 老街地图\n- 铅笔和笔记本" if visit_step == "整理随身清单" else "- Old street map\n- Pencil and notebook"
+    if visit_step in {"确认通知对象", "Confirm who to notify"}:
+        return "已记下通知对象。" if visit_step == "确认通知对象" else "I’ve noted who should receive the notice."
     reading = reading_club_reply(last_user)
     if reading:
         return reading
@@ -528,6 +542,13 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
                 return f"The requested audience is {record['snippet']} [[cite:{record['citation_id']}]]"
         return "No audience requirement was cited."
     if tool_name == "web_search":
+        if visit_step in {"核对开放时间", "Check visiting hours"}:
+            for record in json.loads(tool_message["content"]).get("evidence", []):
+                if record.get("snippet") == ARCHIVE_HOURS and record.get("citation_id"):
+                    claim = ("市档案馆阅览室周六**上午十点**开放。" if visit_step == "核对开放时间"
+                             else "The reading room opens at **10 am** on Saturdays.")
+                    return f"{claim} [[cite:{record['citation_id']}]]"
+            return "No confirmed visiting hours."
         if "Cite the public platform overview" in last_user:
             envelope = json.loads(str(tool_message["content"]))
             for record in envelope.get("evidence", []):
@@ -622,7 +643,16 @@ async def chat_completions_fixture(request: Request) -> StreamingResponse:
         CURRENT_ANSWER, *AUDIENCE_QUERIES,
     ))
     if last_message.get("role") != "tool" and not supplied_evidence:
-        if "ask my audience" in prompt and "human_ask" in tools:
+        if visit_step := archive_visit_step(str(last_message.get("content") or "")):
+            if visit_step in {"核对开放时间", "Check visiting hours"} and "web_search" in tools:
+                event = provider_tool_call("web_search", {"query": ARCHIVE_QUERY, "depth": "quick", "max_results": 1})
+            elif visit_step in {"确认通知对象", "Confirm who to notify"} and "human_ask" in tools:
+                zh = visit_step == "确认通知对象"
+                event = provider_tool_call("human_ask", {
+                    "question": "这次行程要通知谁？" if zh else "Who should receive the itinerary?",
+                    "options": ["所有成员", "报名成员"] if zh else ["All members", "Registered members"],
+                })
+        elif "ask my audience" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "Who will read the report?", "options": ["Engineering", "Management"]})
         elif "先问我报告给谁看" in prompt and "human_ask" in tools:
             event = provider_tool_call("human_ask", {"question": "这份报告主要写给谁看？", "options": ["技术团队", "管理层"]})
