@@ -25,6 +25,7 @@ import type {
   MessageReferenceContext,
   MessageReferencePart,
   MessageReferencePointer,
+  ReplyCorrectionInput,
   PendingRequestIndex,
   PluginInspection,
   PluginInstallResult,
@@ -115,6 +116,8 @@ export interface CreateRunOptions {
   /** Require a successful predecessor. Submit only after the reply has finished. */
   followupDelivery?: "after_reply";
   revisesRunId?: string;
+  /** Correct selected assistant wording in a separate turn. Input contains the user's instruction. */
+  correctsReply?: ReplyCorrectionInput;
   /** Replace the answer to a recorded clarification for future context in this thread. */
   updatesAnswer?: CitationReferencePointer;
   artifactReferences?: ArtifactReferenceInput[];
@@ -414,6 +417,9 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         attachment_ids: attachmentIds,
         ...(runOptions.webQuery === undefined ? {} : { web_query: runOptions.webQuery }),
         ...(runOptions.revisesRunId === undefined ? {} : { revises_run_id: runOptions.revisesRunId }),
+        ...(runOptions.correctsReply && { corrects_reply: {
+          ...messagePointer(runOptions.correctsReply), excerpt: runOptions.correctsReply.excerpt,
+        } }),
         ...(runOptions.updatesAnswer === undefined ? {} : { updates_answer: citationPointer(runOptions.updatesAnswer) }),
         ...(runOptions.followupToRunId === undefined ? {} : { followup_to_run_id: runOptions.followupToRunId }),
         ...(runOptions.followupDelivery === undefined ? {} : { followup_delivery: runOptions.followupDelivery }),

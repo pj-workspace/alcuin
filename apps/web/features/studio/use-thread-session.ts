@@ -1,6 +1,6 @@
 "use client";
 
-import type { AnswerUpdateMessagePart, MessageReferencePart, StudioAssistant, ArtifactReferenceMessagePart, AttachmentPassageMessagePart, AttachmentResource, CitationReferenceMessagePart, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
+import type { AnswerUpdateMessagePart, MessageReferencePart, ReplyCorrectionInput, StudioAssistant, ArtifactReferenceMessagePart, AttachmentPassageMessagePart, AttachmentResource, CitationReferenceMessagePart, ContextAssembly, ExecutionEvent, Run, Thread } from "@alcuin/contracts";
 import type { CreateRunOptions } from "@alcuin/sdk";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
@@ -21,7 +21,8 @@ import {
 type SendOptions = {
   onRunAccepted?: (run: Run) => void;
   onAccepted?: () => void;
-  runOptions?: Omit<CreateRunOptions, "updatesAnswer">;
+  runOptions?: Omit<CreateRunOptions, "updatesAnswer" | "correctsReply">;
+  replyCorrection?: ReplyCorrectionInput;
   answerUpdate?: AnswerUpdateMessagePart;
   artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
@@ -372,15 +373,18 @@ export function useThreadSession({
     const turn = optimisticTurn(optimisticId, value, attachments, references, passage, citations, messages);
     const revisionRunId = options.runOptions?.revisesRunId;
     const update = options.answerUpdate;
+    const correction = options.replyCorrection;
+    const privateEdit = Boolean(update || correction);
     const submitted = { type: "turn.submitted" as const, turn: {
       ...turn,
       answerUpdate: update,
+      replyCorrectionRunId: correction?.run_id,
       questionRevision: revisionRunId ? { runId: revisionRunId } : undefined,
       webQuery: options.runOptions?.webQuery, followupToRunId: options.runOptions?.followupToRunId,
       followupDelivery: options.runOptions?.followupDelivery,
     } };
     // Keep private edits in their dialog until the server accepts the source and the text.
-    dispatch(update ? { type: "answer.sending" } : submitted);
+    dispatch(privateEdit ? { type: "answer.sending" } : submitted);
     try {
       const thread = await ensureThread();
       targetThreadId = thread.id;
@@ -388,6 +392,7 @@ export function useThreadSession({
       const run = await alcuinApi.createRun(thread.id, value, attachments.map((attachment) => attachment.id), {
         ...options.runOptions,
         updatesAnswer: update,
+        correctsReply: correction,
         ...(references.length ? { artifactReferences: references.map(({ artifact_id, version, selection }) => ({
           artifact_id, expected_version: version, ...(selection ? { selection } : {}),
         })) } : {}),
@@ -399,11 +404,11 @@ export function useThreadSession({
       // Acknowledgement belongs to the submitted conversation, even after navigation.
       options.onRunAccepted?.(run);
       if (!current()) return;
-      if (update) dispatch(submitted);
+      if (privateEdit) dispatch(submitted);
       dispatch({ type: "run.created", optimisticId, run });
       stateRef.current = { ...stateRef.current, activeRunId: run.id, phase: "streaming" };
       options.onAccepted?.();
-      if ((hasReferences || update) && run.input_message_id) {
+      if ((hasReferences || privateEdit) && run.input_message_id) {
         void boundedRunSnapshot(async (signal) => {
           let after = 0;
           while (current() && !signal.aborted) {
@@ -426,7 +431,7 @@ export function useThreadSession({
       await resumeRun(run, 0);
     } catch (error) {
       if (!current()) return;
-      if (!connectedRun) dispatch(update ? { type: "answer.rejected" } :
+      if (!connectedRun) dispatch(privateEdit ? { type: "answer.rejected" } :
         { type: "turn.failed", optimisticId, message: error instanceof Error ? error.message : "Run failed" });
       throw error;
     }

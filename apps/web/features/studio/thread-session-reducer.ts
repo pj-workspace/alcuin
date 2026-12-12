@@ -35,6 +35,7 @@ export type ConversationTurn = {
   canReviseQuestion?: boolean;
   canBranch?: boolean;
   questionRevision?: { runId: string; excerpt?: string };
+  replyCorrectionRunId?: string;
   answerUpdate?: AnswerUpdateMessagePart;
   webQuery?: string;
   input: string;
@@ -476,6 +477,9 @@ function referencesFromMessage(message: ThreadMessageShape | undefined) {
   const passage = parts.find((part) => part.type === "attachment_passage");
   const revision = parts.find(part => part.type === "question_revision");
   const updates = parts.filter(part => part.type === "answer_update");
+  const corrections = parts.filter(part => part.type === "reply_correction");
+  const messages = parts.filter(part => part.type === "message_reference");
+  const [selection] = messages;
   const followup = parts.find(part => part.type === "followup");
   const origin = parts.find(part => part.type === "task_instruction" || (part.type === "text" && part.source));
   return {
@@ -486,7 +490,11 @@ function referencesFromMessage(message: ThreadMessageShape | undefined) {
     followupToRunId: followup?.run_id,
     followupDelivery: followup?.delivery,
     artifactReferences,
-    messageReferences: parts.filter(part => part.type === "message_reference"),
+    messageReferences: messages,
+    replyCorrectionRunId: !origin && !revision && !followup && !updates.length &&
+      corrections.length === 1 && messages.length === 1 && selection.role === "assistant" &&
+      selection.thread_id === message?.thread_id && selection.run_id !== message.run_id &&
+      corrections[0].run_id === selection.run_id ? selection.run_id : undefined,
     passageReference: passage && { ...passage },
     citationReferences: parts.filter(part => part.type === "citation_reference"),
   };

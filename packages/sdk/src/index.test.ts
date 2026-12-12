@@ -57,6 +57,21 @@ test("ordinary chat sends a predecessor only for an explicit follow-up", async (
   });
 });
 
+test("reply corrections send the exact assistant range without copying unrelated source data", async () => {
+  const pointer = { thread_id: "thread", run_id: "r1", role: "assistant" as const, start: 6, end: 10, excerpt: "2 pm" };
+  const selection = { ...pointer, thread_title: "not for this request", type: "message_reference", citation_markers: [] };
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        input: "Sunday starts at 4 pm", attachment_ids: [], corrects_reply: pointer, model_override: "custom",
+      });
+      return Response.json({ id: "accepted" }, { status: 202 });
+    },
+  });
+  await client.createRun("thread", "Sunday starts at 4 pm", [], { correctsReply: selection, modelOverride: "custom" });
+});
+
 test("answer updates send just the original receipt pointer and the new answer", async () => {
   const bodies: Record<string, unknown>[] = [];
   const client = createAlcuinClient({

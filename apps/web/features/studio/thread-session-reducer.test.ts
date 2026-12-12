@@ -118,6 +118,26 @@ test("history distinguishes direct tool, task and embedded inputs from ordinary 
   assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, "task_instruction");
 });
 
+test("a reply correction links only its matching saved assistant excerpt, including on refresh", () => {
+  const history = structuredClone(detail);
+  const user = history.messages.find(message => message.role === "user")!;
+  const origin = { type: "reply_correction" as const, run_id: "earlier" };
+  const quote = { type: "message_reference" as const, role: "assistant" as const, run_id: origin.run_id,
+    thread_id: user.thread_id, thread_title: "Schedule", start: 5, end: 9, excerpt: "2 pm", created_at: user.created_at };
+  const text = { type: "text" as const, text: "Move to 4 pm" };
+  user.parts = [text, origin, quote];
+  const turn = turnsFromThreadDetail(history)[0];
+  assert.equal(turn.replyCorrectionRunId, origin.run_id);
+  assert.equal(turn.questionRevision, undefined);
+  assert.deepEqual(turn.messageReferences, [quote]);
+  for (const parts of [[text, quote], [text, origin], [text, origin, origin, quote],
+    [text, origin, { ...quote, role: "user" as const }], [text, origin, { ...quote, thread_id: "other" }],
+    [text, origin, { ...quote, run_id: "different" }], [text, origin, quote, quote]]) {
+    user.parts = parts;
+    assert.equal(turnsFromThreadDetail(history)[0].replyCorrectionRunId, undefined);
+  }
+});
+
 test("a terminal snapshot enables revision after resuming and retains the canonical origin", () => {
   const history = structuredClone(detail);
   const user = history.messages.find(message => message.role === "user")!;

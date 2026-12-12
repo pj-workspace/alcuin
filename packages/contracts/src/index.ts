@@ -131,6 +131,12 @@ export interface WebQueryMessagePart {
   query: string;
 }
 
+/** The adjacent message_reference identifies the exact words to correct. */
+export interface ReplyCorrectionMessagePart {
+  type: "reply_correction";
+  run_id: string;
+}
+
 export interface QuestionRevisionMessagePart {
   type: "question_revision";
   run_id: string;
@@ -144,7 +150,7 @@ export interface AnswerUpdateMessagePart extends CitationReferencePointer {
   question: string;
 }
 
-export type MessagePart = AnswerUpdateMessagePart | QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
+export type MessagePart = AnswerUpdateMessagePart | ReplyCorrectionMessagePart | QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 
@@ -595,6 +601,12 @@ export interface MessageReferencePointer {
   role: "user" | "assistant";
   start: number;
   end: number;
+}
+
+/** The saved source is rechecked before the new turn can be accepted. */
+export interface ReplyCorrectionInput extends MessageReferencePointer {
+  role: "assistant";
+  excerpt: string;
 }
 
 export interface MessageReferencePart extends MessageReferencePointer {
