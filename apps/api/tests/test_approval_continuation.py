@@ -15,8 +15,11 @@ from support import create_test_store
 from test_attachments import upload
 from test_conversation_context import _wait_for_run
 from test_task_hardening_races import _waiting_approval_fixture
+from test_tasks import _wait_for_task
 
 HEADERS = {"X-Alcuin-Workspace": "ws_demo"}
+CORRECTION = "先保持观察，等确认后再更新。"
+NOTE = "Operator audit note only"
 
 
 def stream_response(calls=(), content="Approval decision incorporated into the final report."):
@@ -28,7 +31,7 @@ def stream_response(calls=(), content="Approval decision incorporated into the f
                           headers={"content-type": "text/event-stream"})
 
 
-def approval_client(request_sibling_again=False, *, request_revision=False):
+def approval_client(request_sibling_again=False, *, request_revision=False, request_followup_write=False):
     store = create_test_store()
     seed_operations_demo(store)
     payloads, executions = [], []
@@ -61,6 +64,8 @@ def approval_client(request_sibling_again=False, *, request_revision=False):
             return stream_response([("fresh-read", "ops_search_incidents", {"query": "verify after decision"})])
         if len(payloads) == 3 and request_revision:
             return stream_response([("revision", "ops_update_ticket", {"ticket_id": "INC-104", "status": "monitoring"})])
+        if len(payloads) == 4 and request_followup_write:
+            return stream_response([("new-write", "ops_update_ticket", {"ticket_id": "INC-104", "status": "open"})])
         return stream_response()
 
     app = create_app(Settings(deepseek_api_key="test-provider-key", deepseek_base_url="http://provider.test/v1",
@@ -200,6 +205,135 @@ def test_correction_follows_denial_and_a_revised_write_requires_fresh_approval()
         linked = [f for f in frames if f["type"] == "approval-required" and "corrected_from_approval_id" in f]
         assert [f["approval_id"] for f in linked] == [revised["approval_id"]]
         assert linked[0]["corrected_from_approval_id"] == original["approval_id"]
+
+
+def corrected_thread(client):
+    thread, run, approval = start_approval(client)
+    url = f"/v1/runs/{run['id']}/approvals/{approval['approval_id']}"
+    response = client.post(url, headers=HEADERS, json={
+        "decision": "denied", "correction": CORRECTION, "note": NOTE,
+    })
+    assert response.status_code == 200, response.text
+    done = _wait_for_run(client, run["id"], HEADERS)
+    assert done["status"] == "completed", done
+    decision, = [e for e in done["events"] if e["type"] == "approval.decided"]
+    assert decision["payload"]["correction"] == CORRECTION
+    return f"/v1/threads/{thread['id']}", {
+        "run_id": run["id"], "approval_id": approval["approval_id"], "event_id": decision["id"],
+    }
+
+
+def assembled(run):
+    event, = [e for e in run["events"] if e["type"] == "context.assembled"]
+    return event
+
+
+def test_later_studio_run_uses_historical_correction_once_and_requires_new_approval():
+    client, payloads, executions = approval_client(request_followup_write=True)
+    with client:
+        path, ref = corrected_thread(client)
+        before = client.get(path, headers=HEADERS).json()
+        assert not before.get("correction_context_events")
+        prompt = "Update the ticket now"
+        result = client.post(path + "/runs", headers=HEADERS, json={"input": prompt})
+        assert result.status_code == 202, result.text
+        run_id = result.json()["id"]
+        pending = _wait_for_run(client, run_id, HEADERS, terminal={"waiting_for_approval", "failed", "completed"})
+        assert pending["status"] == "waiting_for_approval", pending
+        required, = [e["payload"] for e in pending["events"] if e["type"] == "approval.required"]
+        assert required["approval_id"] != ref["approval_id"]
+        assert "corrected_from_approval_id" not in required
+        assert executions == [("ops.search_incidents", {"query": "current incident"})]
+
+        messages = payloads[-1]["messages"]
+        previous, current = [m for m in messages if m["role"] == "user"]
+        assert "Resolve the ticket and summarize the result" in previous["content"]
+        assert CORRECTION in previous["content"]
+        assert "historical" in previous["content"].lower()
+        assert current == {"role": "user", "content": prompt}
+        serialized = json.dumps(messages, ensure_ascii=False)
+        assert serialized.count(CORRECTION) == 1
+        assert NOTE not in serialized and "INC-104" not in serialized
+        assert not any(m["role"] == "tool" or "tool_calls" in m for m in messages)
+
+        run_url = f"/v1/runs/{run_id}"
+        denied = client.post(f"{run_url}/approvals/{required['approval_id']}", headers=HEADERS,
+                             json={"decision": "denied"})
+        assert denied.status_code == 200, denied.text
+        done = _wait_for_run(client, run_id, HEADERS)
+        assert done["status"] == "completed", done
+        event = assembled(done)
+        assert event["payload"]["approval_corrections"] == [ref]
+        stream = client.get(run_url + "/events", headers=HEADERS)
+        frames = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: {")]
+        assert event in frames
+        refreshed = client.get(path, headers=HEADERS).json()
+        assert refreshed["correction_context_events"] == [{**event, "payload": {"approval_corrections": [ref]}}]
+        assert [m["parts"] for m in refreshed["messages"][:2]] == [m["parts"] for m in before["messages"]]
+        assert CORRECTION not in str(refreshed["messages"])
+        assert any(e["id"] == ref["event_id"] and e["payload"]["correction"] == CORRECTION
+                   for e in refreshed["approval_events"])
+        for target in (path, run_url, run_url + "/events"):
+            assert client.get(target, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_corrections_are_private_to_ordinary_chat_in_the_source_thread():
+    client, payloads, _ = approval_client()
+    with client:
+        path, ref = corrected_thread(client)
+        session = client.post("/v1/embed/sessions", headers=HEADERS, json={
+            "agent_id": "agt_operations", "origin": "http://localhost:3000",
+            "allowed_actions": ["run:read", "run:create"],
+        }).json()
+        embed = {"Authorization": f"Bearer {session['token']}", "Origin": "http://localhost:3000"}
+
+        def follow_up(base, headers):
+            previous = len(payloads)
+            reply = client.post(base + "/runs", headers=headers, json={"input": "Summarize the latest reply"})
+            assert reply.status_code == 202, reply.text
+            run = _wait_for_run(client, reply.json()["id"], HEADERS)
+            assert run["status"] == "completed", run
+            assert len(payloads) == previous + 1
+            return run
+
+        studio = follow_up(path, HEADERS)
+        assert assembled(studio)["payload"]["approval_corrections"] == [ref]
+        run_url = f"/v1/runs/{studio['id']}"
+        for target in (path, run_url, run_url + "/events", run_url + "/context"):
+            view = client.get(target, headers=embed)
+            assert view.status_code == 200, view.text
+            assert CORRECTION not in view.text and "approval_corrections" not in view.text
+            if target == path:
+                assert not view.json().get("correction_context_events")
+
+        branch = client.post(path + "/branches", headers=HEADERS,
+                             json={"run_id": studio["id"], "request_id": "branch-after-correction"})
+        assert branch.status_code == 201, branch.text
+        other = client.post("/v1/threads", headers=HEADERS, json={"agent_id": "agt_operations"})
+        assert other.status_code == 201, other.text
+        for base, headers in ((path, embed), (f"/v1/threads/{branch.json()['id']}", HEADERS),
+                              (f"/v1/threads/{other.json()['id']}", HEADERS)):
+            run = follow_up(base, headers)
+            assert "approval_corrections" not in assembled(run)["payload"]
+            assert CORRECTION not in str(payloads[-1]["messages"])
+
+        created = client.post(path + "/tasks", headers=HEADERS, json={
+            "goal": "Prepare a ticket report", "steps": [{"title": "Collect evidence"}],
+        })
+        assert created.status_code == 201, created.text
+        task = created.json()
+        previous = len(payloads)
+        response = client.post(f"/v1/tasks/{task['id']}/commands", headers=HEADERS, json={
+            "command": "start", "idempotency_key": "approval-history-task", "expected_revision": task["revision"],
+        })
+        assert response.status_code == 200, response.text
+        task = await _wait_for_task(client.app.state.store, task["id"], lambda t: t["status"] in {"failed", "completed"})
+        assert task["status"] == "completed", task
+        assert len(payloads) == previous + 1
+        task_run = task["plan"]["steps"][0]["attempts"][-1]["run_id"]
+        assert "approval_corrections" not in assembled(_wait_for_run(client, task_run, HEADERS))["payload"]
+        assert CORRECTION not in str(payloads[-1]["messages"])
 
 
 def test_correction_validation_and_scope_preserve_pending_approval():

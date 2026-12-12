@@ -3523,6 +3523,41 @@ class SqlRepository(HumanInputStorage):
         )
         return [self._execution_event_projection(row) for row in rows]
 
+    def list_thread_correction_context_events(
+        self, workspace_id: str, thread_id: str, run_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """Restore pointers to user changes without loading full context traces."""
+        selected_ids = list(dict.fromkeys(run_ids))
+        if len(selected_ids) > 50:
+            raise ValueError("At most 50 Runs may be projected per Thread page")
+        if not selected_ids:
+            return []
+        placeholders = ",".join("?" for _ in selected_ids)
+        rows = self._all(
+            f"""SELECT e.id, e.run_id, e.sequence, e.type, e.created_at,
+                  jsonb_build_object('approval_corrections',
+                    e.payload_json::jsonb->'approval_corrections')::text AS payload_json
+                FROM events e JOIN runs r
+                  ON r.id = e.run_id AND r.workspace_id = e.workspace_id
+                WHERE e.workspace_id = ? AND r.thread_id = ?
+                  AND e.run_id IN ({placeholders}) AND e.type = 'context.assembled'
+                  AND jsonb_typeof(e.payload_json::jsonb->'approval_corrections') = 'array'
+                ORDER BY e.run_id, e.sequence""",
+            (workspace_id, thread_id, *selected_ids),
+        )
+        result = []
+        keys = ("run_id", "approval_id", "event_id")
+        for row in rows:
+            event = self._execution_event_projection(row)
+            pointers = event["payload"]["approval_corrections"]
+            refs = [
+                {key: ref[key] for key in keys} for ref in pointers[-6:]
+                if isinstance(ref, dict) and all(isinstance(ref.get(k), str) and ref[k].strip() for k in keys)
+            ]
+            if refs:
+                result.append({**event, "payload": {"approval_corrections": refs}})
+        return result
+
     def list_thread_approval_events(
         self, workspace_id: str, thread_id: str, run_ids: list[str]
     ) -> list[dict[str, Any]]:

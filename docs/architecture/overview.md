@@ -230,6 +230,23 @@ declined approval through `corrected_from_approval_id`. The UI only pairs
 adjacent requests in one run with a matching decision. It compares public
 previews and avoids inferring additions or removals from incomplete data.
 
+For later ordinary Studio runs, the context composer considers the last eight
+visible ordinary turns in this thread. Both messages must be complete. Up to
+six verified change requests fit into the remaining budget, newest first,
+then appear in chronological order with their original user messages as
+untrusted history. No audit note or prior tool arguments enter this projection.
+The original messages and compaction sources stay unchanged. Parent threads,
+summarized turns, the question being revised, tasks, direct tools and embedded
+sessions do not supply adjustments.
+
+When present, `context.assembled.approval_corrections` contains only
+`run_id`, `approval_id` and `event_id` pointers to the included decisions.
+Studio reads these through native execution SSE and the optional thread
+detail field `correction_context_events` for up to 50 recent runs. Embedded
+clients do not receive this projection. The disclosure resolves each pointer
+against the earlier request and denial in the same conversation. It records
+context inclusion, which does not prove model reliance or authorize work.
+
 ### Composer and model selection
 
 The composer shows the effective model and, when supported, its reasoning level. Its picker reads the configured providers' catalogs, including each model's supported levels, default level and input modalities. A workspace operator can select a provider and model for a general chat. A dedicated assistant and an embedded session remain scoped to the assistant's provider. Provider and model identify a selection together, including when two providers advertise the same model ID.

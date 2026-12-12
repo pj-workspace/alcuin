@@ -142,6 +142,10 @@ class ConversationRepository(Protocol):
         run_id: str,
     ) -> list[Record]: ...
 
+    def list_thread_correction_context_events(
+        self, workspace_id: str, thread_id: str, run_ids: list[str]
+    ) -> list[Record]: ...
+
     def list_thread_approval_events(
         self, workspace_id: str, thread_id: str, run_ids: list[str]
     ) -> list[Record]: ...

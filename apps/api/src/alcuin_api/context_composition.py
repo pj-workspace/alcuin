@@ -28,6 +28,7 @@ from alcuin_context import (
 from alcuin_core.contracts import AgentDefinition, ArtifactSelection
 from alcuin_storage import RuntimeRepository
 
+from .approval_context import approval_context
 from .config import Settings
 from .customization_context import resolve_customization_context
 from .evidence import RunCitationRegistry
@@ -43,6 +44,7 @@ class ContextComposition:
     workspace_preferences_revision: int | None = None
     selected_citation_events: tuple[dict[str, Any], ...] = ()
     revised_source_run_id: str | None = None
+    approval_corrections: tuple[dict[str, str], ...] = ()
 
 
 class ContextCompactionFailure(RuntimeError):
@@ -318,19 +320,20 @@ class RunContextComposer:
         definition: AgentDefinition,
         platform_protocol: str,
         include_workspace_preferences: bool = True,
+        include_approval_corrections: bool = False,
         web_evidence: str = "",
         web_events: tuple[dict, ...] = (),
     ) -> ContextComposition:
-        records = load_thread_messages(
+        stored_records = load_thread_messages(
             self.repository, workspace_id, str(thread["id"]), hydrate_document_text=True,
         )
-        current_input = next((row for row in records if row["id"] == run.get("input_message_id")), None)
+        current_input = next((row for row in stored_records if row["id"] == run.get("input_message_id")), None)
         revised_source_run_id = next((
             part["run_id"] for part in (current_input or {}).get("parts", [])
             if part.get("type") == "question_revision"
         ), None)
         revised_source = next((
-            row for row in records if revised_source_run_id and row["run_id"] == revised_source_run_id and row["role"] == "user"
+            row for row in stored_records if revised_source_run_id and row["run_id"] == revised_source_run_id and row["role"] == "user"
         ), None)
         # Clarifications belong to their original user turn. Project them only
         # into model context; immutable chat messages remain unchanged.
@@ -348,7 +351,7 @@ class RunContextComposer:
                  + json.dumps(answers_by_run[record["run_id"]], ensure_ascii=False)},
             ]}
             if record.get("role") == "user" and record.get("run_id") in answers_by_run else record
-            for record in records
+            for record in stored_records
         ]
         # Preserve the exact user/assistant pairs and source IDs required by
         # compaction. A prior task's internal prompt is not a new instruction.
@@ -586,7 +589,9 @@ class RunContextComposer:
             compaction_trigger_ratio=self.settings.context_compaction_trigger_ratio,
         )
 
-        def assemble(selected: CompactionRecord | None) -> ContextAssembly:
+        def assemble(
+            selected: CompactionRecord | None, corrected: dict[str, str] | None = None,
+        ) -> ContextAssembly:
             rendered_messages = messages
             if revised_source and (not selected or revised_source["sequence"] > selected.through_sequence):
                 # A reference uses only the user's own text. Keep the canonical
@@ -606,6 +611,11 @@ class RunContextComposer:
                             estimated_tokens=None)
                     if message.id in failed_ids and (not selected or message.sequence > selected.through_sequence)
                     else message for message in rendered_messages
+                )
+            if corrected:
+                rendered_messages = tuple(
+                    replace(message, content=corrected[message.id], estimated_tokens=None)
+                    if message.id in corrected else message for message in rendered_messages
                 )
             return self.assembler.assemble(
                 ContextAssemblyRequest(
@@ -666,7 +676,7 @@ class RunContextComposer:
                         created_by_run_id=str(run["id"]),
                         parent_id=compaction.id if compaction else None,
                     )
-                    compaction = CompactionRecord(
+                    candidate = CompactionRecord(
                         id=str(created["id"]),
                         through_sequence=int(created["through_sequence"]),
                         summary=str(created["summary"]),
@@ -681,7 +691,8 @@ class RunContextComposer:
                             else None
                         ),
                     )
-                    assembly = assemble(compaction)
+                    assembly = assemble(candidate)
+                    compaction = candidate
                     lifecycle.append(
                         (
                             "context.compaction.completed",
@@ -744,8 +755,29 @@ class RunContextComposer:
                     ),
                 ),
             )
+        approval_corrections: tuple[dict[str, str], ...] = ()
+        if include_approval_corrections:
+            # Optional history must never participate in canonical compaction,
+            # alter its source digest or force an otherwise unnecessary summary.
+            corrected, approval_corrections = approval_context(
+                self.repository,
+                workspace_id=workspace_id,
+                thread_id=str(thread["id"]),
+                records=stored_records,
+                assembly=assembly,
+                revised_source_run_id=revised_source_run_id,
+                settings=self.settings,
+                estimator=self.estimator,
+            )
+            if corrected:
+                try:
+                    assembly = assemble(compaction, corrected)
+                except ContextBudgetExceeded:
+                    # The assembler has final say if its accounting changes.
+                    approval_corrections = ()
         return ContextComposition(
             assembly=assembly,
+            approval_corrections=approval_corrections,
             lifecycle_events=tuple(lifecycle),
             selected_citation_events=selected.citation_events,
             revised_source_run_id=revised_source_run_id,

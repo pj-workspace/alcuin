@@ -638,6 +638,7 @@ class ThreadDetail(StrictModel):
     runs: list[dict[str, Any]]
     citation_events: list[ExecutionEvent] = Field(default_factory=list, max_length=6_400)
     approval_events: list[ExecutionEvent] = Field(default_factory=list, max_length=6_400)
+    correction_context_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
     input_events: list[ExecutionEvent] = Field(default_factory=list, max_length=400)
     failure_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
     web_lookup_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
@@ -656,6 +657,18 @@ class ThreadDetail(StrictModel):
             for event in self.approval_events
         ):
             raise ValueError("Thread decisions must contain only this Thread's approval records")
+        for event in self.correction_context_events:
+            refs = event.payload.get("approval_corrections")
+            if (
+                event.type != EventType.CONTEXT_ASSEMBLED or event.run_id not in run_ids
+                or set(event.payload) != {"approval_corrections"} or not isinstance(refs, list)
+                or not 1 <= len(refs) <= 6 or any(
+                    not isinstance(ref, dict) or set(ref) != {"run_id", "approval_id", "event_id"}
+                    or not all(isinstance(value, str) and value.strip() for value in ref.values())
+                    or ref["run_id"] not in run_ids or ref["run_id"] == event.run_id for ref in refs
+                )
+            ):
+                raise ValueError("Invalid Thread adjustment reference")
         failed_ids = {run.get("id") for run in self.runs if run.get("status") == "failed"}
         seen_failures = set()
         for event in self.failure_events:

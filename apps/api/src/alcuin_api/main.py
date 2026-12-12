@@ -1493,7 +1493,7 @@ def create_app(
                     title = "[REDACTED]"
                 reply["task_step"] = {**origin, "title": title}
 
-    @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail)
+    @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail, response_model_exclude_unset=True)
     async def get_thread(thread_id: str, scope: ScopeDependency) -> dict:
         scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1529,10 +1529,14 @@ def create_app(
         citation_events = repository.list_thread_citation_events(
             scope.workspace_id, thread_id, run_ids[-50:]
         )
+        correction_context = [] if scope.embed else repository.list_thread_correction_context_events(
+            scope.workspace_id, thread_id, run_ids[-50:]
+        )
         return {
             "thread": app.state.thread_titles.public_thread(thread),
             "messages": messages,
             "runs": runs,
+            **({"correction_context_events": correction_context} if correction_context else {}),
             "failure_events": repository.list_thread_failure_events(
                 scope.workspace_id, thread_id, [run["id"] for run in runs if run["status"] == "failed"][-50:],
             ),

@@ -721,6 +721,8 @@ export interface ThreadDetail {
   citation_events?: ExecutionEvent[];
   /** Compact human decision records for the same recent message Runs. */
   approval_events?: ExecutionEvent[];
+  /** Compact Studio context events, containing only references to earlier adjustments. */
+  correction_context_events?: ExecutionEvent[];
   input_events?: ExecutionEvent[];
   web_lookup_events?: ExecutionEvent[];
 }

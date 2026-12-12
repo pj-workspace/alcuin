@@ -8,6 +8,7 @@ from alcuin_core.contracts import (
     ReasoningEffort,
     RunCreate,
     SavedMessageReference,
+    ThreadDetail,
 )
 from alcuin_core.tools import ToolContext, ToolResult
 
@@ -98,3 +99,24 @@ def test_followup_requires_regular_chat_with_explicit_text() -> None:
     ]:
         with pytest.raises(ValidationError, match="follow-ups require explicit text"):
             RunCreate.model_validate({**payload, "followup_to_run_id": "run_prev"})
+
+
+def test_thread_adjustment_receipt_only_contains_context_event_pointers():
+    ref = {"run_id": "before", "approval_id": "a", "event_id": "decision"}
+    event = {
+        "id": "ctx", "run_id": "reply", "sequence": 2, "type": "context.assembled",
+        "timestamp": "2026-12-12T12:00:00Z", "payload": {"approval_corrections": [ref]},
+    }
+    detail = {"thread": {}, "messages": [], "runs": [{"id": "reply"}, {"id": "before"}]}
+    parsed = ThreadDetail.model_validate({**detail, "correction_context_events": [event]})
+    assert parsed.correction_context_events[0].payload == event["payload"]
+    for invalid in (
+        {"run_id": "unknown"}, {"type": "approval.decided"},
+        {"payload": {**event["payload"], "entries": []}},
+        {"payload": {"approval_corrections": [{**ref, "run_id": "reply"}]}},
+        {"payload": {"approval_corrections": [{**ref, "run_id": "other"}]}},
+        {"payload": {"approval_corrections": [{**ref, "note": "text"}]}},
+        {"payload": {"approval_corrections": [ref] * 7}},
+    ):
+        with pytest.raises(ValidationError):
+            ThreadDetail.model_validate({**detail, "correction_context_events": [{**event, **invalid}]})

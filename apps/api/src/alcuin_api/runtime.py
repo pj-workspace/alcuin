@@ -1220,6 +1220,9 @@ class RuntimeOrchestrator:
                 web_evidence=web_lookup.content if web_lookup else "",
                 web_events=web_events,
                 include_workspace_preferences=request.include_workspace_preferences,
+                include_approval_corrections=(
+                    request.interactive and not request.task_step and request.requested_tool is None
+                ),
             )
         except ContextCompactionFailure as exc:
             for event_type, payload in exc.lifecycle_events:
@@ -1266,6 +1269,8 @@ class RuntimeOrchestrator:
                     composition.workspace_preferences_revision
                 ),
                 "entries": public_record["entries"],
+                **({"approval_corrections": list(composition.approval_corrections)}
+                   if composition.approval_corrections else {}),
             },
         )
         provider = self.settings.provider(request.effective_provider)
