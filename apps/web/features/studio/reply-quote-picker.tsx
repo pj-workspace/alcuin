@@ -231,7 +231,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
     </div>
     {taskStep && <p className={styles.step}>{taskStep}</p>}
     {finding && <ReplyQuoteFind text={text} input={findInput} zh={zh} initialQuery={findQuery}
-      start={start} disabled={busy} selectMatch={selectMatch} close={closeFind} />}
+      start={start} end={end} disabled={busy} selectMatch={selectMatch} close={closeFind} />}
     <p className={finding ? styles.findHint : undefined} id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
       <span className={styles.keyboardHint}>{zh ? "拖选文字，或用 Shift + 方向键调整选区。"
         : "Drag to select. Adjust with Shift + arrow keys."}</span>

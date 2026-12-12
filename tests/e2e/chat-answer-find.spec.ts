@@ -98,6 +98,7 @@ test("find a repeated phrase in an older reply and return to the question before
   await activate(picker.getByRole("button", { name: zh ? "选中当前句" : "Select sentence" }));
   const offset = source.indexOf(excerpt);
   await expect.poll(selection).toEqual([offset, offset + excerpt.length]);
+  await expect(picker).toContainText("2 / 2");
   await activate(picker.getByRole("button", { name: zh ? "引用到回答" : "Quote in answer" }));
   const passage = card.locator("[data-answer-passage]");
   await expect(passage).toContainText(excerpt);
@@ -126,6 +127,8 @@ test("find a repeated phrase in an older reply and return to the question before
     await expect(target).toBeFocused();
     await expect(target).toBeInViewport();
     await expect(card).toHaveAttribute("data-state", state);
+    await expect(passage.locator("[data-show-passage]")).toHaveAttribute("aria-expanded", "false");
+    if (state === "pending") await expect(answer).toBeInViewport();
     await expect(passage).toContainText(excerpt);
     await expect(composer).toHaveValue(next);
   }
@@ -196,6 +199,20 @@ test("find inside a long reply cycles through exact matches and keeps the unsent
   await expect(search).toHaveCount(0);
   await expect(field).toBeFocused();
   await expect.poll(selection).toEqual([first, first + keyword.length]);
+  // When the same word appears twice inside a sentence, expanding the
+  // second hit must not silently switch the counter to the first one.
+  await activate(picker.getByRole("button", { name: zh ? "查找回复内容" : "Find in reply" }));
+  const repeated = zh ? "的" : "the";
+  const text = raw.toLowerCase();
+  const sentence = text.indexOf(zh ? "没赶上集合" : "start with the book swap");
+  expect(sentence).toBeGreaterThanOrEqual(0);
+  const hit = text.indexOf(repeated, text.indexOf(repeated, sentence) + repeated.length);
+  const number = text.slice(0, hit).split(repeated).length;
+  await search.fill(repeated);
+  for (let i = 1; i < number; i++) await search.press("Enter");
+  await expect.poll(selection).toEqual([hit, hit + repeated.length]);
+  await activate(picker.getByRole("button", { name: zh ? "选中当前句" : "Select sentence" }));
+  await expect(picker.locator("[aria-live=polite]")).toHaveText(number + " / " + (text.split(repeated).length - 1));
   await activate(picker.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }));
   await expect(picker).toBeHidden();
   await expect(composer).toHaveValue(draft);

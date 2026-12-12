@@ -9,18 +9,22 @@ type Props = {
   zh: boolean;
   initialQuery?: string;
   start: number;
+  end: number;
   disabled: boolean;
   selectMatch(range: { start: number; end: number }): void;
   close(): void;
 };
 
-export function ReplyQuoteFind({ text, input, zh, initialQuery, start, disabled, selectMatch, close }: Props) {
+export function ReplyQuoteFind({ text, input, zh, initialQuery, start, end, disabled, selectMatch, close }: Props) {
   const find = useMemo(() => createReplyRangeFinder(text), [text]);
   const [{ query, matches }, setSearch] = useState(() => ({
     query: initialQuery ?? "", matches: find(initialQuery ?? ""),
   }));
-  const index = matches.findIndex(match => match.start >= start);
-  const atMatch = matches[index]?.start === start;
+  // Keep the chosen occurrence when a sentence contains the phrase twice.
+  const [anchor, setAnchor] = useState(start);
+  const position = anchor >= start && anchor < end ? anchor : start;
+  const index = matches.findIndex(match => match.start >= position);
+  const atMatch = index >= 0 && matches[index].end <= end;
   useLayoutEffect(() => {
     // A result from the earlier-reply list already selected its text. Don't
     // summon the keyboard or reset it to the first hit on that path.
@@ -30,7 +34,9 @@ export function ReplyQuoteFind({ text, input, zh, initialQuery, start, disabled,
   function move(delta: number) {
     if (!matches.length || disabled) return;
     const next = (index < 0 ? 0 : index) + (delta > 0 && !atMatch ? 0 : delta);
-    selectMatch(matches[(next + matches.length) % matches.length]);
+    const hit = matches[(next + matches.length) % matches.length];
+    setAnchor(hit.start);
+    selectMatch(hit);
   }
 
   return <div className={styles.find} onKeyDown={event => {
@@ -53,6 +59,7 @@ export function ReplyQuoteFind({ text, input, zh, initialQuery, start, disabled,
         const value = event.target.value;
         const hits = find(value);
         setSearch({ query: value, matches: hits });
+        setAnchor(hits[0]?.start ?? 0);
         if (value.trim()) selectMatch(hits[0] ?? { start: 0, end: 0 });
       }} />
     <span aria-live="polite">{!query.trim() ? null : matches.length

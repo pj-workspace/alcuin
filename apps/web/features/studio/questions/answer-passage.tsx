@@ -111,14 +111,14 @@ function Passage({ part, question, stepLabel, onRemove, disabled }: Props) {
       </button>}
     </div>
     <div id={id} ref={body} className={styles.body}>
-      <div>{open ? <Reading part={part} question={question} zh={zh}/> : <div dir="auto" className={styles.preview}>
+      <div>{open ? <Reading part={part} question={question} zh={zh} onNavigate={() => setOpen(false)}/> : <div dir="auto" className={styles.preview}>
         <PassageText text={preview(part, zh)}/>
       </div>}</div>
     </div>
   </div>;
 }
 
-function Reading({ part, question, zh }: Pick<Props, "part" | "question"> & { zh: boolean }) {
+function Reading({ part, question, zh, onNavigate }: Pick<Props, "part" | "question"> & { zh: boolean; onNavigate(): void }) {
   // Passage is keyed by the full selection. Keep the review identity stable
   // when a parent rerenders the same snapshot during typing or polling.
   const [item] = useState(() => ({ rowId: 0, pointer: messagePointer(part), snapshot: part, failure: null }));
@@ -152,7 +152,8 @@ function Reading({ part, question, zh }: Pick<Props, "part" | "question"> & { zh
       </div> : !source && <div className={styles.status} role="status">{zh ? "正在加载原文…" : "Loading original…"}</div>}
     </div>
     {verified && question && part.role === "assistant" && part.thread_id === question.threadId && part.run_id !== question.runId &&
-      <Link className={styles.fullReply} data-view-full-reply="" href={messageReferenceHref(item.pointer, question)} scroll={false}>
+      <Link className={styles.fullReply} data-view-full-reply="" href={messageReferenceHref(item.pointer, question)}
+        scroll={false} onNavigate={onNavigate}>
         {zh ? "查看完整回复" : "View full reply"}<ArrowUpRight size={14} aria-hidden/>
       </Link>}
   </>;
