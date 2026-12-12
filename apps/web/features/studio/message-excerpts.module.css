@@ -31,6 +31,8 @@
 .step span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .excerpt[open] .step span:last-child { white-space: normal; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; margin-inline-start: 15px; gap: 2px 10px; }
+.actions:has([data-sent]) { margin-block: 6px 10px; gap: 5px 6px; }
+.actions:has([data-sent]) > a { color: var(--muted); }
 .excerpt .viewStep {
   display: inline-flex; align-items: center; gap: 5px; min-height: 40px;
   padding: 0 6px; font-size: 13px; font-weight: 520;

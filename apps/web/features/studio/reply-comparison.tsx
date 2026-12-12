@@ -69,8 +69,8 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
   const activeQuote = useContext(ReplyQuoteContext);
   const activeCitation = useContext(CitationFollowupContext);
   const citationThread = useContext(CitationThreadContext);
-  // Outside the source chat the only edit is replacing the draft row
-  // under review. Do not attach private answers to a different chat.
+  // A cross-chat comparison is read-only. Only the explicit correction
+  // picker can add a verified selection from the updated reply.
   const quote = external ? null : activeQuote;
   const citation = external ? null : activeCitation;
   const labels = replyPairLabels(!!clarification, zh);

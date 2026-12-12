@@ -246,6 +246,8 @@ To reuse saved words in another chat, choose **+ → Quote saved passages**. Cho
 
 A quote from another chat can also show **Correction available**, even in a new chat. Open it to see where the change came from and compare the two replies without leaving your draft. If several corrections were made to those words, use the arrows to review each one. Replacing the quote leaves your bookmark and the original conversation untouched. If the check fails, choose **Retry correction check**.
 
+Already sent the question? Expand the quote in your message, or open the citation number next to the claim in the reply. **Correction available** shows what changed in that passage. Choose **Compare replies** to read both versions, then **Quote new reply** to select the updated words. **Add quote** puts them in your current draft. You can edit the question before sending. The earlier message and its citations still show the words you used at the time.
+
 To compare decisions from different conversations, choose **Select excerpts** in search. Select up to four messages across searches, then choose **Add to draft**. Open a selection to check the exact words or remove it before sending. Sending copies the selected words into the current conversation, where its readers can see them.
 
 To check the wording before sending, expand a draft excerpt and choose **Review original**. Use the arrows to compare excerpts without closing the reader. Each keeps its reading position. Select a numbered source or its title to see the record behind that reply. The conversation title opens the original message in a new tab.

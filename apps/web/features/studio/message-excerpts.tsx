@@ -76,6 +76,8 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
   const shortTime = new Intl.DateTimeFormat(language, today ? { hour: "numeric", minute: "2-digit" } :
     { month: "short", day: "numeric" }).format(date);
   const actions = <div className={styles.actions}>
+    {expanded && canRequote && returnTo && part.role === "assistant" && !pairedRevision && !correction && !step &&
+      <CorrectionHistory sent={{ part, destination: returnTo.threadId }} />}
     {expanded && canRequote && <AskAboutQuote part={part} />}
     {step && <button type="button" className={styles.viewStep} aria-controls="studio-canvas-panel"
       onClick={event => step.view(event.currentTarget)}>

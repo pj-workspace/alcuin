@@ -38,7 +38,7 @@ function initialSelection(source: ReturnType<typeof replyPickerSource>, initial?
   return { start, end };
 }
 
-export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onCorrect, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save, replace }: {
+export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, onCorrect, onConfirm, onAbort, onFinish, onBack, step, taskStep, fromAnswers, answer, save, replace, updatedReply }: {
   text: string; initialRange?: Range; initialQuery?: string; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
   sources?: CitationSource[];
   onCorrect?(range: Range): void;
@@ -46,6 +46,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
   step?: "original" | "revised";
   save?: boolean;
   replace?: boolean;
+  updatedReply?: boolean;
   fromAnswers?: boolean;
   answer?: AnswerQuoteTarget["mode"];
   taskStep?: string;
@@ -205,7 +206,9 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
       if (!closing.current && dialog.current) setBusy(false);
     }
   }
-  const title = replace ? (zh ? "选择新引用" : "Select new quote")
+  const nested = replace || updatedReply;
+  const title = updatedReply ? (zh ? "引用新回答" : "Quote new reply")
+    : replace ? (zh ? "选择新引用" : "Select new quote")
     : save ? (zh ? "收藏片段" : "Save passage")
     : fromAnswers && step === "original" ? (zh ? "选取较早的回复 · 1/2" : "Select from the earlier reply · 1/2")
     : fromAnswers && step === "revised" ? (zh ? "选取较新的回复 · 2/2" : "Select from the later reply · 2/2")
@@ -218,7 +221,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
     : answer ? answerQuoteLabel(answer, zh) : zh ? "添加引用" : "Add quote";
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
     onKeyDown={event => {
-      if (replace) event.stopPropagation();
+      if (nested) event.stopPropagation();
       if (event.nativeEvent.isComposing || busy || closing.current) return;
       if (canFind && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -227,9 +230,9 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
       }
     }}
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
-    onClose={event => { if (replace) event.stopPropagation(); }}
-    onClick={event => { if (replace) event.stopPropagation(); }}
-    onCancel={event => { event.preventDefault(); if (replace) event.stopPropagation(); close(false); }}>
+    onClose={event => { if (nested) event.stopPropagation(); }}
+    onClick={event => { if (nested) event.stopPropagation(); }}
+    onCancel={event => { event.preventDefault(); if (nested) event.stopPropagation(); close(false); }}>
     <div className={styles.heading}>
       {onBack && <button type="button" disabled={busy} aria-label={zh ? "返回上文列表" : "Back to earlier replies"} onClick={onBack}>
         <ChevronLeft size={19} aria-hidden />
@@ -244,7 +247,8 @@ export function ReplyQuotePicker({ text, sources, initialRange, initialQuery, on
     {finding && <ReplyQuoteFind text={text} input={findInput} zh={zh} initialQuery={findQuery}
       start={start} end={end} disabled={busy} selectMatch={selectMatch} close={closeFind} />}
     <p className={finding ? styles.findHint : undefined} id={id + "-help"}>{save && (zh ? "片段将收藏在当前工作区。" : "Saved passages stay in this workspace. ")}
-      {replace && initial.end > initial.start ? (zh ? "已选中对应的新内容，可以调整选区后再替换。" : "The updated passage is selected. Adjust it before replacing the quote if needed.") : <>
+      {updatedReply && initial.end > initial.start ? (zh ? "已选中新内容，可调整后加入草稿。" : "Adjust the selection if needed, then add it to your draft.")
+        : replace && initial.end > initial.start ? (zh ? "已选中对应的新内容，可以调整选区后再替换。" : "The updated passage is selected. Adjust it before replacing the quote if needed.") : <>
       <span className={styles.keyboardHint}>{zh ? "拖选文字，或用 Shift + 方向键调整选区。"
         : "Drag to select. Adjust with Shift + arrow keys."}</span>
       <span className={styles.touchHint}>{zh ? "长按选取文字，或轻点一句后选中当前句。"

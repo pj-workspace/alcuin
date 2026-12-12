@@ -709,13 +709,25 @@ For a quote from another Thread, Studio posts only its assistant message pointer
 to `POST /v1/search/messages/corrections`. This read requires a Workspace
 operator with `run:read`. The private, non-cacheable response identifies
 the verified selection and overlapping direct changes in the source Thread.
-The notice stays local to the draft. Opening it fetches just the selected
+Opening the notice fetches just the selected
 pair through the saved reply endpoint, with citation events scoped to each
 Run. Studio does not load the source Thread into the destination session.
 Choosing a replacement rechecks the direct link and the selected new words
 before saving a pointer to the new Run in the same source Thread. The
 bookmark and earlier messages keep their original ranges. Only the chosen
 excerpt goes with the user's next message.
+
+Completed questions keep their original snapshots. Studio checks a sent
+assistant quote when the reader expands it or opens the corresponding
+conversation citation. A citation must match one saved selection on the
+receiving Run by source Thread, Run, role, timestamp, range and text. A
+hover preview or collapsed message starts no correction lookup. Task steps,
+paired comparisons and correction requests retain their own review controls.
+When a reader chooses **Quote new reply**, Studio adds the selection to the
+active chat draft only after verifying the preview. For a different source
+Thread it also checks the direct correction again, including the new reply's
+timestamp. Leaving during verification cancels the request. Sending the
+follow-up creates its own citation events and leaves the previous Run intact.
 
 **Compare replies** pairs completed replies by the persisted original Run ID
 within the current Thread. Each pane reads the model and effort from its own

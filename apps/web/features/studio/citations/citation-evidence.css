@@ -303,8 +303,8 @@ dialog.citation-preview { inset: auto; margin: 0; }
 
 .citation-document-launch, .citation-document-dialog button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 7px; border: 0; border-radius: 6px; color: var(--ultramarine); background: transparent; font: inherit; font-weight: 580; }
 /* A nested reader owns the visible layer while the source keeps its return focus. */
-.citation-preview:has(.citation-document-launch[aria-expanded="true"]) { opacity: 0; pointer-events: none; animation: none; }
-.citation-preview[data-sheet="true"]:has(.citation-document-launch[aria-expanded="true"])::backdrop { background: transparent; animation: none; }
+.citation-preview:has(:is(.citation-document-launch, [data-correction-history])[aria-expanded="true"]) { opacity: 0; pointer-events: none; animation: none; }
+.citation-preview[data-sheet="true"]:has(:is(.citation-document-launch, [data-correction-history])[aria-expanded="true"])::backdrop { background: transparent; animation: none; }
 .citation-excerpt-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .citation-document-launch { font-size: 12px; }
 .citation-document-launch:hover, .citation-document-dialog button:hover { background: var(--ultramarine-soft); }

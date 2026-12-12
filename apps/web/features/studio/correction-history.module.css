@@ -16,6 +16,14 @@
 button.entry[data-correction-history] {
   color: var(--ultramarine);
 }
+button.entry[data-sent] {
+  min-height: 36px;
+  gap: 5px;
+  padding-inline: 8px;
+  background: var(--ultramarine-soft);
+  border-radius: 9px;
+}
+button.entry[data-sent]:not([data-correction-history]) { color: var(--muted); background: transparent; }
 button.entry[data-draft] {
   grid-column: 1 / -1;
   justify-self: start;
@@ -145,7 +153,7 @@ button.entry[data-draft] {
   button.entry:hover, .dialog :is(button, a):hover { color: var(--ultramarine); background: var(--panel-hover); }
 }
 @media (pointer: coarse) {
-  button.entry, .dialog :is(button, a) { min-height: 44px; }
+  button.entry, button.entry[data-sent], .dialog :is(button, a) { min-height: 44px; }
 }
 @media (max-width: 600px) {
   .dialog { width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0; }

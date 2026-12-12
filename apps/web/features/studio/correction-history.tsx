@@ -11,6 +11,7 @@ import motion from "./attachments/attachment-dialog-motion.module.css";
 import { ComparisonDialog } from "./reply-comparison";
 import { exactReplacement, type buildReplyCorrectionHistory, type ReplyCorrectionRecord } from "./reply-correction-history";
 import { correctionPassage } from "./reply-correction-preview";
+import { QuoteUpdatedReply, type SentQuote } from "./quote-updated-reply";
 import { ReplaceCorrectedQuote, type CorrectionDraft } from "./replace-corrected-quote";
 import { draftThreadId, messagePointerKey } from "./composer-draft-store";
 import { useCorrectionPair, useCrossChatCorrections, type ExternalSelection } from "./use-cross-chat-corrections";
@@ -23,50 +24,56 @@ type HistoryScope = {
 };
 export const CorrectionHistoryContext = createContext<HistoryScope | null>(null);
 
-type Entry = { runId: string; draft?: never } | { draft: CorrectionDraft; runId?: never };
+type Entry =
+  | { runId: string; draft?: never; sent?: never }
+  | { draft: CorrectionDraft; sent?: never; runId?: never }
+  | { sent: SentQuote; draft?: never; runId?: never };
 
-export function CorrectionHistory({ runId, draft }: Entry) {
+export function CorrectionHistory({ runId, draft, sent }: Entry) {
   const scope = useContext(CorrectionHistoryContext);
   const zh = useI18n().locale === "zh";
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
-  const part = draft?.item.snapshot;
+  const part = sent?.part ?? draft?.item.snapshot;
   const matching = useMemo(() => {
     if (!scope) return [];
     if (part) return scope.history.forPassage(part);
     return opener && runId ? scope.history.forReply(runId) : [];
   }, [scope, part, opener, runId]);
-  if (draft && part && part.thread_id !== draftThreadId(draft.draftKey)) {
-    return <ExternalNotice key={draft.draftKey + messagePointerKey(part)} part={part} draft={draft} zh={zh}/>;
+  const destination = draft ? draftThreadId(draft.draftKey) : sent?.destination;
+  if (part && part.thread_id !== destination) {
+    return <ExternalNotice key={JSON.stringify([draft?.draftKey ?? destination, messagePointerKey(part)])} part={part} draft={draft} sent={sent} zh={zh}/>;
   }
   if (!scope) return null;
-  const count = draft ? matching.length : scope.history.count(runId);
+  const count = draft || sent ? matching.length : scope.history.count(runId);
   if (!count) return null;
-  const label = draft ? (zh ? "这段有更正" : "Correction available")
+  const label = draft || sent ? (zh ? "这段有更正" : "Correction available")
     : zh ? `查看 ${count} 次更正` : count === 1 ? "View 1 correction" : `View ${count} corrections`;
   return <>
-    <button type="button" className={styles.entry} data-draft={draft ? "" : undefined} data-correction-history="" aria-haspopup="dialog"
+    <button type="button" className={styles.entry} data-draft={draft ? "" : undefined} data-sent={sent ? "" : undefined} data-correction-history="" aria-expanded={!!opener} aria-haspopup="dialog"
       onClick={event => setOpener(event.currentTarget)}>
       <History aria-hidden size={15}/>{label}<ChevronRight size={14} aria-hidden />
     </button>
-    {opener && matching.length > 0 && createPortal(<HistoryDialog threadId={scope.threadId} onCopy={scope.onCopy} draft={draft}
+    {opener && matching.length > 0 && createPortal(<HistoryDialog threadId={scope.threadId} onCopy={scope.onCopy} draft={draft} sent={sent}
       records={matching} trigger={opener} zh={zh} onClose={() => setOpener(null)} />, document.body)}
   </>;
 }
 
-function ExternalNotice({ part, draft, zh }: { part: MessageReferencePart; draft: CorrectionDraft; zh: boolean }) {
+function ExternalNotice({ part, draft, sent, zh }: {
+  part: MessageReferencePart; draft?: CorrectionDraft; sent?: SentQuote; zh: boolean;
+}) {
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   const { hits, retry } = useCrossChatCorrections(part, !!opener);
-  if (hits === null) return <button type="button" className={styles.entry} data-draft="" onClick={retry}>
+  if (hits === null) return <button type="button" className={styles.entry} data-draft={draft ? "" : undefined} data-sent={sent ? "" : undefined} onClick={retry}>
     <RotateCw size={14} aria-hidden />{zh ? "重新检查更正" : "Retry correction check"}
   </button>;
   if (!hits?.length) return null;
   return <>
-    <button type="button" className={styles.entry} data-draft="" data-correction-history="" aria-haspopup="dialog"
+    <button type="button" className={styles.entry} data-draft={draft ? "" : undefined} data-sent={sent ? "" : undefined} data-correction-history="" aria-expanded={!!opener} aria-haspopup="dialog"
       onClick={event => setOpener(event.currentTarget)}>
       <History aria-hidden size={15}/>{zh ? "这段有更正" : "Correction available"}<ChevronRight size={14} aria-hidden />
     </button>
     {opener && createPortal(<HistoryDialog threadId={part.thread_id} onCopy={text => navigator.clipboard.writeText(text)}
-      external={{ part, hits }} draft={draft} trigger={opener} zh={zh} onClose={() => setOpener(null)}/>, document.body)}
+      external={{ part, hits }} draft={draft} sent={sent} trigger={opener} zh={zh} onClose={() => setOpener(null)}/>, document.body)}
   </>;
 }
 
@@ -88,9 +95,9 @@ function Passage({ record, zh }: { record: ReplyCorrectionRecord; zh: boolean })
   </>;
 }
 
-function HistoryDialog({ threadId, onCopy, records: local, external, trigger, draft, zh, onClose }: {
+function HistoryDialog({ threadId, onCopy, records: local, external, trigger, draft, sent, zh, onClose }: {
   threadId: string; onCopy: HistoryScope["onCopy"]; records?: readonly ReplyCorrectionRecord[];
-  external?: ExternalSelection; draft?: CorrectionDraft;
+  external?: ExternalSelection; draft?: CorrectionDraft; sent?: SentQuote;
   trigger: HTMLButtonElement; zh: boolean; onClose(): void;
 }) {
   const pair = useCorrectionPair(external);
@@ -118,7 +125,7 @@ function HistoryDialog({ threadId, onCopy, records: local, external, trigger, dr
           <h2 id={titleId}>{zh ? "更正记录" : "Correction history"}</h2>
           <button type="button" onClick={close} aria-label={zh ? "关闭" : "Close"}><X size={18} aria-hidden /></button>
         </header>
-        {external ? <>
+        {external && <>
           <div className={styles.source}>
             <MessagesSquare size={15} aria-hidden/>
             <strong dir="auto" title={external.part.thread_title}>{external.part.thread_title}</strong>
@@ -130,13 +137,16 @@ function HistoryDialog({ threadId, onCopy, records: local, external, trigger, dr
                 onClick={() => pair.move(pair.index + 1)}><ChevronRight size={16} aria-hidden/></button>
             </div>}
           </div>
-          <p className={styles.hint}>{zh ? "只改当前草稿，原对话和收藏不变。"
+        </>}
+        {sent ? <p className={styles.hint}>{zh ? "已发消息不变。可引用新内容追问。"
+          : "Keep the original message and quote the update in a follow-up."}</p>
+          : external ? <p className={styles.hint}>{zh ? "只改当前草稿，原对话和收藏不变。"
             : "Only your draft changes. Your chat and saved passages stay intact."}</p>
-        </> : draft && <p className={styles.hint}>{zh ? "草稿仍在引用原文。你可以保留它，也可以从新回答中重新选段。"
+          : draft && <p className={styles.hint}>{zh ? "草稿仍在引用原文。你可以保留它，也可以从新回答中重新选段。"
           : "Your draft still quotes the original. Keep it or choose a passage from a new reply."}</p>}
         {external && !pair.record ? <div className={styles.pending} role="status">
           {pair.record === null ? <>
-            <span>{zh ? "无法核对这两条回答，草稿未更改。" : "Couldn’t verify both replies. Your draft is unchanged."}</span>
+            <span>{zh ? "暂时无法核对这两条回答。" : "Couldn’t verify both replies."}</span>
             <button type="button" onClick={pair.retry}><RotateCw aria-hidden size={14}/>{zh ? "重试" : "Retry"}</button>
           </> : <span>{zh ? "正在核对原文和新回答…" : "Checking both replies…"}</span>}
         </div> : <ol>
@@ -158,11 +168,12 @@ function HistoryDialog({ threadId, onCopy, records: local, external, trigger, dr
                 <button type="button" aria-haspopup="dialog" onClick={event => setComparing({ runId, button: event.currentTarget })}>
                   <Columns2 aria-hidden size={15}/>{zh ? "对比回答" : "Compare replies"}
                 </button>
-                {!external && <Link scroll={false} onNavigate={onClose} href={{ pathname: "/studio", query: {
+                {!external && !sent && <Link scroll={false} onNavigate={onClose} href={{ pathname: "/studio", query: {
                   thread: threadId, run: runId, speaker: "assistant", fromThread: threadId, fromRun, fromSpeaker: "assistant",
                 } }}>
                   {zh ? "查看新回答" : "View new reply"}<ArrowUpRight size={15} aria-hidden />
                 </Link>}
+                {sent && <QuoteUpdatedReply sent={sent} record={record} hit={pair.hit} onClose={onClose}/>}
                 {draft && <ReplaceCorrectedQuote draft={draft} record={record} external={pair.hit} onReplaced={key => {
                   onClose();
                   draft.onReplaced(key);
@@ -173,7 +184,7 @@ function HistoryDialog({ threadId, onCopy, records: local, external, trigger, dr
         </ol>}
       </div>
     </dialog>
-    {current && comparing && <ComparisonDialog original={current.original} revised={current.revised} threadId={threadId} external={!!external}
+    {current && comparing && <ComparisonDialog original={current.original} revised={current.revised} threadId={threadId} external={!!external || !!sent?.leave}
       title={zh ? "对比回答" : "Compare replies"} trigger={comparing.button} onCopy={onCopy}
       onBackToCorrections={() => setComparing(null)} onClose={onClose}/>}
   </>;

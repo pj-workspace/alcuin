@@ -8,8 +8,8 @@ import { hasCitationReferences } from "./citations/citation-cache";
 import { checkedCorrections, correctionPair, verifiedReply } from "./cross-chat-correction";
 import type { ReplyCorrectionRecord } from "./reply-correction-history";
 
-// Look up only draft quotes from other chats. A visit back from another tab
-// may bring new corrections. Keep an open review stable until it closes.
+// Only mounted draft quotes and expanded sent quotes check another chat. Returning
+// from another tab may bring new corrections. Keep an open review stable until it closes.
 export function useCrossChatCorrections(part: MessageReferencePart | undefined, reviewing: boolean) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{

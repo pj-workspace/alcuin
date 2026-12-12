@@ -6,10 +6,13 @@ import Link from "next/link";
 import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
 import styles from "./conversation-document.module.css";
 import turnStyles from "./conversation-turn.module.css";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 
 import { MessageAttachments } from "@/features/studio/attachments";
 import { RunOutput } from "@/features/studio/run-output";
+import { CorrectionHistory } from "./correction-history";
+import { SentCitationContext } from "./citations/citation-response";
+import { sentCitationQuote } from "./reply-correction-history";
 import { CompareReplies } from "./reply-comparison";
 import { savedReplyKind, type ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
@@ -76,6 +79,14 @@ export const ConversationTurn = memo(function ConversationTurn({
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean, reply?: MessageReferencePart) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
+  const renderCorrection = useMemo<React.ContextType<typeof SentCitationContext>>(() => {
+    if (!threadId || pairedRevision || !turn.hasSavedMessageReferences || turn.replyCorrectionRunId ||
+      turn.status !== "completed" || turn.optimistic) return null;
+    return function renderSentCorrection(source, leave) {
+      const part = sentCitationQuote(turn, source);
+      return part && <CorrectionHistory key={messagePointerKey(part)} sent={{ part, destination: threadId, leave }}/>;
+    };
+  }, [threadId, pairedRevision, turn]);
   const previews = usePairedPreviews(pairedRevision, turn.messageReferences?.[0], turn.messageReferences?.[1]);
   const context = turn.events.find(e => e.run_id === turn.runId && e.type === "context.assembled");
   const approvals = approvalRecords(turn.events, turn.status).filter(record => !canvasApprovals?.includes(record.id));
@@ -156,35 +167,37 @@ export const ConversationTurn = memo(function ConversationTurn({
         <div className="agent-turn-content">
           {threadId && context && (context.payload.approval_corrections || context.payload.answer_updates) &&
             <CorrectionContext key={context.id} event={context} threadId={threadId} />}
-          <RunOutput
-            events={turn.events}
-            status={turn.status}
-            runId={turn.runId}
-            canBranch={turn.canBranch}
-            comparison={originalReply && threadId && turn.runId && turn.status === "completed" && !turn.optimistic &&
-              turn.assistantText.trim() && <CompareReplies key={threadId} threadId={threadId}
-                original={originalReply} revised={turn} onCopy={onCopy} />}
-            saveKind={savedReplyKind(turn)}
-            quoteThreadId={turn.optimistic ? undefined : threadId}
-            pairedRevision={pairedRevision}
-            running={running}
-            assistantText={turn.assistantText}
-            passageReference={turn.status === "completed" ? turn.passageReference : undefined}
-            attachments={turn.status === "completed" ? turn.attachments : undefined}
-            documentReference={turn.status === "completed" ? turn.artifactReferences?.[0] : undefined}
-            onReviseFailure={turn.runId && turn.canReviseQuestion && turn.input.trim() && onReviseQuestion
-              ? () => onReviseQuestion(turn.runId!, turn.input) : undefined}
-            speechAvailable={speechAvailable}
-            documentLinks={documents?.map(document => <button key={document.id} type="button" className={styles.result}
-              onClick={() => onOpenDocument(document.id)} aria-controls="canvas-panel-artifact">
-              <FileText size={16} aria-hidden/><strong title={document.title}>{document.title}</strong>
-              <span>{locale === "zh" ? "在画布中打开" : "Open in Canvas"}</span><PanelRightOpen size={15} aria-hidden/>
-            </button>)}
-            onCopy={onCopy}
-            interaction={turn.runId && questionRecords(turn.events, turn.status).filter(record => !canvasQuestions?.includes(record.id)).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
-              source={receiptSource(record, turn.events, threadId, turn.runId)}
-              draftScope={threadId && turn.runId ? { workspaceId, threadId, runId: turn.runId } : null} onAnswer={(answer, skip, reply) => onAnswer(turn.runId!, record.id, answer, skip, reply)} />)}
-          />
+          <SentCitationContext.Provider value={renderCorrection}>
+            <RunOutput
+              events={turn.events}
+              status={turn.status}
+              runId={turn.runId}
+              canBranch={turn.canBranch}
+              comparison={originalReply && threadId && turn.runId && turn.status === "completed" && !turn.optimistic &&
+                turn.assistantText.trim() && <CompareReplies key={threadId} threadId={threadId}
+                  original={originalReply} revised={turn} onCopy={onCopy} />}
+              saveKind={savedReplyKind(turn)}
+              quoteThreadId={turn.optimistic ? undefined : threadId}
+              pairedRevision={pairedRevision}
+              running={running}
+              assistantText={turn.assistantText}
+              passageReference={turn.status === "completed" ? turn.passageReference : undefined}
+              attachments={turn.status === "completed" ? turn.attachments : undefined}
+              documentReference={turn.status === "completed" ? turn.artifactReferences?.[0] : undefined}
+              onReviseFailure={turn.runId && turn.canReviseQuestion && turn.input.trim() && onReviseQuestion
+                ? () => onReviseQuestion(turn.runId!, turn.input) : undefined}
+              speechAvailable={speechAvailable}
+              documentLinks={documents?.map(document => <button key={document.id} type="button" className={styles.result}
+                onClick={() => onOpenDocument(document.id)} aria-controls="canvas-panel-artifact">
+                <FileText size={16} aria-hidden/><strong title={document.title}>{document.title}</strong>
+                <span>{locale === "zh" ? "在画布中打开" : "Open in Canvas"}</span><PanelRightOpen size={15} aria-hidden/>
+              </button>)}
+              onCopy={onCopy}
+              interaction={turn.runId && questionRecords(turn.events, turn.status).filter(record => !canvasQuestions?.includes(record.id)).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
+                source={receiptSource(record, turn.events, threadId, turn.runId)}
+                draftScope={threadId && turn.runId ? { workspaceId, threadId, runId: turn.runId } : null} onAnswer={(answer, skip, reply) => onAnswer(turn.runId!, record.id, answer, skip, reply)} />)}
+            />
+          </SentCitationContext.Provider>
           {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&
             <RewriteReview key={turn.runId} runId={turn.runId} workspaceId={workspaceId} threadId={threadId}
               reference={rewrite} replacement={turn.assistantText} onApplied={onRewriteApplied} onOpenDocument={onOpenDocument} />}
