@@ -480,6 +480,24 @@ are excluded. The highlight layer leaves the original Markdown, links and
 quote offsets intact. Unsupported, very long or dissimilar replies remain
 readable side by side without word highlights.
 
+The change navigator pairs edit ranges in the rendered text with a bounded
+Myers alignment. Its limits are 32,768 UTF-16 units across the two replies
+and 256 token edits after shared edges are removed. A single insertion or
+deletion between matching edges needs no alignment search. At least 40% of
+the longer normalized text must match. Changes to citation numbers alone
+do not create a text change. The comparison makes no claim that matching
+words have the same source or meaning.
+
+Each stop tracks literal DOM ranges in both panes. Only a single eligible
+Markdown block per changed side can become a suggested passage. Studio
+converts its exact source offsets to Unicode code points and rechecks each
+passage against its own saved message before adding anything to the draft.
+A missing side of an insertion or deletion provides a scroll target only.
+The shortcut never quotes a neighbour. Ambiguous or oversized blocks retain
+manual selection. Changing stops or closing the comparison cancels pending
+verification. Compact previews compare the saved excerpts locally and leave
+the submitted pointers untouched.
+
 On narrow screens, both panes stay mounted so each retains its scroll position.
 Horizontal swipes switch panes unless a text selection, interactive control or
 horizontal scroller owns the gesture. Tabs remain available for keyboard users.

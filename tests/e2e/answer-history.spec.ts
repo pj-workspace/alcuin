@@ -197,6 +197,12 @@ test("compare an earlier reply with the latest after reload and quote both witho
   await highlights.click();
   await expect.poll(marks).toEqual([null, null]);
   await highlights.click();
+  const changeCount = button(dialog, zh ? "1 处变化" : "1 change");
+  await changeCount.click();
+  await expect(dialog.locator("[data-current-change]")).toContainText([claim(first), claim(latest)]);
+  await expect(button(dialog, zh ? "引用这两段" : "Quote both passages")).toBeVisible();
+  await changeCount.click();
+  await expect(dialog.locator("[data-current-change]")).toHaveCount(0);
   if (isMobile) {
     await expect(dialog.getByRole("tab", { name: laterName })).toHaveAttribute("aria-selected", "true");
     await dialog.getByRole("tab", { name: earlierName }).click();
@@ -229,6 +235,7 @@ test("compare an earlier reply with the latest after reload and quote both witho
   });
   await expect(page.locator("section[data-draft-key] blockquote")).toHaveText(excerpts);
   await expect(page.locator("section[data-draft-key] summary strong")).toHaveText([earlierName, laterName]);
+  await expect(page.locator("section[data-draft-key] summary mark")).toHaveText(zh ? ["研发", "设计"] : ["engineering", "design"]);
   expect(posts()).toBe(3);
   const { body, run: comparison } = await submit(send);
   expect(body.input).toBe(draft);

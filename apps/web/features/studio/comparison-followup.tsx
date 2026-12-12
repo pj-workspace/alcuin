@@ -1,11 +1,12 @@
 "use client";
 
 import { Quote, TextSelect } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/shared/lib/i18n";
 import { ReplyQuoteContext } from "./reply-quote-context";
 import { ReplyQuotePicker, replyQuoteLimit } from "./reply-quote-picker";
+import { changePassage, type RenderedChange } from "./reply-change-ranges";
 import styles from "./comparison-followup.module.css";
 
 type Reply = { runId: string; text: string };
@@ -24,12 +25,22 @@ function fits(text: string) {
     (text.length <= replyQuoteLimit * 2 && Array.from(text).length <= replyQuoteLimit);
 }
 
-export function ComparisonFollowup({ original, revised, closing, onAdded, fromAnswers }: {
+export function ComparisonFollowup({ original, revised, closing, onAdded, fromAnswers, change }: {
   original: Reply; revised: Reply; closing: boolean; onAdded(): void; fromAnswers: boolean;
+  change?: RenderedChange;
 }) {
   const zh = useI18n().locale === "zh";
   const actions = useContext(ReplyQuoteContext);
-  const canQuoteBoth = fits(original.text) && fits(revised.text);
+  const selected = useMemo(() => {
+    if (!change) return;
+    const left = changePassage(change.before, original.text, replyQuoteLimit);
+    const right = changePassage(change.after, revised.text, replyQuoteLimit);
+    // A replacement needs two verified passages. Only an actual deletion
+    // or insertion may stage a single excerpt.
+    if ((!left && change.before.text) || (!right && change.after.text) || (!left && !right)) return;
+    return { left, right };
+  }, [change, original.text, revised.text]);
+  const canQuote = change ? !!selected : fits(original.text) && fits(revised.text);
   const [step, setStep] = useState<"original" | "revised" | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -40,13 +51,14 @@ export function ComparisonFollowup({ original, revised, closing, onAdded, fromAn
   // Cancel on the first frame of the exit, before the dialog is unmounted.
   useLayoutEffect(() => () => request.current?.abort(), [closing, original.runId, revised.runId]);
   if (!actions) return null;
-  const { threadId, addBoth } = actions;
+  const { threadId, add, addBoth } = actions;
 
-  async function verify(left?: Selection, right?: Selection) {
+  async function verify(one: ReturnType<typeof passage>, two?: ReturnType<typeof passage>) {
     const controller = new AbortController();
     request.current = controller;
     try {
-      await addBoth(passage(threadId, original, left), passage(threadId, revised, right), controller.signal);
+      if (two) await addBoth(one, two, controller.signal);
+      else await add(one.pointer, one.expected, controller.signal);
       controller.signal.throwIfAborted();
     } finally {
       controller.abort();
@@ -54,12 +66,19 @@ export function ComparisonFollowup({ original, revised, closing, onAdded, fromAn
     }
   }
 
-  async function quoteBoth() {
-    if (request.current || closing) return;
+  const single = selected && (!selected.left ? "added" : !selected.right ? "removed" : undefined);
+  const label = single === "added" ? (zh ? "引用新增段落" : "Quote addition")
+    : single === "removed" ? (zh ? "引用删去的段落" : "Quote removal")
+    : selected ? (zh ? "引用这两段" : "Quote both passages")
+    : zh ? (fromAnswers ? "引用两条回复" : "引用两条回答") : "Quote both replies";
+  async function quote() {
+    if (request.current || closing || !canQuote) return;
     setError("");
     setPending(true);
     try {
-      await verify();
+      if (selected?.right && !selected.left) await verify(passage(threadId, revised, selected.right));
+      else if (selected?.left && !selected.right) await verify(passage(threadId, original, selected.left));
+      else await verify(passage(threadId, original, selected?.left), passage(threadId, revised, selected?.right));
       onAdded();
     } catch (reason) {
       setPending(false);
@@ -69,22 +88,25 @@ export function ComparisonFollowup({ original, revised, closing, onAdded, fromAn
 
   return <footer className={styles.actions} aria-busy={pending}>
     {error && <p role="alert">{error}</p>}
-    {!canQuoteBoth && <span>{zh ? "每条回答最多引用 1,200 字" : "Up to 1,200 characters per reply"}</span>}
+    {!canQuote && <span>{change ? (zh ? "请手动选取原文" : "Select the original text manually")
+      : zh ? "每条回答最多引用 1,200 字" : "Up to 1,200 characters per reply"}</span>}
     <button ref={choose} type="button" aria-haspopup="dialog" disabled={closing || pending}
-      className={canQuoteBoth ? undefined : styles.primary}
+      className={canQuote ? undefined : styles.primary}
       onClick={() => { first.current = undefined; setError(""); setStep("original"); }}>
-      <TextSelect size={16} aria-hidden />{zh ? "分别选取片段" : "Select passages"}
+      <TextSelect size={16} aria-hidden />{selected && !single ? (zh ? "调整片段" : "Adjust passages") : (zh ? "分别选取片段" : "Select passages")}
     </button>
-    {canQuoteBoth && <button type="button" className={styles.primary} disabled={closing || pending} onClick={quoteBoth}>
+    {canQuote && <button type="button" className={styles.primary} disabled={closing || pending} onClick={quote}>
       {pending ? <span className={styles.busy} aria-hidden /> : <Quote size={15} aria-hidden />}
-      {pending ? (zh ? "核对原文中…" : "Verifying…") : zh ? (fromAnswers ? "引用两条回复" : "引用两条回答") : "Quote both replies"}
+      {pending ? (zh ? "核对原文中…" : "Verifying…") : label}
     </button>}
     {step && createPortal(<ReplyQuotePicker key={step} step={step} fromAnswers={fromAnswers}
+      initialRange={!single ? (step === "original" ? selected?.left : selected?.right) : undefined}
       text={step === "original" ? original.text : revised.text}
       onAbort={() => request.current?.abort()}
       onConfirm={async range => {
         if (step === "original") first.current = range;
-        else await verify(first.current, range);
+        else if (first.current) await verify(passage(threadId, original, first.current), passage(threadId, revised, range));
+        else throw new Error(zh ? "请重新选择第一段原文。" : "Select the first passage again.");
       }}
       onFinish={added => {
         if (added && step === "original") { setStep("revised"); return; }

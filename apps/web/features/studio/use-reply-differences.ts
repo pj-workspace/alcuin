@@ -1,55 +1,35 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { preinit } from "react-dom";
-import { markdownQuoteRanges } from "@/shared/lib/markdown-dom-range";
-import { compareRewrite } from "./artifacts/rewrite-diff";
+import { replyChanges, type RenderedChange } from "./reply-change-ranges";
 
-// Use only literal Markdown runs, including those in the inactive mobile pane.
-// Generated controls and citation numbers have no verified source range.
-function readable(root: Element, content: string) {
-  const ranges = markdownQuoteRanges(root, content, 0, content.length);
-  let text = "";
-  let previous: Element | null = null;
-  const spans = ranges.map(range => {
-    const block = range.startContainer.parentElement!.closest("[data-source-start]");
-    if (previous && previous !== block) text += "\n";
-    previous = block;
-    const start = text.length;
-    text += range.toString();
-    return { range, start, end: text.length };
-  });
-  return { text, spans };
-}
+const names = ["alcuin-reply-before", "alcuin-reply-after", "alcuin-reply-current"];
 
-function changedRanges({ spans }: ReturnType<typeof readable>, runs: { text: string; changed: boolean }[]) {
-  const result: Range[] = [];
-  let offset = 0, index = 0;
-  for (const run of runs) {
-    const from = offset;
-    offset += run.text.length;
-    if (!run.changed || !run.text.trim()) continue;
-    while (index < spans.length && spans[index].end <= from) index++;
-    for (let i = index; i < spans.length && spans[i].start < offset; i++) {
-      const { range, start, end } = spans[i];
-      const begin = Math.max(from, start);
-      const slice = run.text.slice(begin - from, Math.min(offset, end) - from);
-      if (!slice.trim()) continue;
-      const part = range.cloneRange();
-      part.setStart(range.startContainer, begin - start + slice.length - slice.trimStart().length);
-      part.setEnd(range.endContainer, begin - start + slice.trimEnd().length);
-      result.push(part);
-    }
+function centerChange(anchor: Range | undefined) {
+  const scroller = anchor?.startContainer.parentElement?.closest<HTMLElement>("[data-comparison-reading]");
+  if (!anchor || !scroller) return;
+  const target = anchor.getBoundingClientRect();
+  const frame = scroller.getBoundingClientRect();
+  const offset = Math.max(0, (frame.height - Math.min(frame.height, target.height)) * .42);
+  const top = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + target.top - frame.top - offset));
+  const distance = top - scroller.scrollTop;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Avoid flying through pages of text on a long jump.
+  const jump = Math.abs(distance) > frame.height;
+  scroller.scrollTo({ top, behavior: reduce || jump ? "instant" : "smooth" });
+  if (jump && !reduce) {
+    scroller.animate([{ opacity: .55, translate: "0 " + Math.sign(distance) * 5 + "px" }, { opacity: 1, translate: "0 0" }],
+      { duration: 180, easing: "ease-out" });
   }
-  return result;
 }
-
-const names = ["alcuin-reply-before", "alcuin-reply-after"];
 
 export function useReplyDifferences(pair: RefObject<HTMLDivElement | null>, original: string, revised: string) {
   preinit("/message-search-highlight.css", { as: "style", precedence: "search" });
-  const [marks, setMarks] = useState<Highlight[]>([]);
+  const [changes, setChanges] = useState<RenderedChange[]>([]);
   const [enabled, setEnabled] = useState(true);
+  const [index, setIndex] = useState(-1);
+  const active = enabled ? changes[index] : undefined;
 
   useEffect(() => {
     const roots = pair.current?.querySelectorAll(":scope > section > div > .citation-response > .markdown-content");
@@ -60,11 +40,7 @@ export function useReplyDifferences(pair: RefObject<HTMLDivElement | null>, orig
     function refresh() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const before = readable(left, original);
-        const after = readable(right, revised);
-        const diff = before.text.trim() && after.text.trim() && compareRewrite(before.text, after.text);
-        const ranges = diff ? [changedRanges(before, diff.original), changedRanges(after, diff.suggested)] : [];
-        setMarks(ranges.some(side => side.length) ? ranges.map(side => new Highlight(...side)) : []);
+        setChanges(replyChanges(left, right, original, revised));
       });
     }
     // A source resolving can replace an ordinary link with a citation button.
@@ -74,17 +50,39 @@ export function useReplyDifferences(pair: RefObject<HTMLDivElement | null>, orig
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      setMarks([]);
+      setChanges([]);
+      setIndex(-1);
     };
   }, [pair, original, revised]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !changes.length) return;
+    const marks = [new Highlight(...changes.flatMap(change => change.before.ranges)),
+      new Highlight(...changes.flatMap(change => change.after.ranges))];
     marks.forEach((mark, i) => CSS.highlights.set(names[i], mark));
     return () => marks.forEach((mark, i) => {
       if (CSS.highlights.get(names[i]) === mark) CSS.highlights.delete(names[i]);
     });
-  }, [marks, enabled]);
+  }, [changes, enabled]);
 
-  return { available: marks.length > 0, enabled, toggle: () => setEnabled(value => !value) };
+  useLayoutEffect(() => {
+    if (!active) return;
+    const mark = new Highlight(...active.before.ranges, ...active.after.ranges);
+    mark.priority = 1;
+    CSS.highlights.set(names[2], mark);
+    for (const side of [active.before, active.after]) {
+      side.block?.setAttribute("data-current-change", "");
+      centerChange(side.anchor);
+    }
+    return () => {
+      if (CSS.highlights.get(names[2]) === mark) CSS.highlights.delete(names[2]);
+      for (const side of [active.before, active.after]) side.block?.removeAttribute("data-current-change");
+    };
+  }, [active]);
+
+  return {
+    changes, enabled, active, index, setIndex,
+    toggle() { setEnabled(value => !value); setIndex(-1); },
+    revisit(side: number) { centerChange(side ? active?.after.anchor : active?.before.anchor); },
+  };
 }

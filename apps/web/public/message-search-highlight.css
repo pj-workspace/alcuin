@@ -11,3 +11,7 @@
 ::highlight(alcuin-reply-after) {
   background-color: color-mix(in srgb, var(--success) 30%, transparent);
 }
+
+::highlight(alcuin-reply-current) {
+  text-decoration: underline solid var(--ultramarine) 2px;
+}

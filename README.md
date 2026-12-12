@@ -10,6 +10,8 @@ To get another take in the same conversation, choose **More → Try another mode
 
 On a phone, swipe between the two replies or tap their tabs. Each keeps its own reading position. Choose **Quote both replies** to bring both into your draft, or **Select passages** to pick a section from each. For replies longer than 1,200 characters, select a passage instead of quoting the whole reply. Studio checks both excerpts before adding either one. You can review the pair and edit your question before sending.
 
+For similar replies, select the change count above the comparison. **Next change** and **Previous change** move both replies to the same edit. Tap either word in the change summary to see it in context. You can quote both passages or adjust the selection first. For an addition or removal, the shortcut quotes only the passage that exists. Check the numbered sources in each reply to see what supports it.
+
 To try a different direction, open **More → Branch from here** under a completed chat reply. The new chat can use the earlier conversation through that reply. Expand **Earlier messages** to see the text it received or jump to the original message and its sources. Choose **Back to branch** to return to your draft. You can continue either chat independently.
 
 To keep a dedicated assistant, choose **Workspace tools → Assistants → New assistant**. Give it a name, add any working preferences, then choose **Save and start chatting**. The directory also offers customization for knowledge and permissions. A fresh workspace prepares its own private assistant automatically. Running a conversation uses the saved configuration and requires no publishing step.

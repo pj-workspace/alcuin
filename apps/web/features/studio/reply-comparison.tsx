@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowUpRight, Columns2, Highlighter, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown, ChevronUp, Columns2, Highlighter, X } from "lucide-react";
 import Link from "next/link";
 import { useContext, useId, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -53,6 +53,16 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
   const pair = useRef<HTMLDivElement>(null);
   useComparisonSwipe(pair, selected, setSelected);
   const differences = useReplyDifferences(pair, original.assistantText, revised.assistantText);
+  const { active, changes, index } = differences;
+  const count = changes.length;
+  const changeLabel = zh ? `${count} 处变化` : count === 1 ? "1 change" : `${count} changes`;
+  function locate(position: number) {
+    const change = changes[position];
+    if (!change) return;
+    if (!change.before.text) setSelected(1);
+    if (!change.after.text) setSelected(0);
+    differences.setIndex(position);
+  }
   const quote = useContext(ReplyQuoteContext);
   const citation = useContext(CitationFollowupContext);
   const labels = replyPairLabels(!!clarification, zh);
@@ -86,13 +96,44 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
           : <Columns2 size={19} aria-hidden />}
         <h2 id={id}>{title}</h2>
         {identical && <span>{zh ? "两次回答的正文相同" : "Both replies have the same text"}</span>}
-        {differences.available && <button type="button" className={styles.highlight}
-          aria-label={highlight} title={highlight} aria-pressed={differences.enabled} onClick={differences.toggle}>
-          <Highlighter size={16} aria-hidden /><span>{highlight}</span>
-        </button>}
+        {count > 0 && <div className={styles.tools}>
+          {differences.enabled && <button type="button" className={styles.count} aria-expanded={!!active}
+            onClick={() => active ? differences.setIndex(-1) : locate(0)}>
+            {changeLabel}<ChevronDown size={14} aria-hidden />
+          </button>}
+          <button type="button" className={styles.highlight}
+            aria-label={highlight} title={highlight} aria-pressed={differences.enabled} onClick={differences.toggle}>
+            <Highlighter size={16} aria-hidden />
+          </button>
+        </div>}
         <button type="button" onClick={close} aria-label={zh ? "关闭对比" : "Close comparison"}><X size={19} aria-hidden /></button>
       </header>
       {clarification && <p className={styles.prompt} dir="auto">{clarification.question}</p>}
+      {active && <div className={styles.navigation} role="group" aria-label={zh ? "逐处查看" : "Review changes"}>
+        <div className={styles.delta} key={index}>
+          {(!active.before.text || !active.after.text) &&
+            <span>{active.before.text ? (zh ? "删去" : "Removed") : (zh ? "新增" : "Added")}</span>}
+          {[active.before, active.after].map(({ text }, side) => text && <button type="button" key={side}
+            title={text} aria-label={labels[side] + " · " + text}
+            onClick={() => { setSelected(side); differences.revisit(side); }}>
+            {side ? <ins dir="auto">{text}</ins> : <del dir="auto">{text}</del>}
+          </button>)}
+          {active.before.text && active.after.text && <ArrowRight size={15} aria-hidden />}
+        </div>
+        <span className={styles.position} aria-live="polite" aria-atomic="true">
+          {index + 1} / {count}
+          <span className="visually-hidden">{active.before.text && labels[0] + " " + active.before.text}
+            {" "}{active.after.text && labels[1] + " " + active.after.text}</span>
+        </span>
+        {count > 1 && <>
+          <button type="button" aria-label={zh ? "上一处变化" : "Previous change"} onClick={() => locate((index + count - 1) % count)}>
+            <ChevronUp size={17} aria-hidden />
+          </button>
+          <button type="button" aria-label={zh ? "下一处变化" : "Next change"} onClick={() => locate((index + 1) % count)}>
+            <ChevronDown size={17} aria-hidden />
+          </button>
+        </>}
+      </div>}
       <div className={styles.tabs} ref={tabs} role="tablist" aria-label={title} data-selected={selected}>
         {labels.map((label, index) => <button key={index} type="button" role="tab"
           aria-selected={selected === index} aria-controls={id + "-pane-" + index}
@@ -117,7 +158,8 @@ export function ComparisonDialog({ original, revised, trigger, title, threadId, 
         </CitationNavigationContext.Provider>
       </div>
       {quote?.threadId === threadId && original.runId && revised.runId &&
-        <ComparisonFollowup key={original.runId + "/" + revised.runId} closing={closing}
+        <ComparisonFollowup key={original.runId + "/" + revised.runId + "/" + (active ? index : -1)} closing={closing}
+          change={active}
           fromAnswers={!!clarification}
           original={{ runId: original.runId, text: original.assistantText }}
           revised={{ runId: revised.runId, text: revised.assistantText }}
@@ -154,7 +196,7 @@ function ReplyPane({ turn, threadId, runId, label, selected, id, onCopy, clarifi
       <Link href={{ pathname: "/studio", query: { thread: threadId, run: runId, speaker: "assistant" } }}
         scroll={false} aria-label={jump} title={jump}><ArrowUpRight size={16} aria-hidden /></Link>
     </header>
-    <div className={styles.reading} tabIndex={0} aria-label={label}>
+    <div className={styles.reading} data-comparison-reading="" tabIndex={0} aria-label={label}>
       {clarification && <span className={styles.speaker}>{zh ? "你的回答" : "Your answer"}</span>}
       <p className={styles.question} dir="auto">{clarification ?? turn.input}</p>
       {clarification && <span className={styles.speaker}>{zh ? "AI 回复" : "AI reply"}</span>}

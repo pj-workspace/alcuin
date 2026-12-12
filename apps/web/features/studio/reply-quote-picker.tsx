@@ -51,7 +51,7 @@ export function ReplyQuotePicker({ text, sources, initialRange, onConfirm, onAbo
   const rangeEnd = initialRange?.end;
   const initial = useMemo(() => {
     // Pair selection never pre-accepts a clipped prefix of a long reply.
-    if ((step || (taskStep && rangeStart === undefined)) && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
+    if ((step || taskStep) && rangeStart === undefined && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
     return initialSelection(source, rangeStart !== undefined && rangeEnd !== undefined
       ? { start: rangeStart, end: rangeEnd } : undefined);
   }, [source, rangeStart, rangeEnd, step, taskStep]);

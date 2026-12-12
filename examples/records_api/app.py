@@ -49,6 +49,7 @@ async def release_provider_gate(gate_id: str) -> dict[str, bool]:
 # Record only tagged browser-test cases, so concurrently running cases can
 # check the exact outbound keywords without collecting ordinary searches.
 web_lookup_cases: dict[str, list[str]] = {}
+ARCHIVE_HOURS = "The City Archives reading room opens at 10 am on Saturdays."
 
 
 @app.get("/_test/web-lookups/{case_id}", include_in_schema=False)
@@ -75,7 +76,7 @@ def search_fixture(q: str = Query(min_length=1), format: str = "json") -> dict:
             "results": [{
                 "title": "City Archives visiting hours",
                 "url": "https://archive.example.org/visiting-hours",
-                "content": "The City Archives reading room opens at 10 am on Saturdays.",
+                "content": ARCHIVE_HOURS,
                 "engine": "e2e-fixture",
             }],
         }
@@ -202,6 +203,92 @@ def audience_reply(messages: list[dict[str, Any]], marker: str) -> str:
     return "No updated audience answer reached the model."
 
 
+VISIT_PLANS = {
+    "请写一份市档案馆周六查阅指南，建议在南门集合。": ("zh", "original"),
+    "请写一份市档案馆周六查阅指南，建议在北门集合，结束后交给组长。": ("zh", "revised"),
+    "请写一份市档案馆周六查阅指南，建议在南门集合，省略备份提醒。": ("zh", "short"),
+    "Plan a Saturday visit to the City Archives. Meet at the south gate.": ("en", "original"),
+    "Plan a Saturday visit to the City Archives. Meet at the north gate and deliver notes to the team lead.": ("en", "revised"),
+    "Plan a Saturday visit to the City Archives. Meet at the south gate and skip the backup reminder.": ("en", "short"),
+}
+
+
+def visit_plan(language: str, version: str, citation_id: str = "") -> str:
+    """Keep the two edits far apart so navigating between them requires scrolling."""
+    revised = version == "revised"
+    if language == "zh":
+        opening = "阅览室周六上午十点开放。"
+        closing = f"离馆前，请把查阅记录交给{'组长' if revised else '联络员'}。"
+        backup = "备份提醒：把允许留存的笔记另存一份，打开副本检查页码和图片是否齐全。"
+        paragraphs = [
+            f"📚 周六请在**{'北门' if revised else '南门'}**集合。",
+            "这次查阅的目标是弄清老街上的第一家邮局何时迁址。请带上已有的街区地图、旧照片和报刊线索。"
+            "碰面后先把资料摊开，找出大家说的是不是同一栋房子。街名改过、门牌重新编过，都可能让两处地址看起来像同一个地方。",
+            "### 出发前先列一张线索表",
+            "在纸上分出四栏，依次记下年份、原文中的地址、资料出处和待核实的问题。每条线索只占一行。"
+            "如果照片背面只有手写的街名，就把这几个字照抄下来，年份先留空。这样查到新材料时，还能看出哪些细节来自照片本身。",
+            "把手头的日期按先后排好。找到最后一次出现旧址的记录，再找第一次出现新址的记录。"
+            "两者之间的时间就是这次优先查找的范围。如果暂时只有一边的日期，先从相邻年份的城市名录入手，逐年往前或往后查。",
+            "### 进馆后分头查目录",
+            "一人查邮政部门留下的迁址通告和营业记录，一人查街区地图与门牌对照表。"
+            "第三人可以翻阅同期报纸的本地消息和分类广告。人手有限时，优先查带有明确生效日期的通告，再用地图确认位置。",
+            "检索时先用邮局当年的全称，再分别尝试旧街名、附近地标和分局简称。"
+            "每换一次关键词，就在表里记下查过的目录和年份。遇到同名分局时，核对所属街区和上级机构，避免把别处的迁址消息抄进来。",
+            "看到合适的条目，先记完整档号，再抄题名、起止时间和卷内目录上的页码。"
+            "如果一卷里有好几次搬迁，给每次搬迁单独留一行。申请调阅前请先询问工作人员，当天能看哪些材料、哪些需要另约时间。",
+            "### 把地图和文字放在一起看",
+            "先在两张地图上各找出一处容易辨认的路口和一座桥，按这两个位置对齐街道走向。"
+            "留意图上的指北针和比例尺。老地图有时把主要街道横放在纸面上，直接按纸面左右判断方向，容易把街道两侧弄反。",
+            "在自己的草图上标出旧址和疑似新址，旁边写上对应的地图年份和图幅编号。"
+            "如果两个门牌落在同一栋建筑上，回到门牌对照表，看看那一年是否统一换号。先把换号的可能性查清，再判断邮局有没有搬过。",
+            "### 记录每条材料能说明什么",
+            "读到通告时，把落款日期、见报日期和开始在新址办公的日期分开记。"
+            "例如，周一见报的通告可能写着下周才开始营业。摘录时请连同表示时间的短语一起抄下，保留原文中的“拟”“暂定”等字样。",
+            "遇到一封寄自旧址的信件，分别记录信封上的印刷地址、邮戳和信内日期。"
+            "旧信封可能在搬迁后继续使用。把它作为继续查找的线索，同时去查同一时期的营业公告，看看当时接待顾客的地点写在哪里。",
+            "如获准拍摄，先拍卷宗封面和目录，再按页码拍正文。每拍完一组，放大看一眼最小的字，确认折缝附近的日期也清楚。"
+            "只能手抄时，用引号标出原话，把自己的判断放在下一行，并在页边注明档号。",
+            "### 离馆前一起核对",
+            "请每人挑出一条最有把握的证据，交给另一位同伴按记录反查。"
+            "能从笔记找到原卷、翻到对应页、读出同一句话，这条记录才算完整。若只记了报纸名称，请趁资料还在手边补齐日期、版次和栏目。",
+            "把已经证实的日期写在时间线上，仍有疑问的地方用铅笔圈出。若通告与实际营业记录相差几天，两项都保留，"
+            "注明各自描述的事情。最后列出下次要调阅的卷宗和具体问题，方便接手的人直接从未查清的地方继续。",
+        ]
+    else:
+        opening = ARCHIVE_HOURS
+        closing = f"Before leaving, hand your notes to the {'team lead' if revised else 'coordinator'}."
+        backup = "Backup reminder: Save a second copy of the notes you may keep. Open it to check the page numbers and images."
+        paragraphs = [
+            f"📚 Meet at the **{'north' if revised else 'south'} gate** on Saturday.",
+            "Our goal is to find out when the first post office on the old high street moved. Bring any maps, photographs "
+            "and newspaper clippings you already have. Check that everyone has the same building in mind.",
+            "### Prepare a timeline",
+            "Make a table with one row per clue. Record the year, the address as printed, the source and any open questions. "
+            "If a photograph has only a street name on the back, copy the name and leave the date blank.",
+            "Find the last mention of the old address and the first mention of the new one. Start with the years in between. "
+            "If you have only one date, work through the city directories a year at a time.",
+            "### Divide the search",
+            "Have one person look for postal notices and another check street maps and house numbers. A third reader can "
+            "search local newspapers. Try the original branch name, its abbreviation and the former street name.",
+            "Write down the full catalogue number, title and page range before requesting a file. Ask which items are "
+            "available today and which need a separate appointment.",
+            "### Check the location",
+            "Locate a bridge and a crossroads on both maps. Use them to align the streets, then mark the two addresses "
+            "on your own sketch. A change in house numbers could explain why the same building has two addresses.",
+            "### Verify the dates",
+            "Keep the date of a notice separate from the day it appeared in print and the day the new office opened. "
+            "Copy the words around each date so the next reader can tell whether the move was still a proposal.",
+            "### Review the notes together",
+            "Swap notes with a partner. Try to find the original passage using only their notes. Fill in missing page "
+            "numbers and issue dates while the material is still on the desk.",
+        ]
+    if version != "short":
+        paragraphs.append(backup)
+    if citation_id:
+        closing = f"{opening} [[cite:{citation_id}]] {closing}"
+    return "\n\n".join([*paragraphs, closing])
+
+
 def provider_final_text(messages: list[dict[str, Any]]) -> str:
     last_user = next((str(message.get("content") or "") for message in reversed(messages) if message.get("role") == "user"), "")
     if CURRENT_ANSWER in last_user:
@@ -255,13 +342,19 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     for outcome, answer in PUBLIC_LOOKUP_OUTCOMES.items():
         if outcome in last_user:
             return answer
+    # Revision excerpts and selected messages can contain the original prompt.
+    plan = VISIT_PLANS.get(last_user.partition("\n")[0])
     _, lookup, result = last_user.rpartition(PUBLIC_LOOKUP_HEADER)
     if lookup:
         envelope, _ = json.JSONDecoder().raw_decode(result)
         for row in envelope.get("evidence", []):
             if row.get("snippet") and re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id"))):
+                if plan and row["snippet"] == ARCHIVE_HOURS:
+                    return visit_plan(*plan, row["citation_id"])
                 return f"{row['snippet']} [[cite:{row['citation_id']}]]"
         return "I could not verify the visiting hours from the requested lookup."
+    if plan:
+        return visit_plan(*plan)
     reading_room_question = "我应该几点到服务台？" in last_user or "When should I arrive at the desk?" in last_user
     if "请帮我看看这份开放安排。" in last_user and "周五下午两点开放。" in last_user:
         return "阅读室周五下午两点开放，请提前十分钟到服务台登记。"

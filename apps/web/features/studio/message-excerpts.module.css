@@ -32,6 +32,18 @@
 .chevron { color: var(--muted); }
 .excerpt[open] .chevron { transform: rotate(90deg); }
 .preview { grid-column: 2 / -1; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.contrast { display: flex; align-items: baseline; white-space: pre; }
+.contrast > * { overflow: hidden; text-overflow: ellipsis; }
+.contrast > span:first-child { direction: rtl; text-align: left; }
+.contrast > span:last-child { flex-shrink: 2; }
+.contrast > span:last-child:has(mark) { flex-shrink: .5; }
+.contrast > mark { flex: none; max-width: 65%; }
+.contrast mark {
+  font-weight: 560;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--ink);
+}
+.excerpt[data-reply="new"] mark { background: color-mix(in srgb, var(--success) 20%, transparent); }
 .excerpt[open] .preview { display: none; }
 .excerpt blockquote { margin: 4px 0 4px 21px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; user-select: text; }
 .excerpt a { display: inline-flex; align-items: center; min-height: 36px; padding-inline: 6px; font-size: 13px; color: var(--ultramarine); }

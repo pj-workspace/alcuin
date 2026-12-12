@@ -23,7 +23,7 @@ import { questionRecords } from "@/features/studio/questions/question-model";
 import { MessageArtifactReferences } from "@/features/studio/artifacts/artifact-reference";
 import { RewriteReview } from "@/features/studio/artifacts/rewrite-review";
 
-import { MessageExcerpt } from "./message-excerpts";
+import { MessageExcerpt, usePairedPreviews } from "./message-excerpts";
 import { messagePointerKey } from "./composer-draft-store";
 import { SavedCitationReferences } from "./citations/citation-followup";
 import { receiptSource } from "./citations/citation-model";
@@ -75,6 +75,7 @@ export const ConversationTurn = memo(function ConversationTurn({
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
+  const previews = usePairedPreviews(pairedRevision, turn.messageReferences?.[0], turn.messageReferences?.[1]);
   const context = turn.events.find(e => e.run_id === turn.runId && e.type === "context.assembled");
   const approvals = approvalRecords(turn.events, turn.status).filter(record => !canvasApprovals?.includes(record.id));
   const rewrite = turn.artifactReferences?.find(reference => reference.selection);
@@ -121,7 +122,8 @@ export const ConversationTurn = memo(function ConversationTurn({
                 fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
               <CornerLeftUp size={13} aria-hidden="true" />{locale === "zh" ? "查看上一条回复" : "View previous reply"}
             </Link>}
-            {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
+            {turn.messageReferences?.map((part, index) => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
+              pairedPreview={previews?.[index]}
               canRequote={turn.hasSavedMessageReferences && !turn.optimistic && turn.status === "completed"}
               returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} threadId={threadId} runId={turn.runId} />}

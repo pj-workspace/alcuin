@@ -14,9 +14,40 @@ import { QuotedPassage } from "./citations/quoted-passage";
 import { MessageSourceReader } from "./message-source-reader";
 import { useTaskQuote } from "./tasks/task-quote-context";
 import { useReplyPairLabels } from "./questions/answer-history-context";
+import { replyChangeSpans } from "./reply-change-spans";
 import styles from "./message-excerpts.module.css";
 
-export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, canRequote }: {
+// In a narrow tray a shared prefix can hide the only difference. Keep that
+// difference in view without modifying either stored excerpt.
+export function usePairedPreviews(pairedRevision?: string, first?: MessageReferencePart | null, second?: MessageReferencePart | null) {
+  return useMemo(() => {
+    if (!pairedRevision || !first || !second) return;
+    const reversed = first.run_id === pairedRevision;
+    const left = replyExcerptPreview(reversed ? second.excerpt : first.excerpt).replace(/\s+/gu, " ");
+    const right = replyExcerptPreview(reversed ? first.excerpt : second.excerpt).replace(/\s+/gu, " ");
+    const changes = replyChangeSpans(left, right);
+    function preview(text: string, side: "before" | "after") {
+      const [range, ...remaining] = changes.map(item => item[side]).filter(item => item.start < item.end);
+      if (!range) return text;
+      const suffix: ReactNode[] = [];
+      let end = range.end;
+      for (const next of remaining) {
+        suffix.push(text.slice(end, next.start), <mark key={next.start}>{text.slice(next.start, next.end)}</mark>);
+        end = next.end;
+      }
+      return <span className={styles.contrast}>
+        <span><bdi>{text.slice(0, range.start)}</bdi></span>
+        <mark>{text.slice(range.start, range.end)}</mark>
+        <span>{suffix}{text.slice(end)}</span>
+      </span>;
+    }
+    const result = [preview(left, "before"), preview(right, "after")];
+    return reversed ? result.reverse() : result;
+  }, [pairedRevision, first, second]);
+}
+
+export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, canRequote, pairedPreview }: {
+  pairedPreview?: ReactNode;
   pairedRevision?: string; draftAction?: ReactNode; part: MessageReferencePart; returnTo?: MessageReturnLocation; canRequote?: boolean;
 }) {
   const { locale } = useI18n();
@@ -24,7 +55,8 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
   const [expanded, setExpanded] = useState(false);
   const step = useTaskQuote(pairedRevision ? null : part);
   const origin = step?.origin;
-  const preview = useMemo(() => part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt, [part.role, part.excerpt]);
+  const preview = useMemo(() => pairedPreview ?? (part.role === "assistant" ? replyExcerptPreview(part.excerpt) : part.excerpt),
+    [part.role, part.excerpt, pairedPreview]);
   const labels = useReplyPairLabels(pairedRevision, zh);
   const speaker = labels ? labels[pairedRevision === part.run_id ? 1 : 0]
     : part.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant");
@@ -58,11 +90,15 @@ export function MessageExcerpt({ part, returnTo, draftAction, pairedRevision, ca
   </details>;
 }
 
-function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision, position }: {position: number; pairedRevision?: string; onReview: () => void; item: DraftMessageReference; draftKey: string; disabled: boolean}) {
+function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision, pairedPreview, position }: {
+  position: number; pairedRevision?: string; pairedPreview?: ReactNode; onReview: () => void;
+  item: DraftMessageReference; draftKey: string; disabled: boolean;
+}) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   return <div className={styles.draft}>
-    {item.snapshot ? <MessageExcerpt part={item.snapshot} pairedRevision={pairedRevision} draftAction={<button className={styles.review} type="button" data-review-key={messagePointerKey(item.pointer)} disabled={disabled} onClick={onReview}>{zh ? "核对原文" : "Review original"}</button>}/> :
+    {item.snapshot ? <MessageExcerpt part={item.snapshot} pairedRevision={pairedRevision} pairedPreview={pairedPreview}
+      draftAction={<button className={styles.review} type="button" data-review-key={messagePointerKey(item.pointer)} disabled={disabled} onClick={onReview}>{zh ? "核对原文" : "Review original"}</button>}/> :
       <DraftExcerptStatus item={item} draftKey={draftKey} disabled={disabled} position={position}/>}
     <button type="button" className={styles.remove} disabled={disabled} aria-label={zh ? `移除片段 ${position}` : `Remove excerpt ${position}`}
       title={zh ? "移除片段" : "Remove excerpt"} onClick={() => composerDrafts.removeMessages(draftKey, [item])}><X size={15} aria-hidden="true"/></button>
@@ -71,6 +107,7 @@ function DraftExcerpt({ item, draftKey, disabled, onReview, pairedRevision, posi
 
 export function DraftExcerpts({ items, draftKey, disabled, pairedRevision }: { pairedRevision?: string; items: DraftMessageReference[]; draftKey: string; disabled: boolean }) {
   const { locale } = useI18n();
+  const previews = usePairedPreviews(pairedRevision, items[0]?.snapshot, items[1]?.snapshot);
   const tray = useRef<HTMLElement>(null);
   const [review, setReview] = useState<{ key: string; item: DraftMessageReference } | null>(null);
   const active = review && review.key === draftKey && items.includes(review.item) && !disabled;
@@ -117,7 +154,8 @@ export function DraftExcerpts({ items, draftKey, disabled, pairedRevision }: { p
     });
   }, [draftKey]);
   return <section ref={tray} data-draft-key={draftKey} className={styles.tray} aria-label={locale === "zh" ? "所选消息片段" : "Selected message excerpts"}>
-    {items.map((item, index) => <DraftExcerpt position={index + 1} key={item.rowId} item={item} pairedRevision={pairedRevision} draftKey={draftKey} disabled={disabled} onReview={() => setReview({ key: draftKey, item })} />)}
+    {items.map((item, index) => <DraftExcerpt position={index + 1} key={item.rowId} item={item} pairedRevision={pairedRevision}
+      pairedPreview={previews?.[index]} draftKey={draftKey} disabled={disabled} onReview={() => setReview({ key: draftKey, item })} />)}
     {active && <MessageSourceReader item={review.item} items={items} pairedRevision={pairedRevision} draftKey={draftKey}
       onMove={item => setReview({ key: draftKey, item })} onClose={closeReader}/>}
   </section>;
