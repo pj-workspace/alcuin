@@ -600,3 +600,222 @@ def test_execute_task_command_atomically_replays_the_canonical_result(
             task["id"],
             {**command, "expected_status": None},
         )
+
+
+def test_withdraw_only_unassigned_guidance_and_replay_once(
+    store: PostgresStore,
+) -> None:
+    task = add_plan(store, create_task(store), count=1)
+    key = ("ws_demo", task["id"])
+    task = store.start_task(*key, expected_revision=task["revision"])
+    for kind in ("queue", "steer"):
+        task = store.intervene_task(
+            *key,
+            expected_revision=task["revision"],
+            kind=kind,
+            content=f"Adjust {kind}",
+        )
+    first, second = task["interventions"]
+    assert first["target_step_id"] is None
+    withdraw = {
+        "command": "withdraw",
+        "idempotency_key": "withdraw-1",
+        "expected_revision": task["revision"],
+        "intervention_id": first["id"],
+    }
+    with pytest.raises(TaskRevisionConflict):
+        store.execute_task_command(*key, {**withdraw, "expected_revision": 1})
+    with pytest.raises(RepositoryConflict):
+        store.execute_task_command(
+            *key, {**withdraw, "intervention_id": "tint_unknown"}
+        )
+    task = store.execute_task_command(*key, withdraw)
+    assert store.execute_task_command(*key, withdraw) == task
+    assert task["interventions"][0]["reason"] == "withdrawn"
+    assert task["interventions"][0]["status"] == "rejected"
+    assert task["pending_intervention"] == second
+    events = store.list_task_events(*key)
+    assert [
+        event["payload"]
+        for event in events
+        if event["type"] == "task.intervention.rejected"
+    ] == [{"intervention_id": first["id"], "kind": "queue", "reason": "withdrawn"}]
+    step_id = task["current_step_id"]
+    task = store.start_task_step(*key, step_id, expected_revision=task["revision"])
+    with pytest.raises(RepositoryConflict):
+        store.apply_task_intervention(
+            *key, first["id"], expected_revision=task["revision"]
+        )
+    task = store.complete_task_step(
+        *key, step_id, expected_revision=task["revision"], output={"summary": "Done"}
+    )
+    task = store.complete_task(
+        *key, expected_revision=task["revision"], result={"summary": "Done"}
+    )
+    assert task["pending_intervention"]["target_step_id"] == task["current_step_id"]
+    assert task["current_step_id"] is not None
+    with pytest.raises(RepositoryConflict, match="already assigned"):
+        store.execute_task_command(
+            *key,
+            {
+                **withdraw,
+                "idempotency_key": "withdraw-2",
+                "expected_revision": task["revision"],
+                "intervention_id": second["id"],
+            },
+        )
+
+
+def test_replacing_a_plan_retires_only_its_reserved_continuation(store: PostgresStore) -> None:
+    task = add_plan(store, create_task(store), count=1)
+    key = ("ws_demo", task["id"])
+    task = store.start_task(*key, expected_revision=task["revision"])
+    step_id = task["current_step_id"]
+    task = store.start_task_step(*key, step_id, expected_revision=task["revision"])
+    for note in ("Old plan", "Next", "Later"):
+        task = store.intervene_task(
+            *key, expected_revision=task["revision"], kind="queue", content=note
+        )
+    task = store.complete_task_step(
+        *key, step_id, expected_revision=task["revision"], output={"summary": "Done"}
+    )
+    task = store.complete_task(
+        *key, expected_revision=task["revision"], result={"summary": "Done"}
+    )
+    reserved_id = task["current_step_id"]
+    task = store.request_task_pause(*key, expected_revision=task["revision"])
+    task = store.mark_task_paused(*key, expected_revision=task["revision"])
+    task = add_plan(store, task)
+    retired, queued, later = task["interventions"]
+    assert retired["target_step_id"] == reserved_id
+    assert retired["status"] == "rejected" and retired["reason"] == "plan_replaced"
+    assert queued == task["pending_intervention"]
+    assert queued["target_step_id"] is None
+    task = store.resume_task(*key, expected_revision=task["revision"])
+    task = store.start_task_step(
+        *key, task["current_step_id"], expected_revision=task["revision"]
+    )
+    task = store.apply_task_intervention(
+        *key, queued["id"], expected_revision=task["revision"]
+    )
+    with pytest.raises(RepositoryConflict, match="already received"):
+        store.apply_task_intervention(*key, later["id"], expected_revision=task["revision"])
+
+
+def test_guidance_receipt_follows_receiving_attempt_and_link(
+    store: PostgresStore,
+) -> None:
+    task = add_plan(store, create_task(store))
+    key = ("ws_demo", task["id"])
+    task = store.start_task(*key, expected_revision=task["revision"])
+    original = task["current_step_id"]
+    task = store.start_task_step(*key, original, expected_revision=task["revision"])
+    task = store.intervene_task(
+        *key,
+        expected_revision=task["revision"],
+        kind="steer",
+        content="Review changes",
+        payload={"target_run_id": "untrusted", "target_step_id": original},
+    )
+    pending = task["pending_intervention"]
+    assert pending["target_run_id"] is pending["target_step_id"] is None
+    task = store.complete_task_step(
+        *key, original, expected_revision=task["revision"], output={"summary": "Done"}
+    )
+    receiving = task["current_step_id"]
+    assert receiving != original
+    task = store.start_task_step(*key, receiving, expected_revision=task["revision"])
+    attempt_id = task["plan"]["steps"][1]["attempts"][0]["id"]
+    task = store.apply_task_intervention(
+        *key, pending["id"], expected_revision=task["revision"]
+    )
+    receipt = task["interventions"][0]
+    assert receipt["target_step_id"] == receiving
+    assert receipt["target_attempt_id"] == attempt_id
+    assert receipt["target_run_id"] is None
+    thread = store.get_thread("ws_demo", task["thread_id"])
+    assert thread
+    run = store.create_run(
+        "ws_demo", thread["id"], thread["agent_version_id"], "Review changes"
+    )
+    store.link_task_run(*key, receiving, attempt_id, run["id"])
+    task = store.get_task(*key)
+    assert task["interventions"] == [{**receipt, "target_run_id": run["id"]}]
+    assert task["interventions"] == store.list_task_interventions(*key)
+    assert not store.list_task_interventions("ws_other", task["id"])
+    with pytest.raises(RepositoryConflict):
+        store.execute_task_command(
+            *key,
+            {
+                "command": "withdraw",
+                "idempotency_key": "withdraw-applied",
+                "expected_revision": task["revision"],
+                "intervention_id": receipt["id"],
+            },
+        )
+
+
+@pytest.mark.parametrize("terminal", ["cancelled", "failed"])
+def test_terminal_task_rejects_all_unapplied_guidance(
+    store: PostgresStore, terminal: str
+) -> None:
+    task = add_plan(store, create_task(store))
+    key = ("ws_demo", task["id"])
+    task = store.start_task(*key, expected_revision=task["revision"])
+    for kind in ("queue", "steer"):
+        task = store.intervene_task(
+            *key,
+            expected_revision=task["revision"],
+            kind=kind,
+            content=f"Adjust {kind}",
+        )
+    if terminal == "cancelled":
+        task = store.request_task_cancel(*key, expected_revision=task["revision"])
+        task = store.mark_task_cancelled(*key, expected_revision=task["revision"])
+    else:
+        task = store.fail_task(
+            *key, expected_revision=task["revision"], error={"message": "Failed"}
+        )
+    assert task["pending_intervention"] is None
+    assert [item["reason"] for item in task["interventions"]] == [
+        f"task_{terminal}"
+    ] * 2
+    assert not store.list_task_interventions(*key, pending_only=True)
+    assert [event["type"] for event in store.list_task_events(*key)][-2:] == [
+        "task.intervention.rejected",
+        "task.intervention.rejected",
+    ]
+
+
+def test_restart_applies_interrupt_without_hiding_queued_guidance(
+    store: PostgresStore,
+) -> None:
+    task = add_plan(store, create_task(store))
+    key = ("ws_demo", task["id"])
+    task = store.start_task(*key, expected_revision=task["revision"])
+    task = store.intervene_task(
+        *key, expected_revision=task["revision"], kind="interrupt", content="Stop here"
+    )
+    with pytest.raises(RepositoryConflict):
+        store.execute_task_command(
+            *key,
+            {
+                "command": "withdraw",
+                "idempotency_key": "withdraw-interrupt",
+                "expected_revision": task["revision"],
+                "intervention_id": task["pending_intervention"]["id"],
+            },
+        )
+    store.intervene_task(
+        *key,
+        expected_revision=task["revision"],
+        kind="queue",
+        content="Check after resume",
+    )
+    store.recover_nonterminal_tasks()
+    recovered = store.get_task(*key)
+    assert recovered is not None and recovered["status"] == "paused"
+    interrupt, queued = recovered["interventions"]
+    assert interrupt["status"] == "applied"
+    assert queued["status"] == "pending"
+    assert recovered["pending_intervention"] == queued

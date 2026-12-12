@@ -501,3 +501,59 @@ def test_confirmed_answer_notes_preserve_number_without_private_fields(metadata,
     for result in (markdown, xml):
         assert "[2] Confirmed answer" in result
         assert "private" not in result and "answer://" not in result
+
+
+def test_quoted_markdown_only_drops_prior_prose_citations():
+    from alcuin_documents import without_citation_markers
+
+    examples = (
+        "Inline `[[cite:s9]]` and [example](https://example.org)\n\n"
+        "~~~md\n[[cite:s3]]\n~~~\n\n"
+        "[old](#alcuin-citation-s1) and [link][manual]\n\n"
+        "[manual]: knowledge://guide/14"
+    )
+    assert without_citation_markers("甲[[cite:s1]]，乙[[cite:s2]]。\n\n" + examples) == (
+        "甲，乙。\n\n" + examples
+    )
+
+
+def test_selection_markers_use_original_code_points_and_complete_studio_ids():
+    from alcuin_documents import citation_markers_in_range
+
+    prefix = "> 1. [[cite:left]]"
+    body = "🌿 中文 `[[cite:_A-9]]` **[[cite:_A-9]]**\r\n>    [[cite:_A-9]]"
+    content = prefix + body + "[[cite:right]]"
+    start = len(prefix) - 1
+    end = len(prefix + body) + 3
+    expected = []
+    for index in (body.index("[[cite:", body.index("**")), body.rindex("[[cite:")):
+        offset = 1 + index
+        expected.append({"start": offset, "end": offset + len("[[cite:_A-9]]"), "citation_id": "_A-9"})
+    assert citation_markers_in_range(content, start, end) == expected
+
+    marker = "[[cite:" + "x" * 128 + "]]"
+    content = marker + "[[cite:x.y]] [[cite:x:y]] [[cite:" + "x" * 129 + "]]"
+    assert citation_markers_in_range(content, 0, len(content)) == [
+        {"start": 0, "end": len(marker), "citation_id": "x" * 128}
+    ]
+
+
+@pytest.mark.parametrize("example", [
+    "~~~md\n" + "line\n" * 1000 + "[[cite:s]]\n~~~",
+    "    [[cite:s]]",
+    "> - ``a\n>   [[cite:s]]``",
+    r"\[[cite:s]]",
+    "[label [[cite:s]]](https://example.com)",
+    "[[cite:s]](https://example.com)",
+    "[label [[cite:s]]][ref]\n\n[ref]: https://example.com",
+    "[[cite:s]]\n\n[cite:s]: https://example.com",
+    "[label](https://example.com/[[cite:s]])",
+    "![alt [[cite:s]]](image.png)",
+    '<span title="[[cite:s]]">text</span>',
+    "<div>\n[[cite:s]]\n</div>",
+])
+def test_partial_selection_preserves_markdown_context(example):
+    from alcuin_documents import citation_markers_in_range
+
+    start = example.index("[[cite:s]]")
+    assert citation_markers_in_range(example, start, start + len("[[cite:s]]")) == []

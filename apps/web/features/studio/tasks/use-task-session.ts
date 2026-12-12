@@ -2,6 +2,7 @@
 
 import type {
   Task,
+  TaskCommand,
   TaskCommandName,
   TaskCreate,
   TaskEvent,
@@ -11,10 +12,11 @@ import type {
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { alcuinApi } from "@/shared/lib/api";
-import { isTaskTerminal } from "./task-projection";
+import { isTaskTerminal, shouldRefreshGuidance } from "./task-projection";
 import {
   initialTaskSessionState,
   taskSessionReducer,
+  withdrawalCommand,
   type TaskPlanDraft,
   type TaskSessionAction,
 } from "./task-session-reducer";
@@ -96,7 +98,8 @@ export function useTaskSession({
             const approvalStepSettled = (event.type === "task.step.completed" || event.type === "task.step.failed")
               && stateRef.current.projection.task?.approvals?.some(item => item.step_id === event.step_id
                 && (item.state === "pending" || item.state === "approved"));
-            if (event.type === "task.waiting_for_approval" || approvalStepSettled
+            const refreshGuidance = shouldRefreshGuidance(stateRef.current.projection.baseTask, event);
+            if (refreshGuidance || event.type === "task.waiting_for_approval" || approvalStepSettled
               || (event.type === "task.waiting_for_user" && typeof event.payload.input_id === "string")
               || (event.type === "task.resumed" && (event.payload.input_id || event.payload.approval_id))) void refreshInteractions();
           },
@@ -285,32 +288,38 @@ export function useTaskSession({
     }
   }, [commit, connect]);
 
-  const intervene = useCallback(async (message: string, onAccepted?: () => void) => {
+  const submitGuidance = useCallback(async (request: { message: string; onAccepted?: () => void } | { interventionId: string }) => {
     const task = stateRef.current.projection.task;
-    const value = message.trim();
-    if (!task || !value) return null;
+    if (!task || task.id !== state.projection.task?.id || !mountedRef.current) throw new DOMException("Task changed", "AbortError");
     const generation = generationRef.current;
     const isCurrent = () => mountedRef.current && generation === generationRef.current && stateRef.current.projection.task?.id === task.id;
     const assertCurrent = () => { if (!isCurrent()) throw new DOMException("Task changed", "AbortError"); };
     if (stateRef.current.pendingCommands.length > 0) throw new Error("A Task command is already in progress");
-    const command = interventionCommandForStatus(task.status);
+    const command = "interventionId" in request ? "withdraw" : interventionCommandForStatus(task.status);
     if (!command) throw new Error("This Task cannot accept guidance at its current boundary");
     const commandId = `task:${task.id}:${command}:${crypto.randomUUID()}`;
-    commit({ type: "command.requested", pending: { id: commandId, command, label: value } });
+    commit({ type: "command.requested", pending: { id: commandId, command } });
     try {
       const canonical = await alcuinApi.getTask(task.id);
       assertCurrent();
+      if (canonical.id !== task.id) throw new DOMException("Task changed", "AbortError");
       commit({ type: "snapshot.received", task: canonical });
-      const canonicalCommand = interventionCommandForStatus(canonical.status);
-      if (!canonicalCommand) throw new Error("This Task cannot accept guidance at its current boundary");
-      const snapshot = await alcuinApi.commandTask(canonical.id, {
-        command: canonicalCommand,
-        idempotency_key: commandId,
-        expected_revision: canonical.revision,
-        expected_status: canonical.status,
-        message: value,
-      });
-      onAccepted?.();
+      let payload: TaskCommand;
+      if ("interventionId" in request) {
+        payload = withdrawalCommand(canonical, request.interventionId, commandId);
+      } else {
+        const canonicalCommand = interventionCommandForStatus(canonical.status);
+        if (!canonicalCommand) throw new Error("This Task cannot accept guidance at its current boundary");
+        payload = {
+          command: canonicalCommand,
+          idempotency_key: commandId,
+          expected_revision: canonical.revision,
+          expected_status: canonical.status,
+          message: request.message,
+        };
+      }
+      const snapshot = await alcuinApi.commandTask(canonical.id, payload);
+      if ("message" in request) request.onAccepted?.();
       assertCurrent();
       commit({ type: "snapshot.received", task: snapshot });
       commit({ type: "command.acknowledged", commandId });
@@ -328,11 +337,20 @@ export function useTaskSession({
       commit({
         type: "command.failed",
         commandId,
-        message: error instanceof Error ? error.message : "Unable to guide Task",
+        message: command === "withdraw" ? "withdraw-failed" : error instanceof Error ? error.message : "Unable to guide Task",
       });
       throw error;
     }
-  }, [commit]);
+  }, [commit, state.projection.task?.id]);
+
+  const intervene = useCallback(async (message: string, onAccepted?: () => void) => {
+    const value = message.trim();
+    if (!stateRef.current.projection.task || !value) return null;
+    return submitGuidance({ message: value, onAccepted });
+  }, [submitGuidance]);
+
+  const withdrawGuidance = useCallback((interventionId: string) =>
+    submitGuidance({ interventionId }), [submitGuidance]);
 
   const createTask = useCallback(async (
     goal: string,
@@ -431,6 +449,7 @@ export function useTaskSession({
     createTask,
     sendCommand,
     intervene,
+    withdrawGuidance,
     beginPlanEdit,
     changePlanDraft,
     cancelPlanEdit,

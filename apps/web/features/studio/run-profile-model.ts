@@ -1,6 +1,11 @@
 import type { ExecutionEvent } from "@alcuin/contracts";
 import type { ProviderModelProfile, ProviderStatus, ReasoningEffort } from "@alcuin/sdk";
 
+export const effortNames = {
+  none: ["Off", "关闭"], low: ["Low", "低"], medium: ["Medium", "中"], high: ["High", "高"],
+  xhigh: ["Extra high", "超高"], max: ["Max", "最高"],
+} as const satisfies Record<ReasoningEffort, readonly [string, string]>;
+
 const TIER_ORDER = new Map([
   ["flash", 0],
   ["vision", 1],

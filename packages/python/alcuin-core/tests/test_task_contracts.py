@@ -206,6 +206,60 @@ def test_task_command_schema_distinguishes_control_and_intervention_payloads() -
         )
 
 
+def test_withdraw_requires_only_an_intervention_target() -> None:
+    payload = {
+        "command": "withdraw",
+        "idempotency_key": "withdraw:tsk_1:1",
+        "expected_revision": 3,
+    }
+    valid = {**payload, "intervention_id": "tint_1"}
+    assert TaskCommand.model_validate(valid).command is TaskCommandName.WITHDRAW
+    for invalid in (
+        payload,
+        {**valid, "intervention_id": "  "},
+        {**valid, "step_id": "stp_1"},
+        {**valid, "message": "Replacement"},
+        {**valid, "command": "cancel"},
+        {**valid, "command": "queue", "message": "New guidance"},
+    ):
+        with pytest.raises(ValidationError):
+            TaskCommand.model_validate(invalid)
+
+
+def test_task_interventions_are_ordered_and_scoped_to_their_task() -> None:
+    timestamp = "2026-08-30T00:00:00Z"
+    task = Task(
+        id="tsk_1",
+        workspace_id="ws_1",
+        thread_id="thr_1",
+        goal="Investigate",
+        status="draft",
+        revision=0,
+        plan=TaskPlan(id="plan_1", task_id="tsk_1", steps=[], updated_at=timestamp),
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+    assert task.interventions == []
+    item = dict(task_id=task.id, kind="queue", created_at=timestamp, message="Check")
+    payload = task.model_dump()
+    payload["interventions"] = [
+        dict(item, id="tint_z", status="rejected", reason="withdrawn"),
+        dict(
+            item,
+            id="tint_a",
+            status="applied",
+            target_step_id="stp_1",
+            target_attempt_id="attempt_1",
+            target_run_id="run_1",
+        ),
+    ]
+    history = Task.model_validate(payload).interventions
+    assert [entry.id for entry in history] == ["tint_z", "tint_a"]
+    payload["interventions"][0]["task_id"] = "other"
+    with pytest.raises(ValidationError, match="interventions must belong"):
+        Task.model_validate(payload)
+
+
 def test_public_task_schemas_do_not_expose_private_reasoning_fields() -> None:
     forbidden = {"reasoning", "raw_reasoning", "chain_of_thought", "thought"}
 

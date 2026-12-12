@@ -913,7 +913,12 @@ class TaskRepository(Protocol):
         limit: int = 100,
     ) -> list[Record]: ...
 
-    def recover_nonterminal_tasks(self) -> list[Record]: ...
+    def recover_nonterminal_tasks(
+        self,
+        *,
+        deferred_leases: list[Record] | None = None,
+        expected_lease: Record | None = None,
+    ) -> list[Record]: ...
 
 
 @runtime_checkable

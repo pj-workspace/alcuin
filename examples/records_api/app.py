@@ -301,6 +301,13 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
                 if record.get("citation_id") and record.get("snippet"):
                     paragraphs = record["snippet"].split("\n\n")
                     text = paragraphs[1] if len(paragraphs) > 1 else paragraphs[0]
+                    if "[extended-handbook]" in last_user:
+                        # Put a real citation and its claim beyond the Task snapshot.
+                        sections = [
+                            f"### Desk {index}\n\nCheck the visitor log and record any unfinished requests for the next shift."
+                            for index in range(1, 47)
+                        ]
+                        text = "\n\n".join(["📋 Shift log", *sections, text])
                     return f"{text} [[cite:{record['citation_id']}]]"
             return "No matching passage was found."
         return "The bound release policy requires a rollback owner, verified monitoring, and an approval record."

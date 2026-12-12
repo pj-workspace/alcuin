@@ -23,6 +23,7 @@ from alcuin_context import (
     ExtractiveContextCompactor,
     HeuristicTokenEstimator,
     TokenBudget,
+    compaction_source_digest,
 )
 from alcuin_core.contracts import AgentDefinition, ArtifactSelection
 from alcuin_storage import RuntimeRepository
@@ -30,7 +31,7 @@ from alcuin_storage import RuntimeRepository
 from .config import Settings
 from .customization_context import resolve_customization_context
 from .evidence import RunCitationRegistry
-from .security import redact_sensitive
+from .security import redact_sensitive, redact_text, thread_title_secrets
 
 
 @dataclass(frozen=True)
@@ -349,6 +350,31 @@ class RunContextComposer:
             if record.get("role") == "user" and record.get("run_id") in answers_by_run else record
             for record in records
         ]
+        # Preserve the exact user/assistant pairs and source IDs required by
+        # compaction. A prior task's internal prompt is not a new instruction.
+        # Clarification records appended above still travel with their turn.
+        previous_steps: dict[str, dict[str, Any]] = {}
+        for index, record in enumerate(records):
+            parts = record.get("parts") or []
+            if not any(part.get("type") == "task_instruction" for part in parts):
+                continue
+            current = record["id"] == run.get("input_message_id") or (
+                not run.get("input_message_id") and record.get("run_id") == run["id"]
+            )
+            if not current:
+                # Defer reading the original prompt until a legacy digest needs it.
+                previous_steps[record["id"]] = record
+            projected = []
+            for part in parts:
+                if part.get("type") != "task_instruction":
+                    projected.append(part)
+                elif current:
+                    text = redact_text(str(part.get("text") or ""), thread_title_secrets(self.settings))
+                    projected.append({**part, "text": text})
+                else:
+                    projected.append({"type": "text", "text": "[Earlier task step]"})
+            records[index] = {**record, "parts": projected, "estimated_tokens": None}
+
         messages = tuple(
             ContextMessage(
                 id=str(record["id"]),
@@ -525,6 +551,19 @@ class RunContextComposer:
             workspace_id,
             str(thread["id"]),
         )
+        # A legacy summary can quote a previous step's private instructions.
+        # Retire it only when its original digest verifies. Other mismatches
+        # still fail the assembler's integrity checks.
+        if active and not previous_steps.keys().isdisjoint(active["source_message_ids"]):
+            legacy_prefix = tuple(
+                replace(message, content=message_content(previous_steps[message.id]))
+                if message.id in previous_steps else message
+                for message in messages if message.sequence <= active["through_sequence"]
+            )
+            if (list(active["source_message_ids"]) == [item.id for item in legacy_prefix]
+                    and active["source_digest"] == compaction_source_digest(legacy_prefix)):
+                active = None
+
         compaction = (
             CompactionRecord(
                 id=str(active["id"]),

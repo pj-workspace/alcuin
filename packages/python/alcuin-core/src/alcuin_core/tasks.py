@@ -84,6 +84,7 @@ class TaskCommandName(StrEnum):
     QUEUE = "queue"
     STEER = "steer"
     INTERRUPT = "interrupt"
+    WITHDRAW = "withdraw"
 
 
 class TaskEventType(StrEnum):
@@ -268,7 +269,10 @@ class TaskIntervention(StrictModel):
     kind: TaskInterventionKind
     status: TaskInterventionStatus = TaskInterventionStatus.PENDING
     message: str = Field(min_length=1, max_length=40_000)
+    target_step_id: str | None = Field(default=None, min_length=1, max_length=160)
+    target_attempt_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_run_id: str | None = Field(default=None, min_length=1, max_length=160)
+    reason: str | None = Field(default=None, min_length=1, max_length=160)
     created_at: str
     applied_at: str | None = None
 
@@ -289,6 +293,7 @@ class TaskCommand(StrictModel):
     expected_revision: int = Field(ge=0)
     expected_status: TaskStatus | None = None
     step_id: str | None = Field(default=None, min_length=1, max_length=160)
+    intervention_id: str | None = Field(default=None, min_length=1, max_length=160)
     message: str | None = Field(default=None, max_length=40_000)
 
     @model_validator(mode="after")
@@ -297,6 +302,13 @@ class TaskCommand(StrictModel):
             raise ValueError("retry commands require step_id")
         if self.command is not TaskCommandName.RETRY and self.step_id is not None:
             raise ValueError("step_id is only valid for retry commands")
+        if self.command is TaskCommandName.WITHDRAW:
+            if not self.intervention_id or not self.intervention_id.strip():
+                raise ValueError("withdraw commands require intervention_id")
+            if self.message is not None:
+                raise ValueError("withdraw commands cannot include a message")
+        elif self.intervention_id is not None:
+            raise ValueError("intervention_id is only valid for withdraw commands")
         if self.command in {TaskCommandName.QUEUE, TaskCommandName.STEER}:
             if self.message is None or not self.message.strip():
                 raise ValueError(f"{self.command.value} commands require message")
@@ -380,6 +392,7 @@ class Task(StrictModel):
     result: dict[str, Any] | None = None
     latest_checkpoint: TaskCheckpoint | None = None
     pending_intervention: TaskIntervention | None = None
+    interventions: list[TaskIntervention] = Field(default_factory=list)
     revision: int = Field(ge=0)
     created_at: str
     updated_at: str
@@ -397,6 +410,8 @@ class Task(StrictModel):
             raise ValueError("latest_checkpoint must belong to the Task")
         if self.pending_intervention and self.pending_intervention.task_id != self.id:
             raise ValueError("pending_intervention must belong to the Task")
+        if any(item.task_id != self.id for item in self.interventions):
+            raise ValueError("interventions must belong to the Task")
         if self.result is not None:
             _reject_private_reasoning_fields(self.result, label="Task result")
         if self.status is TaskStatus.COMPLETED:

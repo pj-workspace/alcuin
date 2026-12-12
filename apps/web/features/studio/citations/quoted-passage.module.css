@@ -1,0 +1,69 @@
+.quote.quote {
+  white-space: normal;
+  line-height: 1.65;
+}
+.quote :is(p, ol, ul, pre) { margin: .5em 0; font: inherit; color: inherit; }
+.quote :is(h1, h2, h3, h4, h5, h6) { margin: .75em 0 .35em; font: inherit; font-weight: 600; }
+.quote :is(p, li) { text-wrap: pretty; }
+.quote > :first-child { margin-top: 0; }
+.quote > :last-child { margin-bottom: 0; }
+.quote :is(ul, ol) { padding-inline-start: 1.4em; }
+.quote pre { white-space: pre-wrap; }
+.quote code { font-size: .925em; }
+.quote .marker, .number {
+  display: inline-grid;
+  place-items: center;
+  padding: 0 4px;
+  min-width: 20px;
+  height: 20px;
+  color: var(--ultramarine);
+  border: 0;
+  border-radius: 6px;
+  background: var(--ultramarine-soft);
+  font-family: inherit;
+  font-weight: 550;
+  line-height: 1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.quote button.marker { min-height: 0; cursor: pointer; vertical-align: .08em; }
+.sources, .status {
+  margin: 8px 0 10px;
+  text-align: start;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.status, .status button { display: flex; align-items: center; gap: 6px; }
+.status button { padding: 6px; font: inherit; color: var(--ultramarine); border: 0; background: none; cursor: pointer; }
+.sources small { display: block; font-size: 12px; font-weight: 450; color: var(--muted); }
+.sources > small { margin-bottom: 3px; }
+.sources button.row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 520; }
+.name small { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+.row svg { color: var(--muted); }
+.sources button.row:is(:hover, :focus-visible, :active) { background: var(--panel-hover); }
+.quote button.marker:is(:hover, :focus-visible) { color: var(--surface-strong); background: var(--ultramarine); }
+:is(.quote, .sources, .status) button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .sources { animation: reveal 180ms var(--ease-out) both; }
+  .row, .marker { transition: background-color 150ms ease, color 150ms ease; }
+  .row svg { transition: transform 160ms var(--ease-out); }
+  .row:hover svg { transform: translateX(2px); }
+  @keyframes reveal { from { opacity: 0; transform: translateY(4px); } }
+}

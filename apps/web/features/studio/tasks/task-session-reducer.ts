@@ -1,9 +1,11 @@
 import {
+  canWithdrawGuidance,
   initialTaskProjection,
+  isTaskTerminal,
   projectTaskEvents,
   type TaskProjection,
 } from "./task-projection.ts";
-import type { Task, TaskCommandName, TaskEvent, TaskStep } from "@alcuin/contracts";
+import type { Task, TaskCommand, TaskCommandName, TaskEvent, TaskStep } from "@alcuin/contracts";
 
 export type PendingTaskCommand = {
   id: string;
@@ -80,7 +82,7 @@ export function taskSessionReducer(
       return { ...state, phase: "error", error: action.message };
     case "snapshot.received": {
       const current = state.projection.task;
-      if (current?.id === action.task.id && current.revision > action.task.revision) return state;
+      if (current && (current.id !== action.task.id || current.revision > action.task.revision)) return state;
       const projection = projectTaskEvents(initialTaskProjection(action.task), state.projection.events);
       const pending = action.task.clarifications?.find(item => item.status === "pending");
       const newlyWaiting = pending && !state.projection.task?.clarifications?.some(item => item.id === pending.id);
@@ -173,6 +175,21 @@ export function draftFromTask(task: Task): TaskPlanDraft {
       description: step.description ?? "",
       ordinal: index,
     })),
+  };
+}
+
+export function withdrawalCommand(task: Task, interventionId: string, commandId: string): TaskCommand {
+  const item = task.interventions?.find(candidate => candidate.id === interventionId)
+    ?? (task.pending_intervention?.id === interventionId ? task.pending_intervention : null);
+  if (isTaskTerminal(task.status) || !item || item.task_id !== task.id || !canWithdrawGuidance(item)) {
+    throw new Error("This guidance can no longer be withdrawn");
+  }
+  return {
+    command: "withdraw",
+    intervention_id: interventionId,
+    idempotency_key: commandId,
+    expected_revision: task.revision,
+    expected_status: task.status,
   };
 }
 

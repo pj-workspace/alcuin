@@ -135,6 +135,9 @@ def create_task_router(service: TaskService) -> APIRouter:
         scope.require("run:create")
         try:
             return service.command(scope.workspace_id, task_id, payload)
+        except ValueError as exc:
+            # The repository rejects credential-shaped values. Never echo them.
+            raise HTTPException(status_code=422, detail="Invalid Task command") from exc
         except (TaskNotFound, TaskStateConflict) as exc:
             raise _task_error(exc) from exc
 
@@ -171,7 +174,7 @@ def create_task_router(service: TaskService) -> APIRouter:
                         yield (
                             f"id: {cursor}\n"
                             f"event: {event['type']}\n"
-                            f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                            f"data: {json.dumps(service.public_event(event), ensure_ascii=False)}\n\n"
                         )
                 else:
                     idle_ticks += 1
@@ -188,7 +191,7 @@ def create_task_router(service: TaskService) -> APIRouter:
                             yield (
                                 f"id: {cursor}\n"
                                 f"event: {event['type']}\n"
-                                f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                                f"data: {json.dumps(service.public_event(event), ensure_ascii=False)}\n\n"
                             )
                         yield "data: [DONE]\n\n"
                         return

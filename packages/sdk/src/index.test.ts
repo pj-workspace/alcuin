@@ -810,7 +810,9 @@ test("client reads Workspace-scoped thread messages and context traces", async (
 
 test("client exposes immutable Agent versions and exact-version publishing", async () => {
   const seen: Array<{ url: string; method: string; body: unknown }> = [];
+  const controller = new AbortController();
   const fetchMock: typeof fetch = async (input, init) => {
+    if (String(input).endsWith("/versions/agv%2Fv2")) assert.equal(init?.signal, controller.signal);
     seen.push({
       url: String(input),
       method: init?.method ?? "GET",
@@ -841,7 +843,7 @@ test("client exposes immutable Agent versions and exact-version publishing", asy
   };
 
   await client.listAgentVersions("agt/test");
-  await client.getAgentVersion("agt/test", "agv/v2");
+  await client.getAgentVersion("agt/test", "agv/v2", controller.signal);
   await client.createAgentVersion("agt/test", definition);
   await client.publishAgentVersion("agt/test", "agv/v2");
   await client.publishAgent("agt/test");
@@ -1259,6 +1261,22 @@ test("compact chat reconstructs the bounded operator web lookup receipt", () => 
   }
   const ordinary = executionEventFromChatFrame({ type: "tool-result", name: "web.search", status: "success", outputPreview: "summary" });
   assert.deepEqual(ordinary?.payload, { tool: "web.search", status: "succeeded", result_summary: "summary" });
+});
+
+test("a complete step reply loads only its saved output and preserves exact Unicode text", async () => {
+  const signal = new AbortController().signal;
+  const reply = { thread_id: "thread/1", run_id: "r#1", message_id: "msg", text: "  🌍\r\n**原文**  " };
+  const client = createAlcuinClient({
+    baseUrl: "https://alcuin.test", workspaceId: "ws1",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/threads/thread%2F1/runs/r%231/reply");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws1");
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      return Response.json(reply);
+    },
+  });
+  assert.deepEqual(await client.getThreadReply("thread/1", "r#1", signal), reply);
 });
 
 test("reply downloads preserve bytes and handle UTF-8 filenames without accepting paths", async () => {

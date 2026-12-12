@@ -14,6 +14,7 @@ import type {
 } from "@alcuin/contracts";
 
 export type TaskProjectionRecord = Task & {
+  interventions: TaskIntervention[];
   /** Full replay history projected for the UI; the public Task keeps only latest_checkpoint. */
   checkpoints: TaskCheckpoint[];
   /** Cross-step evidence used by the task canvas. */
@@ -75,31 +76,30 @@ export function projectTaskEvents(
 
   let task = previous.baseTask ? cloneTask(previous.baseTask) : null;
   let terminalSequence: number | null = null;
-  let highestPercent = progressOf(task).percent;
+  const terminalSnapshot = task && isTaskTerminal(task.status);
 
   for (const event of events) {
-    // Sequence is the durable ordering authority. Once a terminal transition is
-    // observed, retain later frames for cursor advancement but never let them
-    // mutate the terminal projection.
-    if (terminalSequence !== null && event.sequence > terminalSequence) continue;
-    task = applyTaskEvent(task, event);
-    if (isTerminalTaskEvent(event.type)) {
+    // Cancellation and failure can emit rejection receipts after the terminal
+    // frame. They settle existing guidance without reopening the Task.
+    if ((!terminalSnapshot && terminalSequence === null) || event.type === "task.intervention.rejected") {
+      task = applyTaskEvent(task, event);
+    }
+    if (terminalSequence === null && isTerminalTaskEvent(event.type)) {
       terminalSequence = event.sequence;
     }
-    highestPercent = Math.max(highestPercent, progressOf(task).percent);
   }
 
   if (terminalSequence === null && task && TASK_TERMINAL.has(task.status)) {
     terminalSequence = previous.terminalSequence ?? 0;
   }
 
-  const progress = progressOf(task);
   return {
     task,
     events,
     lastSequence: events.at(-1)?.sequence ?? 0,
     terminalSequence,
-    progress: { ...progress, percent: Math.max(progress.percent, highestPercent) },
+    // A continuation adds work even if the original plan reached 100%.
+    progress: progressOf(task),
     baseTask: previous.baseTask,
   };
 }
@@ -162,7 +162,8 @@ function applyTaskEvent(current: TaskProjectionRecord | null, event: TaskEvent):
       next.latest_checkpoint = checkpoint;
     }
   }
-  if (event.type.startsWith("task.intervention.")) {
+  if (event.type.startsWith("task.intervention.")
+    || (event.type === "task.plan.updated" && event.payload.reason === "pending_intervention_continuation")) {
     next = applyInterventionEvent(next, event);
   }
 
@@ -193,7 +194,10 @@ function taskFromCreatedEvent(event: TaskEvent): TaskProjectionRecord | null {
     current_step_id: optionalString(raw.current_step_id),
     result: asRecord(raw.result),
     latest_checkpoint: latestCheckpoint,
-    pending_intervention: interventionFromRecord(asRecord(raw.pending_intervention), id, event.timestamp),
+    ...guidanceHistory(id,
+      recordArray(raw.interventions).map(item => interventionFromRecord(item, id, event.timestamp)).filter(isDefined),
+      interventionFromRecord(asRecord(raw.pending_intervention), id, event.timestamp),
+    ),
     revision: finiteNumber(raw.revision) ?? 0,
     created_at: optionalString(raw.created_at) ?? event.timestamp,
     updated_at: optionalString(raw.updated_at) ?? event.timestamp,
@@ -213,7 +217,8 @@ function applyStepEvent(task: TaskProjectionRecord, event: TaskEvent): TaskProje
 
   const previous = task.plan.steps[index];
   const requested = stepStatus(raw.status) ?? statusForStepEvent(event.type);
-  const status = requested && canMoveStep(previous.status, requested) ? requested : previous.status;
+  const retry = event.type === "task.step.retry_requested" && previous.status === "failed";
+  const status = retry ? "running" : requested && canMoveStep(previous.status, requested) ? requested : previous.status;
   const evidence = recordArray(raw.evidence)
     .map((item) => evidenceFromRecord(item, task.id, stepId, event.timestamp))
     .filter(isDefined);
@@ -225,11 +230,17 @@ function applyStepEvent(task: TaskProjectionRecord, event: TaskEvent): TaskProje
     ordinal: finiteNumber(raw.ordinal) ?? previous.ordinal,
     status,
     started_at: optionalString(raw.started_at) ?? (status === "running" ? previous.started_at ?? event.timestamp : previous.started_at),
-    completed_at: optionalString(raw.completed_at) ?? (STEP_TERMINAL.has(status) ? previous.completed_at ?? event.timestamp : previous.completed_at),
+    completed_at: retry ? null : optionalString(raw.completed_at) ?? (STEP_TERMINAL.has(status) ? previous.completed_at ?? event.timestamp : previous.completed_at),
     evidence: uniqueById([...previous.evidence, ...evidence]),
   };
   task.plan.steps.sort(compareSteps);
   task.evidence = uniqueById(task.plan.steps.flatMap((step) => step.evidence));
+  // Step failure is itself the retry boundary. No separate waiting event is emitted.
+  if (event.type === "task.step.failed" && status === "failed" && task.status === "running") {
+    task.status = "waiting_for_user";
+    task.current_step_id = stepId;
+  }
+  if (retry) task.error = null;
   if (status === "running" || status === "waiting_for_approval" || status === "waiting_for_user") {
     task.current_step_id = stepId;
   }
@@ -262,19 +273,82 @@ function applyAttemptEvent(task: TaskProjectionRecord, event: TaskEvent): TaskPr
   return task;
 }
 
+export function canWithdrawGuidance(item: TaskIntervention): boolean {
+  return item.status === "pending" && (item.kind === "queue" || item.kind === "steer") && !item.target_step_id;
+}
+
+export function shouldRefreshGuidance(snapshot: Task | null, event: TaskEvent): boolean {
+  const history = snapshot?.interventions;
+  if (event.type === "task.step.completed" || event.type === "task.step.failed") {
+    // Run links can be persisted after the applied event without a revision bump.
+    return !!history?.some(item => item.status === "applied" && item.target_step_id === event.step_id
+      && item.target_attempt_id && !item.target_run_id);
+  }
+  if (!event.type.startsWith("task.intervention.") && event.type !== "task.plan.updated") return false;
+  const id = event.payload.intervention_id ?? asRecord(event.payload.intervention)?.id;
+  if (!id) return false;
+  const receipt = history?.find(item => item.id === id);
+  if (!receipt) return true;
+  if (event.type === "task.plan.updated") return receipt.status === "pending" && !receipt.target_step_id;
+  if (event.type === "task.intervention.applied" && receipt.status === "applied") {
+    return !!receipt.target_attempt_id && !receipt.target_run_id;
+  }
+  return receipt.status === "pending"
+    && (event.type === "task.intervention.applied" || event.type === "task.intervention.rejected");
+}
+
+function guidanceHistory(taskId: string, items: TaskIntervention[] = [], legacy?: TaskIntervention | null) {
+  // Preserve server order. Older snapshots only exposed the queue head.
+  const history = new Map<string, TaskIntervention>();
+  for (const item of items) {
+    if (item.task_id === taskId && !history.has(item.id)) history.set(item.id, { ...item });
+  }
+  if (legacy?.task_id === taskId && !history.has(legacy.id)) history.set(legacy.id, { ...legacy });
+  const interventions = [...history.values()];
+  return { interventions, pending_intervention: interventions.find(item => item.status === "pending") ?? null };
+}
+
 function applyInterventionEvent(task: TaskProjectionRecord, event: TaskEvent): TaskProjectionRecord {
   const raw = asRecord(event.payload.intervention) ?? event.payload;
-  const intervention = interventionFromRecord(raw, task.id, event.timestamp);
-  if (!intervention) return task;
-  if (
-    event.type === "task.intervention.queued"
-    || event.type === "task.intervention.steered"
-    || event.type === "task.intervention.interrupt_requested"
-  ) {
-    task.pending_intervention = { ...intervention, status: "pending" };
-  } else if (task.pending_intervention?.id === intervention.id) {
-    task.pending_intervention = null;
+  const id = optionalString(raw.intervention_id) ?? optionalString(raw.id);
+  if (!id || (raw.task_id && raw.task_id !== task.id)) return task;
+  const previous = task.interventions.find(item => item.id === id);
+  // Replay starts at sequence zero even for a fresh snapshot. Never let an
+  // old enqueue or duplicate settlement replace a more complete receipt.
+  if (previous && previous.status !== "pending") return task;
+
+  let next: TaskIntervention;
+  if (event.type === "task.plan.updated") {
+    const stepId = optionalString(recordArray(raw.steps).at(-1)?.id);
+    if (!previous || previous.target_step_id || !stepId) return task;
+    next = { ...previous, target_step_id: stepId };
+  } else if (event.type === "task.intervention.applied" || event.type === "task.intervention.rejected") {
+    const item = previous ?? interventionFromRecord(raw, task.id, event.timestamp);
+    if (!item) return task;
+    const applied = event.type === "task.intervention.applied";
+    // Legacy applied frames carried the submission step. Only a delivery
+    // attempt identifies the receiving step in the newer wire format.
+    const attemptId = applied && item.kind !== "interrupt" ? optionalString(raw.attempt_id) : undefined;
+    next = {
+      ...item,
+      status: applied ? "applied" : "rejected",
+      applied_at: applied ? optionalString(raw.applied_at) ?? event.timestamp : null,
+      reason: optionalString(raw.reason) ?? item.reason,
+      target_step_id: optionalString(raw.target_step_id) ?? item.target_step_id ?? (attemptId ? optionalString(raw.step_id) : null),
+      target_attempt_id: optionalString(raw.target_attempt_id) ?? item.target_attempt_id ?? attemptId,
+      target_run_id: optionalString(raw.target_run_id) ?? item.target_run_id,
+    };
+  } else {
+    // The step_id on an enqueue is the origin, not a delivery target.
+    if (previous) return task;
+    const item = interventionFromRecord(raw, task.id, event.timestamp);
+    if (!item) return task;
+    next = item;
   }
+  task.interventions = previous
+    ? task.interventions.map(item => item.id === id ? next : item)
+    : [...task.interventions, next];
+  task.pending_intervention = task.interventions.find(item => item.status === "pending") ?? null;
   return task;
 }
 
@@ -472,6 +546,9 @@ function interventionFromRecord(raw: Record<string, unknown> | null, taskId: str
     status: interventionStatus(raw.status) ?? "pending",
     message,
     target_run_id: optionalString(raw.target_run_id),
+    target_step_id: optionalString(raw.target_step_id),
+    target_attempt_id: optionalString(raw.target_attempt_id),
+    reason: optionalString(raw.reason),
     created_at: optionalString(raw.created_at) ?? timestamp,
     applied_at: optionalString(raw.applied_at),
   };
@@ -488,6 +565,7 @@ function taskToProjectionRecord(task: Task | TaskProjectionRecord): TaskProjecti
   const projected = task as TaskProjectionRecord;
   return cloneTask({
     ...task,
+    ...guidanceHistory(task.id, task.interventions, task.pending_intervention),
     checkpoints: projected.checkpoints ?? (task.latest_checkpoint ? [task.latest_checkpoint] : []),
     evidence: projected.evidence ?? uniqueById(task.plan.steps.flatMap((step) => step.evidence)),
   });

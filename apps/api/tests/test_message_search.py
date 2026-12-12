@@ -1,6 +1,8 @@
+import json
 import time
 from datetime import datetime
 
+from alcuin_api.evidence import RunCitationRegistry
 from alcuin_api.security import issue_embed_token
 from alcuin_core.contracts import EmbedClaims
 from test_api import make_client
@@ -260,7 +262,103 @@ def test_context_bounds_unicode_and_stops_at_nearest_credential(monkeypatch):
             preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
             assert result.status_code == preview.status_code == 200
             assert "no-store" in result.headers["cache-control"]
-            assert result.json() == dict(reference=preview.json(), before=before, after=after,
+            assert result.json() == dict(reference=preview.json(), before=before, after=after, citation_markers=[],
                                          has_earlier=len(left) > len(before), has_later=len(right) > len(after))
             assert preview.json()["excerpt"] == selected
             assert "ababa" not in result.text
+
+
+def test_reply_and_quote_paths_protect_signing_and_operator_secrets(monkeypatch):
+    signing, operator = "test-signing-value", "test-operator-value"
+    monkeypatch.setenv("ALCUIN_SIGNING_SECRET", signing)
+    monkeypatch.setenv("ALCUIN_OPERATOR_API_KEY", operator)
+    with make_client() as client:
+        store = client.app.state.store
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        search = "/v1/search/messages"
+        for secret in (signing, operator):
+            thread = store.create_thread("ws_demo", "agt_starter", secret, {})
+            run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], "Question")
+            text = secret + "前🚀后" + secret
+            store.finalize_assistant_message("ws_demo", run["id"], "completed", text, 1)
+            runs = f"/v1/threads/{thread['id']}/runs"
+            assert client.get(f"{runs}/{run['id']}/reply", headers=headers).status_code == 404
+            pointer = dict(thread_id=thread["id"], run_id=run["id"], role="assistant",
+                           start=len(secret) + 1, end=len(secret) + 2)
+            for start, end in [(0, len(secret)), (len(secret) - 1, len(secret) + 1)]:
+                protected = {**pointer, "start": start, "end": end}
+                for route in ("preview", "context"):
+                    assert client.post(f"{search}/{route}", json=protected, headers=headers).status_code == 404
+                payload = {"input": "Compare", "message_references": [protected]}
+                assert client.post(runs, json=payload, headers=headers).status_code == 404
+
+            context = client.post(f"{search}/context", json=pointer, headers=headers).json()
+            assert context["reference"]["excerpt"] == "🚀"
+            assert context["reference"]["thread_title"] == "[REDACTED]"
+            assert (context["before"], context["after"]) == ("前", "后")
+            assert context["has_earlier"] and context["has_later"]
+            query = {"thread_id": thread["id"], "quotable_only": True}
+            assert client.post(search, json={**query, "query": "🚀"}, headers=headers).json() == []
+            safe = client.post(search, json={**query, "query": "Question"}, headers=headers).json()
+            assert safe[0]["thread_title"] == "[REDACTED]"
+
+
+def test_context_returns_only_complete_assistant_citations_relative_to_the_selection():
+    with make_client() as client:
+        store = client.app.state.store
+        thread = store.create_thread("ws_demo", "agt_starter", "Sources", {})
+        before = "[[cite:before]] `"
+        prefix = "[[cite:code]]` 🚀见"
+        marker = "[[cite:s1]]"
+        selected = prefix + marker
+        text = before + selected + " [[cite:after]]"
+        run = store.create_run("ws_demo", thread["id"], thread["agent_version_id"], text)
+        store.finalize_assistant_message("ws_demo", run["id"], "completed", text, 1)
+        pointer = dict(thread_id=thread["id"], run_id=run["id"], role="assistant",
+                       start=len(before), end=len(before) + len(selected))
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        context = "/v1/search/messages/context"
+        assert client.post(context, json=pointer, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+        result = client.post(context, json=pointer, headers=headers)
+        assert result.status_code == 200
+        assert result.json()["reference"]["excerpt"] == selected
+        assert result.json()["citation_markers"] == [
+            {"start": len(prefix), "end": len(selected), "citation_id": "s1"},
+        ]
+        preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
+        assert preview.json() == result.json()["reference"]
+        assert "citation_markers" not in preview.json()
+        for change in [{"role": "user"}, {"end": pointer["end"] - 1}]:
+            response = client.post(context, json={**pointer, **change}, headers=headers)
+            assert response.status_code == 200
+            assert response.json()["citation_markers"] == []
+
+
+def test_quoted_code_without_its_fence_keeps_literal_markers_in_model_input():
+    with make_client() as client:
+        store = client.app.state.store
+        source = store.create_thread("ws_demo", "agt_starter", "Source", {})
+        run = store.create_run("ws_demo", source["id"], source["agent_version_id"], "Example")
+        code = 'print("[[cite:s1]]")'
+        prefix = "🚀\n\n~~~python\n"
+        body = prefix + code + "\n~~~\n\nClaim [[cite:s1]]"
+        store.finalize_assistant_message("ws_demo", run["id"], "completed", body, 1)
+        pointer = dict(thread_id=source["id"], run_id=run["id"], role="assistant", start=len(prefix))
+        headers = {"X-Alcuin-Workspace": "ws_demo"}
+        for end in (len(prefix) + len(code), len(body)):
+            destination = store.create_thread("ws_demo", "agt_starter", "Destination", {})
+            path = f"/v1/threads/{destination['id']}"
+            selection = {**pointer, "end": end}
+            data = {"input": "Explain", "message_references": [selection]}
+            forged = {**data, "message_references": [{**selection, "citation_markers": []}]}
+            assert client.post(path + "/runs", json=forged, headers=headers).status_code == 422
+            response = client.post(path + "/runs", json=data, headers=headers)
+            assert response.status_code == 202
+            messages = client.get(path, headers=headers).json()["messages"]
+            part = next(m for m in reversed(messages) if m["role"] == "user")["parts"][-1]
+            assert part["excerpt"] == body[len(prefix):end]
+            assert len(part["citation_markers"]) == int(end == len(body))
+            result = RunCitationRegistry("new").register_references([part])
+            assert result.citation_events[0]["snippet"] == part["excerpt"]
+            model = json.loads(result.model_content.split("JSON:\n", 1)[1])
+            assert model["evidence"][0]["snippet"] == part["excerpt"].replace("Claim [[cite:s1]]", "Claim ")

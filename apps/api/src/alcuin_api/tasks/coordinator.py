@@ -11,6 +11,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from datetime import datetime, timezone
 from typing import Any
 
 from alcuin_core.contracts import AgentDefinition, ReasoningEffort, RunCreate
@@ -23,6 +24,7 @@ from alcuin_storage import (
 
 from ..config import Settings
 from ..run_profile import resolve_run_model_controls
+from ..security import redact_text, thread_title_secrets
 from ..runtime import RuntimeOrchestrator, RuntimeRequest
 
 
@@ -62,12 +64,16 @@ class RuntimeTaskStepRunner:
         if definition_record is None:
             raise RepositoryConflict("Task Agent definition is unavailable")
         definition = AgentDefinition.model_validate(definition_record["definition"])
-        instruction = self._step_instruction(task, step)
+        # Recheck stored input at dispatch. Older messages and retries may
+        # predate the operator's current credential configuration.
+        instruction = redact_text(self._step_instruction(task, step), thread_title_secrets(self.settings))
         effective_model, effort = resolve_run_model_controls(
             self.settings,
             definition,
             RunCreate(
-                input=instruction,
+                # Only model controls are read here. The full assembled prompt
+                # (including up to 40k characters of guidance) goes to the Run.
+                input=task["goal"],
                 provider_override=task.get("provider_override"),
                 model_override=task.get("model_override"),
                 reasoning_effort=task.get("reasoning_effort"),
@@ -121,16 +127,18 @@ class RuntimeTaskStepRunner:
 
     @staticmethod
     def _step_instruction(task: dict[str, Any], step: dict[str, Any]) -> str:
-        intervention = task.get("pending_intervention")
-        intervention_text = ""
-        if (
-            isinstance(intervention, dict)
-            and str(intervention.get("message") or "").strip()
-        ):
-            intervention_text = (
-                "\n\nUser adjustment for the remaining work:\n"
-                + str(intervention["message"]).strip()
-            )
+        # Reuse the same step's guidance on retry, without changing the original
+        # receipt or leaking adjustments to unrelated steps.
+        guidance = [
+            item for item in task.get("interventions", [])
+            if item["status"] == "applied"
+            and item["kind"] in {"queue", "steer"}
+            and item.get("target_step_id") == step["id"]
+        ]
+        intervention_text = "".join(
+            "\n\nUser adjustment for this step:\n" + item["message"].strip()
+            for item in guidance
+        )
         description = str(step.get("description") or "").strip()
         return (
             "Execute exactly one step of a user-visible Alcuin Task.\n\n"
@@ -158,6 +166,7 @@ class TaskCoordinator:
         self.step_runner = step_runner
         self._lease_owner = f"task-coordinator:{uuid.uuid4().hex}"
         self._active: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._lease_checks: set[asyncio.Task[None]] = set()
         self._reschedule: set[tuple[str, str]] = set()
         self._closed = False
 
@@ -179,20 +188,40 @@ class TaskCoordinator:
         )
 
     def recover(self) -> list[dict[str, Any]]:
-        recovered = self.repository.recover_nonterminal_tasks()
+        deferred: list[dict[str, Any]] = []
+        recovered = self.repository.recover_nonterminal_tasks(deferred_leases=deferred)
+        for lease in deferred:
+            check = asyncio.create_task(
+                self._check_startup_lease(lease),
+                name=f"alcuin-task-recovery:{lease['task_id']}",
+            )
+            self._lease_checks.add(check)
+            check.add_done_callback(self._lease_checks.discard)
+        self._schedule_recovered(recovered)
+        return recovered
+
+    async def _check_startup_lease(self, lease: dict[str, Any]) -> None:
+        expires = datetime.fromisoformat(lease["lease_expires_at"])
+        while (remaining := (expires - datetime.now(timezone.utc)).total_seconds()) > 0:
+            await asyncio.sleep(remaining)
+        if not self._closed:
+            recovered = self.repository.recover_nonterminal_tasks(expected_lease=lease)
+            self._schedule_recovered(recovered)
+
+    def _schedule_recovered(self, recovered: list[dict[str, Any]]) -> None:
         for task in recovered:
             if task.get("status") in {"running", "pause_requested", "cancel_requested"}:
                 self.schedule(str(task["workspace_id"]), str(task["id"]))
-        return recovered
 
     async def close(self) -> None:
         self._closed = True
-        workers = list(self._active.values())
+        workers = [*self._active.values(), *self._lease_checks]
         for worker in workers:
             worker.cancel()
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
         self._active.clear()
+        self._lease_checks.clear()
 
     def _forget(self, key: tuple[str, str], completed: asyncio.Task[None]) -> None:
         if self._active.get(key) is completed:
@@ -287,22 +316,31 @@ class TaskCoordinator:
                 if attempt is None:
                     raise RepositoryConflict("Task Step has no active Attempt")
 
-                # Queue/steer interventions are consumed at the next safe Run
-                # boundary. The instruction projection is retained locally while the
-                # durable intervention is atomically marked applied before execution.
-                task_for_run = task
+                # Claim one FIFO message per fresh attempt. An unlinked attempt
+                # may already own one if dispatch resumed before Run creation.
+                received = next(
+                    (item for item in task.get("interventions", [])
+                     if item.get("target_attempt_id") == attempt["id"]
+                     and item["status"] == "applied"),
+                    None,
+                )
                 intervention = task.get("pending_intervention")
                 if (
                     not attempt.get("run_id")
+                    and not received
                     and isinstance(intervention, dict)
                     and intervention.get("kind") in {"queue", "steer"}
                 ):
-                    self.repository.apply_task_intervention(
+                    task = self.repository.apply_task_intervention(
                         workspace_id,
                         task_id,
                         str(intervention["id"]),
                         expected_revision=int(task["revision"]),
                     )
+                    received = intervention
+                # Preserve the step-runner interface without exposing the next
+                # waiting message as input to this attempt.
+                task_for_run = {**task, "pending_intervention": received}
 
                 run = await self._run_with_lease(
                     workspace_id,
@@ -526,6 +564,7 @@ class TaskCoordinator:
             "run_id": run["id"],
             "message_id": message_id,
             "summary": text[:4_000],
+            "summary_truncated": len(text) > 4_000,
         }
 
     def _run_evidence(
@@ -664,6 +703,8 @@ class TaskCoordinator:
                     "step_id": str(step.get("id") or ""),
                     "title": str(step.get("title") or "Step"),
                     "run_id": run_id,
+                    "message_id": output.get("message_id"),
+                    "summary_truncated": output.get("summary_truncated", False),
                     "summary": str(output.get("summary") or "")[:4_000],
                 }
             )

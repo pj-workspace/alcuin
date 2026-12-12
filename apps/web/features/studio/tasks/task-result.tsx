@@ -1,19 +1,24 @@
 "use client";
 
-import { CheckCircle2, ChevronDown, FileOutput } from "lucide-react";
-import { useId, useState } from "react";
-import type { ExecutionEvent, Task } from "@alcuin/contracts";
+import { CheckCircle2, ChevronDown, FileOutput, LoaderCircle, MessageSquarePlus, RotateCw } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ExecutionEvent, Task, ThreadReply } from "@alcuin/contracts";
 
 import { MarkdownContent } from "@/shared/components/markdown-content";
+import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { CitationResponse } from "../citations/citation-response";
 import { hasCitationReferences } from "../citations/citation-cache";
+import { ReplyQuoteAction } from "../reply-quote-action";
+import { ReplySelectionShortcut } from "../reply-selection-shortcut";
 import { TaskDocumentList, type TaskDocumentListProps } from "./task-document-list";
+import { guidanceForTask } from "./task-guidance";
 import { taskCopy } from "./task-copy";
-import { taskResultModel } from "./task-result-model";
+import { matchesStepReply, taskResultModel, type StepResult } from "./task-result-model";
 import "./task-result-reading.css";
 
 const noEvents: ExecutionEvent[] = [];
+const copyReply = (text: string) => navigator.clipboard.writeText(text);
 
 function StepMarkdown({ content, runId, hasSources = false }: { content: string; runId?: string | null; hasSources?: boolean }) {
   if (!hasSources && !hasCitationReferences(content)) return <MarkdownContent content={content} variant="artifact" />;
@@ -21,7 +26,77 @@ function StepMarkdown({ content, runId, hasSources = false }: { content: string;
     preloadSources={Boolean(runId)} variant="artifact" />;
 }
 
-function StepReading({ step }: { step: NonNullable<ReturnType<typeof taskResultModel>>["steps"][number] }) {
+type ReadingProps = {
+  task: Task;
+  step: StepResult;
+  text?: string;
+  onLoaded: (reply: ThreadReply) => void;
+};
+
+function StepInstructions({ task, step }: Pick<ReadingProps, "task" | "step">) {
+  const zh = useI18n().locale === "zh";
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const notes = guidanceForTask(task).filter(item => item.status === "applied" && item.target_step_id === step.id
+    && item.target_run_id && task.plan.steps.find(s => s.id === step.id)?.attempts.some(
+      attempt => attempt.id === item.target_attempt_id && attempt.run_id === item.target_run_id));
+  if (!notes.length) return null;
+  return <div className="task-result-notes" data-expanded={open}>
+    <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+      <MessageSquarePlus size={15} aria-hidden />
+      {zh ? "这一步收到的补充" : "Guidance for this step"} · {notes.length}
+      <ChevronDown size={15} aria-hidden />
+    </button>
+    <div className="task-result-step-body" id={id} inert={!open} aria-hidden={!open}>
+      <div>{notes.map(note => <p dir="auto" key={note.id}>{note.message}</p>)}</div>
+    </div>
+  </div>;
+}
+
+function StepReply({ task, step, text, onLoaded }: ReadingProps) {
+  const zh = useI18n().locale === "zh";
+  const [failed, setFailed] = useState(false);
+  const { runId, completedReply, messageId, content } = step;
+  const load = completedReply && step.needsFullText && !text && !failed;
+  useEffect(() => {
+    if (!load || !runId) return;
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+    // Effects can be disposed before the first paint. Only the live reader fetches.
+    queueMicrotask(() => {
+      if (request.signal.aborted) return;
+      void alcuinApi.getThreadReply(task.thread_id, runId, signal).then(reply => {
+        if (request.signal.aborted) return;
+        if (matchesStepReply({ runId, completedReply, messageId, content }, task.thread_id, reply)) onLoaded(reply);
+        else setFailed(true);
+      }, () => { if (!request.signal.aborted) setFailed(true); });
+    });
+    return () => request.abort();
+  }, [load, runId, task.thread_id, completedReply, messageId, content, onLoaded]);
+
+  if (!runId || !step.completedReply) return <StepMarkdown content={step.content} runId={runId} hasSources={step.hasSources} />;
+  const stepName = (zh ? `第 ${step.ordinal + 1} 步` : `Step ${step.ordinal + 1}`) + " · " + step.title;
+  return <div className="task-result-reply" data-step-reply={runId} tabIndex={-1}>
+    <StepInstructions task={task} step={step} />
+    {text ? <CitationResponse content={text} events={noEvents} runId={runId} variant="artifact" withSourcePositions
+      preloadSources={step.hasSources || hasCitationReferences(text)} onCopy={copyReply}
+      extraAction={<ReplyQuoteAction threadId={task.thread_id} runId={runId} text={text} taskStep={stepName} />} />
+      : <>
+        <div role="status" className="task-reply-loading">
+          {failed ? <>
+            {zh ? "暂时只能显示摘要" : "Only the preview is available"}
+            <button type="button" onClick={() => setFailed(false)}>
+              <RotateCw size={14} aria-hidden />{zh ? "重试加载全文" : "Retry full reply"}
+            </button>
+          </> : <><LoaderCircle size={15} aria-hidden />{zh ? "正在读取完整回复…" : "Loading full reply…"}</>}
+        </div>
+        <StepMarkdown content={step.content} runId={runId} hasSources={step.hasSources} />
+      </>}
+  </div>;
+}
+
+function StepReading(props: ReadingProps) {
+  const { step } = props;
   const { locale } = useI18n();
   const [state, setState] = useState<"unread" | "open" | "closed">("unread");
   const open = state === "open";
@@ -32,7 +107,7 @@ function StepReading({ step }: { step: NonNullable<ReturnType<typeof taskResultM
       <strong>{step.title}</strong><ChevronDown size={16} aria-hidden />
     </button>
     <div id={id} className="task-result-step-body" inert={!open} aria-hidden={!open}>
-      <div>{state !== "unread" && <StepMarkdown content={step.content} runId={step.runId} hasSources={step.hasSources}/>}</div>
+      <div>{state !== "unread" && <StepReply {...props} />}</div>
     </div>
   </section>;
 }
@@ -40,22 +115,42 @@ function StepReading({ step }: { step: NonNullable<ReturnType<typeof taskResultM
 export function TaskResult({ task, ...documentProps }: TaskDocumentListProps & { task: Task }) {
   const { locale } = useI18n();
   const copy = taskCopy(locale);
-  const display = taskResultModel(task);
+  const surface = useRef<HTMLElement>(null);
+  const display = useMemo(() => taskResultModel(task), [task]);
+  const [loaded, setLoaded] = useState(() => new Map<string, ThreadReply>());
+  const onLoaded = useCallback((reply: ThreadReply) => {
+    setLoaded(current => new Map(current).set(reply.run_id, reply));
+  }, []);
+  const replies = useMemo(() => {
+    const texts = new Map<string, string>();
+    if (display) for (const step of [display.source, ...display.steps]) {
+      if (!step?.completedReply || !step.runId) continue;
+      const reply = loaded.get(step.runId);
+      if (!step.needsFullText) texts.set(step.runId, step.content);
+      else if (reply && matchesStepReply(step, task.thread_id, reply)) texts.set(step.runId, reply.text);
+    }
+    return texts;
+  }, [display, loaded, task.thread_id]);
   if (!display) return <div className="task-result-empty"><FileOutput size={17}/><p>{copy.noResult}</p></div>;
   const { source } = display;
   const title = display.title && display.title !== "Task result" ? display.title : source?.title ?? copy.result;
-  return <article className="task-result" data-completed={task.status === "completed" || undefined}>
+  const reading = (step: StepResult) => ({ task, step, text: step.runId ? replies.get(step.runId) : undefined, onLoaded });
+  return <article ref={surface} className="task-result" data-completed={task.status === "completed" || undefined}>
     <header>
       <span>{task.status === "completed" ? <CheckCircle2 size={15}/> : <FileOutput size={15}/>}</span>
-      <div>{title !== copy.result && <small>{copy.result}</small>}<h3 tabIndex={-1}>{title}</h3></div>
+      <div>{title !== copy.result && <small>{copy.result}
+        {source?.completedReply && (locale === "zh" ? ` · 第 ${source.ordinal + 1} 步` : ` · Step ${source.ordinal + 1}`)}
+      </small>}<h3 tabIndex={-1}>{title}</h3></div>
     </header>
     <TaskDocumentList {...documentProps} stepTitles={new Map(task.plan.steps.map(step => [step.id, step.title]))} />
-    {display.contentType === "application/json" ? <pre>{display.content}</pre>
-      : display.contentType === "text/plain" ? <p className="task-result-plain">{display.content}</p>
-        : <StepMarkdown content={display.content} runId={source?.runId} hasSources={source?.hasSources}/>}
+    {source ? <StepReply key={source.id} {...reading(source)} />
+      : display.contentType === "application/json" ? <pre>{display.content}</pre>
+        : display.contentType === "text/plain" ? <p className="task-result-plain">{display.content}</p>
+          : <StepMarkdown content={display.content} />}
     {display.steps.length > 0 && <section className="task-result-history">
       <h4>{locale === "zh" ? "步骤结果" : "Step results"}</h4>
-      {display.steps.map(step => <StepReading key={step.id} step={step}/>)}
+      {display.steps.map(step => <StepReading key={step.id} {...reading(step)} />)}
     </section>}
+    <ReplySelectionShortcut timelineRef={surface} stepReplies={replies} />
   </article>;
 }

@@ -8,6 +8,7 @@
 .dialog::backdrop { background: rgb(15 20 30 / 38%); }
 .dialog h2 { margin: 0; font-size: 18px; }
 .dialog p { margin: 10px 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.dialog .step { color: var(--ink); overflow-wrap: anywhere; margin: 8px 0; font-weight: 550; }
 .dialog textarea {
   display: block; box-sizing: border-box; width: 100%; max-height: min(40dvh, 19rem); overflow-wrap: anywhere;
   resize: none; padding: 12px; border: 1px solid var(--line); border-radius: 8px;

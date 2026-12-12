@@ -10,6 +10,7 @@ import { QuestionCard } from "../questions/question-card";
 import { useI18n } from "@/shared/lib/i18n";
 import { taskCopy } from "./task-copy";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
+import { GuidanceHistory, guidanceForTask, StepGuidance } from "./task-guidance";
 import { TaskEvidenceList } from "./task-evidence-list";
 import { remainingTaskEvidence, taskDocuments, type OpenTaskArtifact } from "./task-artifact-model";
 import { TaskDocumentList } from "./task-document-list";
@@ -20,8 +21,8 @@ import { TaskStepDetail } from "./task-step-detail";
 import { TaskStepList } from "./task-step-list";
 
 type QuestionLanding = { inputId: string; stepId: string };
-type StepLanding = QuestionLanding | { approvalId: string; stepId: string };
-export type TaskCanvasLanding = StepLanding | { resultTaskId: string } | { documentTab: TaskCanvasTab };
+type StepLanding = QuestionLanding | { guidanceId: string; stepId: string } | { approvalId: string; stepId: string };
+export type TaskCanvasLanding = StepLanding | { guidanceTaskId: string } | { resultTaskId: string } | { documentTab: TaskCanvasTab };
 
 export type TaskCanvasTab = "plan" | "evidence" | "result";
 
@@ -31,6 +32,8 @@ export function TaskCanvas({
   openingArtifactId,
   onOpenArtifact,
   onAnswer,
+  onWithdraw,
+  onRestoreGuidance,
   onDecision,
   approvalBusy,
   landing,
@@ -45,6 +48,8 @@ export function TaskCanvas({
   landing?: TaskCanvasLanding | null;
   approvalBusy: boolean;
   onDecision: (runId: string, approvalId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
+  onWithdraw: (id: string) => void;
+  onRestoreGuidance?: (id: string) => void;
   onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
   openingArtifactId?: string | null;
   onOpenArtifact: OpenTaskArtifact;
@@ -86,6 +91,18 @@ export function TaskCanvas({
   useLayoutEffect(() => {
     if (landing && "documentTab" in landing) setTab(landing.documentTab);
   }, [landing]);
+  const guidanceLanding = landing && "guidanceTaskId" in landing && landing.guidanceTaskId === task?.id ? landing : null;
+  const focusedGuidance = useRef<typeof guidanceLanding>(null);
+  useLayoutEffect(() => {
+    if (!guidanceLanding || guidanceLanding === focusedGuidance.current) return;
+    if (tab !== "evidence") { setTab("evidence"); return; }
+    const heading = surface.current?.querySelector<HTMLElement>("[data-guidance-history] h3");
+    if (heading) {
+      heading.closest(".task-canvas-body")?.scrollTo({ top: 0, behavior: "instant" });
+      heading.focus({ preventScroll: true });
+      focusedGuidance.current = guidanceLanding;
+    }
+  }, [guidanceLanding, tab]);
   const focusedResult = useRef<typeof resultLanding>(null);
   useEffect(() => {
     if (resultLanding) setTab("result");
@@ -107,18 +124,19 @@ export function TaskCanvas({
     if (!evidenceLanding || focusedLanding.current === evidenceLanding || tab !== "plan"
       || evidenceLanding.stepId !== session.selectedStepId) return;
     const isApproval = "approvalId" in evidenceLanding;
-    const selector = isApproval
+    const guidance = "guidanceId" in evidenceLanding;
+    const selector = guidance ? `[data-guidance-id="${CSS.escape(evidenceLanding.guidanceId)}"]` : isApproval
       ? `[data-approval-id="${CSS.escape(evidenceLanding.approvalId)}"]`
       : `[data-task-input-id="${CSS.escape(evidenceLanding.inputId)}"] .agent-question`;
     const card = surface.current?.querySelector<HTMLElement>(selector);
-    const focus = card?.querySelector<HTMLElement>(isApproval ? ".action-confirmation-heading strong"
+    const focus = guidance ? card : card?.querySelector<HTMLElement>(isApproval ? ".action-confirmation-heading strong"
       : card.dataset.state === "pending" ? ".agent-question-prompt" : "h3");
     if (!focus || !card) return;
     focus.focus({ preventScroll: true });
     const body = card.closest<HTMLElement>(".task-canvas-body");
     if (body) {
       const cardBounds = card.getBoundingClientRect();
-      const stepHeading = isApproval && card.dataset.state === "pending"
+      const stepHeading = guidance || (isApproval && card.dataset.state === "pending")
         ? card.closest(".task-step-detail")?.querySelector(":scope > header h3")
         : null;
       const headingTop = stepHeading?.getBoundingClientRect().top;
@@ -135,6 +153,7 @@ export function TaskCanvas({
   // A conversational turn must not gain Task UI until the server creates a Task.
   if (!task) return null;
 
+  const guidance = guidanceForTask(task);
   const documents = taskDocuments(task);
   const selectedStep = task.plan.steps.find((step) => step.id === session.selectedStepId) ?? null;
   const selectedQuestions = task.clarifications?.filter(item => item.step_id === session.selectedStepId) ?? [];
@@ -177,13 +196,15 @@ export function TaskCanvas({
 
       <nav className="task-canvas-tabs" role="tablist" aria-label={copy.taskActivity}>
         <button type="button" role="tab" aria-selected={tab === "plan"} className={clsx(tab === "plan" && "active")} onClick={() => setTab("plan")}><ListChecks size={13} />{copy.plan}<span>{task.plan.steps.length}</span></button>
-        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{documents.length + remainingEvidence.length + extraQuestions.length + receipts.length}</span></button>
+        <button type="button" role="tab" aria-selected={tab === "evidence"} className={clsx(tab === "evidence" && "active")} onClick={() => setTab("evidence")}><ShieldCheck size={13} />{copy.evidence}<span>{documents.length + remainingEvidence.length + extraQuestions.length + receipts.length + guidance.length}</span></button>
         <button type="button" role="tab" aria-selected={tab === "result"} className={clsx(tab === "result" && "active")} onClick={() => setTab("result")}><FileOutput size={13} />{copy.result}</button>
       </nav>
 
       {session.error && (
         <div className="task-canvas-error" role="alert">
-          <CircleAlert size={14} /><span>{session.error}</span>
+          <CircleAlert size={14} /><span>{session.error === "withdraw-failed"
+            ? (locale === "zh" ? "暂时无法撤回。请核对补充记录，只有还在等待的要求可以撤回。" : "Couldn’t confirm withdrawal. Check the history. Only queued messages can be withdrawn.")
+            : session.error}</span>
           {onDismissError && <button type="button" onClick={onDismissError}>{copy.cancel}</button>}
         </div>
       )}
@@ -224,6 +245,7 @@ export function TaskCanvas({
                       />
                     </div>
                   ))}
+                  {selectedStep && <StepGuidance task={task} stepId={selectedStep.id} />}
                 </TaskStepDetail>
               </div>
             </div>
@@ -231,6 +253,8 @@ export function TaskCanvas({
         )}
         {tab === "evidence" && (
           <div className="task-evidence-surface">
+            <GuidanceHistory items={guidance} task={task} busy={session.pendingCommands.length > 0 || session.planSaving}
+              onWithdraw={onWithdraw} onRestore={onRestoreGuidance} onStep={(guidanceId, stepId) => openStepLanding({ guidanceId, stepId })} />
             {stepIds.map(stepId => {
               const stepDocuments = documents.filter(doc => doc.stepId === stepId);
               const items = remainingEvidence.filter(item => item.step_id === stepId);
@@ -267,7 +291,7 @@ export function TaskCanvas({
                 <TaskEvidenceList task={task} empty={false} evidence={items} clarifications={task.clarifications} onOpenClarification={openQuestion} />
               </section>;
             })}
-            {!allEvidence.length && !extraQuestions.length && !receipts.length && <p className="task-evidence-empty">{copy.noEvidence}</p>}
+            {!guidance.length && !allEvidence.length && !extraQuestions.length && !receipts.length && <p className="task-evidence-empty">{copy.noEvidence}</p>}
             {task.checkpoints.length > 0 && (
               <details className="task-checkpoints">
                 <summary><Flag size={15} aria-hidden />{locale === "zh" ? "完成记录" : "Completion records"}<small>{task.checkpoints.length}</small><ChevronRight size={16} aria-hidden /></summary>
@@ -286,7 +310,6 @@ export function TaskCanvas({
         {isApprovalPrompt && pendingApproval && (visiblePrompt !== pendingApproval.id || tab !== "plan" || session.selectedStepId !== pendingApproval.step_id) && (
           <button className="task-question-jump" type="button" onClick={() => openStepLanding({ approvalId: pendingApproval.id, stepId: pendingApproval.step_id })}><ShieldCheck size={16} aria-hidden />{locale === "zh" ? "查看待审核操作" : "Review action"}</button>
         )}
-        {task.pending_intervention && <span className="task-intervention-chip"><i />{task.pending_intervention.message}</span>}
         <TaskControls
           status={task.status}
           pendingCommands={session.pendingCommands}

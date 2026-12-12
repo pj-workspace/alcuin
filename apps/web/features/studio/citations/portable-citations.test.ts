@@ -4,7 +4,7 @@ import type { ExecutionEvent } from "@alcuin/contracts";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { collectCitationSources } from "./citation-model.ts";
-import { hasUnresolvedPortableCitations, portableCitationMarkdown, resolvePortableCitationMarkdown } from "./portable-citations.ts";
+import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, resolvePortableCitationMarkdown } from "./portable-citations.ts";
 
 function event(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `citation-${sequence}`, type: "citation.created", run_id: "run-copy", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
@@ -225,4 +225,9 @@ test("confirmed answers copy only the original number and a neutral source note"
   const result = portableCitationMarkdown(`[[cite:s2]] [private answer](${locator})`, sources);
   assert.match(result, /Source 2: Confirmed answer/);
   assert.doesNotMatch(result, /private|answer:\/\//);
+});
+
+test("reply previews show readable prose without rebinding the old run’s source numbers", () => {
+  assert.equal(replyExcerptPreview("**交接**\n\n确认时间。 [[cite:s1]]"), "交接 确认时间。");
+  assert.equal(replyExcerptPreview("Show `[[cite:s1]]` in code."), "Show [[cite:s1]] in code.");
 });

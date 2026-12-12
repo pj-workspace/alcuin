@@ -6,6 +6,10 @@ Open Studio and start a conversation. Click the model name in the message box to
 
 Scroll up, select a passage, or open a citation while an answer is streaming to read at your own pace. Choose **Back to latest** to follow the answer again. When you switch chats or refresh in the same tab, Studio remembers your reading position. Opening a search result, citation, or pending question takes you directly to that item.
 
+To get another take in the same conversation, choose **More → Try another model** under a completed reply. Review the question, add any files or searches you need, and send when ready. Sending or canceling restores your previous draft and model settings. Choose **Compare replies** under the new answer to check each model and its sources, quote either answer, or jump back to it in the chat.
+
+On a phone, swipe between the two replies or tap their tabs. Each keeps its own reading position. Choose **Quote both replies** to bring both into your draft, or **Select passages** to pick a section from each. For replies longer than 1,200 characters, select a passage instead of quoting the whole reply. Studio checks both excerpts before adding either one. You can review the pair and edit your question before sending.
+
 To try a different direction, open **More → Branch from here** under a completed chat reply. The new chat can use the earlier conversation through that reply. Expand **Earlier messages** to see the text it received or jump to the original message and its sources. Choose **Back to branch** to return to your draft. You can continue either chat independently.
 
 To keep a dedicated assistant, choose **Workspace tools → Assistants → New assistant**. Give it a name, add any working preferences, then choose **Save and start chatting**. The directory also offers customization for knowledge and permissions. A fresh workspace prepares its own private assistant automatically. Running a conversation uses the saved configuration and requires no publishing step.
@@ -79,6 +83,8 @@ Alcuin is a working **pre-alpha prototype**. It currently includes:
 - Run-local citation IDs shared by tool evidence, inline answer references, source inspection, Markdown Artifacts, and Word references; sources include available snippets and metadata without invented PDF pages or claims of automatic fact verification
 - Installed native Skills, always/conditional/manual Rules, Workspace preferences, and scoped per-Run snapshots; plugin importers adapt supported declarative resources without executing arbitrary imported scripts or hooks
 - Durable sequential Tasks with explicit steps, checkpoints, approvals, and pause/resume/cancel/retry controls. A step can ask for missing information. You can answer or skip, continue the same step, and reopen its question and your response from the task or work records.
+- Send follow-up instructions while a Task is running or waiting. Open **Your guidance** to withdraw a queued message, put it back in your draft for editing, or jump to the step that received it. Each new step or retry takes one queued message in order. The current step, pending questions and approvals stay unchanged.
+- Open **View task result** to read the full reply and check its sources. Expand an earlier step to see its reply and the guidance it received. Choose **Quote and ask** or select a passage to add it to your draft. You can combine up to four excerpts of 1,200 characters each before sending a question.
 - Workspace-scoped Agent creation and selection with versioned declarative definitions behind a FastAPI control plane
 - An authoritative Workspace Tool Catalog that exposes configured built-ins and installed Extension tools with runtime availability, mutation metadata, and contributing Extension ownership
 - A replaceable runtime boundary with a LangGraph ReAct demo adapter and an optional OpenAI-compatible streaming adapter
@@ -169,6 +175,8 @@ To compare decisions from different conversations, choose **Select excerpts** in
 To check the wording before sending, expand a draft excerpt and choose **Review original**. The current excerpt is highlighted in its message. Choose **Adjust excerpt**, select the words you want, then **Use selection**. To quote one sentence, place the cursor in it and choose **Select sentence**. Closing the reader without saving keeps your previous selection. For the full conversation, choose **Open original in new tab**. Your draft stays open.
 
 In the answer, select a citation to read the excerpt, its speaker and its original time. **Open original message** takes you to those words in context. **Back to citation** returns to the reference you were reading.
+
+When you quote a reply, include its numbered citation to keep the source within reach. Expand the quote in your draft, sent message or follow-up answer. Under **Cited in this passage**, choose a source to check the original question, saved excerpt and retrieval time. For a document, choose **Read in context** to see the highlighted passage. **Go back** returns to the same source. If the source belongs to this chat, **Add to question** puts it in your draft for review.
 
 ### Talk to your agent
 

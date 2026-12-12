@@ -84,7 +84,18 @@ async def test_no_input_remains_pending_then_first_input_gets_local_title():
     assert repo.thread["title_status"] == "ready"
 
 
-async def test_model_is_nonblocking_capability_free_and_single_claim():
+@pytest.mark.parametrize(
+    ("model_text", "expected"),
+    [
+        ("Reusable agents", "Reusable agents"),
+        ("Draft title: **Lantern AMBER**.", "Lantern AMBER."),
+        ("## 标题：**引用核对**", "引用核对"),
+        ("How `a_b` works in C#", "How a_b works in C#"),
+        ("A title\nAnd some commentary", "Summarize research on reusable agents"),
+        ("**标题：** test-key", "Summarize research on reusable agents"),
+    ],
+)
+async def test_model_is_nonblocking_capability_free_and_single_claim(model_text, expected):
     entered, release = asyncio.Event(), asyncio.Event()
     calls = []
 
@@ -101,7 +112,7 @@ async def test_model_is_nonblocking_capability_free_and_single_claim():
         events = [
             {
                 "choices": [
-                    {"delta": {"content": "Reusable agents"}, "finish_reason": None}
+                    {"delta": {"content": model_text}, "finish_reason": None}
                 ]
             },
             {"choices": [{"delta": {}, "finish_reason": "stop"}]},
@@ -118,7 +129,7 @@ async def test_model_is_nonblocking_capability_free_and_single_claim():
     assert len(calls) == 1
     release.set()
     await settle(namer)
-    assert repo.thread["title"] == "Reusable agents"
+    assert repo.thread["title"] == expected
 
 
 @pytest.mark.parametrize(

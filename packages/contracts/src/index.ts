@@ -584,6 +584,8 @@ export interface MessageReferencePart extends MessageReferencePointer {
   thread_title: string;
   created_at: string;
   excerpt: string;
+  /** Server-resolved prose markers on saved assistant quotes. An empty list means literal examples only. */
+  citation_markers?: { start: number; end: number; citation_id: string }[];
 }
 
 /** A temporary reading window around a verified excerpt from one saved message. */
@@ -593,6 +595,8 @@ export interface MessageReferenceContext {
   after: string;
   has_earlier: boolean;
   has_later: boolean;
+  /** Half-open Unicode code point offsets within reference.excerpt, scoped to its source run. */
+  citation_markers?: { start: number; end: number; citation_id: string }[];
 }
 
 export interface MessageSearchHit extends MessageReferencePointer {
@@ -687,6 +691,14 @@ export interface Run {
   task_step_title?: string | null;
   created_at: string;
   completed_at?: string | null;
+}
+
+/** Exact text of one completed assistant output, before Markdown rendering. */
+export interface ThreadReply {
+  thread_id: string;
+  run_id: string;
+  message_id: string;
+  text: string;
 }
 
 export interface ThreadDetail {

@@ -9,6 +9,7 @@ import type { TaskPlanDraft } from "./task-session-reducer";
 export function TaskPlanEditor({
   draft,
   busy = false,
+  submitDisabled = false,
   onChange,
   onSave,
   onCancel,
@@ -18,6 +19,7 @@ export function TaskPlanEditor({
 }: {
   draft: TaskPlanDraft;
   busy?: boolean;
+  submitDisabled?: boolean;
   onChange: (draft: TaskPlanDraft) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -54,7 +56,7 @@ export function TaskPlanEditor({
   };
 
   return (
-    <form className="task-plan-editor" onSubmit={(event) => { event.preventDefault(); if (valid && !busy) onSave(); }}>
+    <form className="task-plan-editor" onSubmit={(event) => { event.preventDefault(); if (valid && !busy && !submitDisabled) onSave(); }}>
       {!proposal && <header><div><small>{copy.plan}</small><h3>{copy.editPlan}</h3></div><p>{copy.editHint}</p></header>}
       <label className="task-plan-goal">
         <span>{copy.task}</span>
@@ -93,8 +95,8 @@ export function TaskPlanEditor({
       <button type="button" className="task-add-step" onClick={addStep} disabled={busy || draft.steps.length >= maxSteps}><Plus size={13} />{copy.addStep}</button>
       <footer>
         <button type="button" className="task-editor-cancel" onClick={onCancel} disabled={busy}>{copy.cancel}</button>
-        <button type="submit" className="task-editor-save" disabled={busy || !valid}>
-          {busy ? <LoaderCircle className="task-control-spinner" size={13} /> : <Save size={13} />}{submitLabel ?? copy.savePlan}
+        <button type="submit" className="task-editor-save" disabled={busy || submitDisabled || !valid}>
+          {busy || submitDisabled ? <LoaderCircle className="task-control-spinner" size={13} /> : <Save size={13} />}{submitLabel ?? copy.savePlan}
         </button>
       </footer>
     </form>

@@ -6,6 +6,7 @@ import type { TaskStatus } from "@alcuin/contracts";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
 import { useI18n } from "@/shared/lib/i18n";
+import { GuidanceSummary } from "./task-guidance";
 import { taskCopy } from "./task-copy";
 import { TaskControls, type TaskControlHandlers } from "./task-controls";
 import type { PendingTaskCommand, TaskSessionPhase } from "./task-session-reducer";
@@ -21,12 +22,14 @@ export function TaskInlineStatus({
   pendingCommands = [],
   onCommand,
   onOpen,
+  onGuidance,
 }: {
   projection: TaskProjection;
   phase?: TaskSessionPhase;
   pendingCommands?: PendingTaskCommand[];
   onCommand?: TaskControlHandlers["onCommand"];
   onOpen?: () => void;
+  onGuidance: () => void;
 }) {
   const task = projection.task;
   const { locale } = useI18n();
@@ -71,6 +74,7 @@ export function TaskInlineStatus({
         </span>
         {onOpen && <ChevronRight className="task-inline-chevron" size={15} />}
       </button>
+      <GuidanceSummary task={task} onOpen={onGuidance} />
       {onCommand && (
         <TaskControls
           compact

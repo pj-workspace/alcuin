@@ -1,0 +1,13 @@
+.action svg { flex: none; color: var(--muted); }
+.arrow { margin-inline-start: auto; }
+.panel p {
+  margin: 2px 10px 6px;
+  font: 400 13px/1.5 var(--font-ui);
+  color: var(--muted);
+}
+.choices { padding-block-start: 4px; border-top: 1px solid var(--line-soft); }
+.choices button { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .panel { animation: disclose 160ms var(--ease-out); }
+}
+@keyframes disclose { from { opacity: 0; transform: translateX(5px); } }

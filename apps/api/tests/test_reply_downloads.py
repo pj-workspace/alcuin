@@ -18,6 +18,58 @@ def test_unsafe_or_non_heading_uses_localized_title(body):
     assert reply_title(body, "en") == "Alcuin reply"
 
 
+def test_saved_reply_preserves_task_text_and_quote_offsets_beyond_summary():
+    from test_api import make_client
+
+    with make_client() as client:
+        store = client.app.state.store
+        workspace = "ws_demo"
+        headers = {"X-Alcuin-Workspace": workspace}
+        thread = store.create_thread(workspace, "agt_starter", "Task", {})
+        run = store.create_run_with_messages(
+            workspace, thread["id"], thread["agent_version_id"], "",
+            [{"type": "task_instruction", "task_id": "task", "step_id": "step", "text": "private"}], 2,
+        )
+        path = f"/v1/threads/{thread['id']}/runs/{run['id']}/reply"
+        assert client.get(path, headers=headers).status_code == 409
+        prefix = "  # 标题\n\n" + "段" * 4000 + "🌍"
+        tail = "**末段**  \n"
+        message = store.finalize_run_with_assistant_message(workspace, run["id"], "completed", [
+            {"type": "text", "text": prefix},
+            {"type": "attachment", "name": "private attachment"},
+            {"type": "text", "text": tail},
+        ], estimated_tokens=2000)
+        response = client.get(path, headers=headers)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["Cache-Control"]
+        assert response.json() == {
+            "thread_id": thread["id"], "run_id": run["id"], "message_id": message["id"], "text": prefix + tail,
+        }
+        preview = client.post("/v1/search/messages/preview", headers=headers, json={
+            "thread_id": thread["id"], "run_id": run["id"], "role": "assistant",
+            "start": len(prefix), "end": len(prefix + tail),
+        })
+        assert preview.status_code == 200
+        assert preview.json()["excerpt"] == tail
+
+
+def test_saved_reply_with_configured_secret_across_text_parts_is_unavailable():
+    from test_api import make_client
+
+    with make_client() as client:
+        store = client.app.state.store
+        workspace = "ws_demo"
+        thread = store.create_thread(workspace, "agt_starter", "Conversation", {})
+        run = store.create_run(workspace, thread["id"], thread["agent_version_id"], "private")
+        store.finalize_run_with_assistant_message(workspace, run["id"], "completed", [
+            {"type": "text", "text": "private test-provider-"}, {"type": "text", "text": "key"},
+        ], estimated_tokens=4)
+        path = f"/v1/threads/{thread['id']}/runs/{run['id']}/reply"
+        response = client.get(path, headers={"X-Alcuin-Workspace": workspace})
+        assert response.status_code == 404
+        assert "test-provider-key" not in response.text
+
+
 def test_reply_downloads_use_saved_text_and_current_run_sources():
     from test_api import make_client
 
@@ -58,14 +110,15 @@ def test_reply_downloads_use_saved_text_and_current_run_sources():
             assert "Evidence" in body and "used source" in body and "[[cite:unused]]" in body
             assert "Earlier conversation" in body and "[4] 已确认的回答" in body
             assert "unused source" not in body and "private" not in body
-        assert client.get(path.replace(thread["id"], other["id"]), headers=headers).status_code == 404
-        assert client.get(path, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
         now = int(time.time())
         token = issue_embed_token(EmbedClaims(
             workspace_id=workspace, agent_id="agt_starter", agent_version_id=thread["agent_version_id"],
             origin=headers["Origin"], allowed_actions=["thread:create"], issued_at=now, expires_at=now + 60,
         ))
-        assert client.get(path, headers={"Origin": headers["Origin"], "Authorization": f"Bearer {token}"}).status_code == 403
+        for endpoint in (path, path.removesuffix("/download")):
+            assert client.get(endpoint.replace(thread["id"], other["id"]), headers=headers).status_code == 404
+            assert client.get(endpoint, headers={"X-Alcuin-Workspace": "ws_other"}).status_code == 404
+            assert client.get(endpoint, headers={"Origin": headers["Origin"], "Authorization": f"Bearer {token}"}).status_code == 403
 
 
 def test_partial_reply_download_requires_persisted_visible_output():
@@ -82,8 +135,10 @@ def test_partial_reply_download_requires_persisted_visible_output():
             store.append_event(workspace, run["id"], "output.delta", {"delta": "transient"})
             store.set_run_status(workspace, run["id"], status)
             assert client.get(path, headers=headers).status_code == 409
+            assert client.get(path.removesuffix("/download"), headers=headers).status_code == 409
             content = "  " if status == "completed" else "Saved partial"
             store.finalize_assistant_message(workspace, run["id"], status, content, 2)
+            assert client.get(path.removesuffix("/download"), headers=headers).status_code == 409
             for extension in ("md", "docx"):
                 response = client.get(path, params={"format": extension, "locale": "en"}, headers=headers)
                 if status == "completed":

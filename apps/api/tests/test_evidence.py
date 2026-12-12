@@ -305,6 +305,39 @@ def test_conversation_ranges_remain_bound_to_distinct_messages_on_resume():
     assert _register(resumed, _citation("https://example.org")).citation_events[0]["citation_id"] == "s3"
 
 
+def test_quoted_replies_do_not_inherit_each_others_run_local_markers():
+    parts = [{
+        "type": "message_reference", "thread_id": "thread", "thread_title": "Comparison",
+        "run_id": f"reply-{i}", "role": "assistant", "start": 0, "end": len(text),
+        "excerpt": text, "created_at": "2026-12-01T12:00:00Z",
+    } for i, text in enumerate(("甲 [[cite:s1]]", "乙 [[cite:s1]]"))]
+    result = RunCitationRegistry("current").register_references(parts)
+    model = json.loads(result.model_content.split("JSON:\n", 1)[1])
+    assert "[[cite:s1]]" not in result.model_content
+    assert "not independent verification" in model["evidence_notice"]
+    assert [row["citation_id"] for row in model["evidence"]] == ["s1", "s2"]
+    for part, event, row in zip(parts, result.citation_events, model["evidence"], strict=True):
+        assert event["snippet"] == part["excerpt"]
+        assert event["metadata"]["run_id"] == part["run_id"]
+        assert row == {**event, "snippet": part["excerpt"].replace("[[cite:s1]]", "")}
+    resumed = RunCitationRegistry("current", events=[
+        {"type": "citation.created", "run_id": "current", "payload": event} for event in result.citation_events
+    ]).register_references(parts)
+    assert not resumed.citation_events and resumed.model_content == result.model_content
+
+
+def test_quoted_code_and_user_citation_examples_remain_literal():
+    code = "Example `[[cite:s1]]`\n\n~~~text\n[[cite:s2]]\n~~~"
+    parts = [{
+        "type": "message_reference", "thread_id": "thread", "thread_title": "Examples",
+        "run_id": "earlier", "role": role, "start": 0, "end": len(text),
+        "excerpt": text, "created_at": "2026-12-01T12:00:00Z",
+    } for role, text in (("user", "Explain [[cite:s1]]"), ("assistant", code))]
+    result = RunCitationRegistry("current").register_references(parts)
+    rows = json.loads(result.model_content.split("JSON:\n", 1)[1])["evidence"]
+    assert [row["snippet"] for row in rows] == [part["excerpt"] for part in parts]
+
+
 def test_human_answer_identity_and_original_text_survive_registry_replay():
     args = dict(thread_id="thr_1", input_id="inp_1", question="Which option?", answer="是", answered_at=None)
     registry = RunCitationRegistry("run_1")

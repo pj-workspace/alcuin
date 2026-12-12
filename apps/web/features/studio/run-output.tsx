@@ -50,6 +50,7 @@ export function RunOutput({
   runId,
   quoteThreadId,
   canBranch,
+  comparison,
   saveKind,
   interaction,
   documentLinks,
@@ -67,6 +68,7 @@ export function RunOutput({
   runId?: string | null;
   quoteThreadId?: string | null;
   canBranch?: boolean;
+  comparison?: ReactNode;
   saveKind?: "complete" | "incomplete";
   interaction?: ReactNode;
   documentLinks?: ReactNode;
@@ -216,11 +218,11 @@ export function RunOutput({
         <DocumentQuoteActions passageReference={passageReference} reference={documentReference} attachments={attachments}>
           <CitationResponse afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
             withSourcePositions={quoteAvailable}
-            extraAction={runId && (status === "completed" || saveKind) && <ReplyMoreActions key={runId}
+            extraAction={runId && (status === "completed" || saveKind) && <>{comparison}<ReplyMoreActions key={runId}
               events={events} receiptThreadId={quoteThreadId}
               branchable={canBranch === true && status === "completed"}
               runId={runId} threadId={quoteAvailable ? quoteThreadId : null} saveThreadId={saveKind ? quoteThreadId : null} incomplete={saveKind === "incomplete"}
-              text={assistantText} speech={status === "completed" && !!speechAvailable} />} />
+              text={assistantText} speech={status === "completed" && !!speechAvailable} /></>} />
         </DocumentQuoteActions>
       </div>
     )}

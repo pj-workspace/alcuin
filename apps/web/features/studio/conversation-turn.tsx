@@ -9,6 +9,7 @@ import { memo } from "react";
 
 import { MessageAttachments } from "@/features/studio/attachments";
 import { RunOutput } from "@/features/studio/run-output";
+import { CompareReplies } from "./reply-comparison";
 import { savedReplyKind, type ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
 import { useI18n } from "@/shared/lib/i18n";
@@ -26,6 +27,8 @@ import { PassageReferenceButton } from "./attachments/passage-followup";
 
 export const ConversationTurn = memo(function ConversationTurn({
   turn,
+  originalReply,
+  pairedRevision,
   documents,
   workspaceId,
   threadId,
@@ -46,6 +49,8 @@ export const ConversationTurn = memo(function ConversationTurn({
   canvasApprovals,
 }: {
   turn: ConversationTurnModel;
+  originalReply?: ConversationTurnModel;
+  pairedRevision?: string;
   documents?: ConversationDocument[];
   workspaceId: string;
   threadId: string | null;
@@ -102,7 +107,7 @@ export const ConversationTurn = memo(function ConversationTurn({
                 fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
               <CornerLeftUp size={13} aria-hidden="true" />{locale === "zh" ? "查看上一条回复" : "View previous reply"}
             </Link>}
-            {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part}
+            {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
               returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}
             {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}
@@ -130,6 +135,9 @@ export const ConversationTurn = memo(function ConversationTurn({
             status={turn.status}
             runId={turn.runId}
             canBranch={turn.canBranch}
+            comparison={originalReply && threadId && turn.runId && turn.status === "completed" && !turn.optimistic &&
+              turn.assistantText.trim() && <CompareReplies key={threadId} threadId={threadId}
+                original={originalReply} revised={turn} onCopy={onCopy} />}
             saveKind={savedReplyKind(turn)}
             quoteThreadId={turn.optimistic ? undefined : threadId}
             running={running}

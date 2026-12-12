@@ -6,24 +6,24 @@ import { sentenceSelection, sourceSelectionMap } from "./message-source-selectio
 import styles from "./reply-quote-picker.module.css";
 
 type Range = { start: number; end: number };
-const limit = 1200;
+export const replyQuoteLimit = 1200;
 
 function initialSelection(source: ReturnType<typeof sourceSelectionMap>, initial?: Range): Range {
   const { text, offsets } = source;
   if (initial?.start === 0 && initial.end === 0) return { start: 0, end: 0 };
-  if (initial && initial.start >= 0 && initial.end > initial.start && initial.end - initial.start <= limit) {
+  if (initial && initial.start >= 0 && initial.end > initial.start && initial.end - initial.start <= replyQuoteLimit) {
     const start = offsets.indexOf(initial.start);
     const end = offsets.indexOf(initial.end);
     if (start >= 0 && end > start && text.slice(start, end).trim()) return { start, end };
   }
-  if (offsets[offsets.length - 1] <= limit) return { start: 0, end: text.length };
+  if (offsets[offsets.length - 1] <= replyQuoteLimit) return { start: 0, end: text.length };
   const start = Math.max(0, text.search(/\S/u));
   const lineEnd = text.indexOf("\n", start);
   let end = start;
   const stop = lineEnd < 0 ? text.length : lineEnd;
   while (end < stop) {
     const next = end + (text.codePointAt(end)! > 0xffff ? 2 : 1);
-    if (offsets[next] - offsets[start] > limit) break;
+    if (offsets[next] - offsets[start] > replyQuoteLimit) break;
     end = next;
   }
   return { start, end };
@@ -56,8 +56,10 @@ function revealInitialSelection(input: HTMLTextAreaElement, start: number, end: 
   }
 }
 
-export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFinish }: {
+export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFinish, step, taskStep }: {
   text: string; initialRange?: Range; onConfirm(range: Range): Promise<void>; onAbort(): void; onFinish(added: boolean): void;
+  step?: "original" | "revised";
+  taskStep?: string;
 }) {
   const zh = useI18n().locale === "zh";
   const id = useId();
@@ -69,8 +71,12 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
   const source = useMemo(() => sourceSelectionMap("", "", text), [text]);
   const rangeStart = initialRange?.start;
   const rangeEnd = initialRange?.end;
-  const initial = useMemo(() => initialSelection(source, rangeStart !== undefined && rangeEnd !== undefined
-    ? { start: rangeStart, end: rangeEnd } : undefined), [source, rangeStart, rangeEnd]);
+  const initial = useMemo(() => {
+    // Pair selection never pre-accepts a clipped prefix of a long reply.
+    if ((step || (taskStep && rangeStart === undefined)) && source.offsets[source.text.length] > replyQuoteLimit) return { start: 0, end: 0 };
+    return initialSelection(source, rangeStart !== undefined && rangeEnd !== undefined
+      ? { start: rangeStart, end: rangeEnd } : undefined);
+  }, [source, rangeStart, rangeEnd, step, taskStep]);
   const [selection, setSelection] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -120,7 +126,7 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
   const start = source.offsets[selection.start];
   const end = source.offsets[selection.end];
   const length = end - start;
-  const valid = start >= 0 && end > start && length <= limit && !!source.text.slice(selection.start, selection.end).trim();
+  const valid = start >= 0 && end > start && length <= replyQuoteLimit && !!source.text.slice(selection.start, selection.end).trim();
   function close(added: boolean) {
     const node = dialog.current;
     if (!node?.open || closing.current) return;
@@ -151,10 +157,17 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
       if (!closing.current && dialog.current) setBusy(false);
     }
   }
+  const title = step === "original" ? (zh ? "选取原回答片段 · 1/2" : "Select from the original reply · 1/2")
+    : step === "revised" ? (zh ? "选取新回答片段 · 2/2" : "Select from the new reply · 2/2")
+    : zh ? "引用回复片段" : "Quote a reply";
+  const action = step === "original" ? (zh ? "下一步" : "Next")
+    : step === "revised" ? (zh ? "引用这两段" : "Quote both")
+    : zh ? "添加引用" : "Add quote";
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={id}
     onClickCapture={event => { if (closing.current) event.stopPropagation(); }}
     onCancel={event => { event.preventDefault(); close(false); }}>
-    <h2 id={id}>{zh ? "引用回复片段" : "Quote a reply"}</h2>
+    <h2 id={id}>{title}</h2>
+    {taskStep && <p className={styles.step}>{taskStep}</p>}
     <p id={id + "-help"}>{zh ? "拖选或长按选取文字，也可用 Shift + 方向键调整。"
       : "Drag or touch and hold to select. Adjust with Shift + arrow keys."}</p>
     <textarea ref={field} value={source.text} disabled={busy} rows={1} readOnly spellCheck={false} aria-label={zh ? "回复原文" : "Reply source"}
@@ -166,16 +179,18 @@ export function ReplyQuotePicker({ text, initialRange, onConfirm, onAbort, onFin
       }} />
     <div className={styles.selectionTools}>
     <button type="button" disabled={busy} onClick={selectSentence}>{zh ? "选中当前句" : "Select sentence"}</button>
-    <p role="status" data-invalid={!valid}>{rangeStart === 0 && rangeEnd === 0 && length === 0
+    <p role="status" data-invalid={!valid && !((step || taskStep) && !length)}>{(step || taskStep) && !length
+      ? (zh ? "请选择一段，最多 1,200 字" : "Select up to 1,200 characters")
+      : rangeStart === 0 && rangeEnd === 0 && length === 0
       ? (zh ? "请在原文中重新选择要引用的文字。" : "Select the text to quote again in the reply source.")
       : start < 0 || end < 0 ? (zh ? "请选中完整字符。" : "Select complete characters.")
-      : length > limit ? (zh ? `已选 ${length} 字，请缩短至 1200 字以内。` : `${length} characters selected. Shorten the quote to 1,200.`)
+      : length > replyQuoteLimit ? (zh ? `已选 ${length} 字，请缩短至 1200 字以内。` : `${length} characters selected. Shorten the quote to 1,200.`)
       : zh ? `已选 ${length} / 1200 字` : `${length} / 1,200 characters selected`}</p>
     </div>
     {error && <p role="alert">{error}</p>}
     <footer>
       <button type="button" onClick={() => close(false)}>{zh ? "取消" : "Cancel"}</button>
-      <button type="button" disabled={!valid || busy} onClick={confirm}>{busy ? (zh ? "正在添加…" : "Adding…") : (zh ? "添加引用" : "Add quote")}</button>
+      <button type="button" disabled={!valid || busy} onClick={confirm}>{busy && step !== "original" ? (zh ? "正在添加…" : "Adding…") : action}</button>
     </footer>
   </dialog>;
 }

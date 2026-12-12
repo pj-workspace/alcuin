@@ -17,7 +17,7 @@ import httpx
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
-from alcuin_documents import DocumentExportError
+from alcuin_documents import DocumentExportError, citation_markers_in_range
 from alcuin_knowledge import (
     DocumentParseError,
     DocumentParser,
@@ -1244,7 +1244,7 @@ def create_app(
             raise missing("Message excerpt")
         text = source["source_text"]
         excerpt = text[pointer.start:pointer.end]
-        secrets = configured_secrets(settings)
+        secrets = thread_title_secrets(settings)
         if overlaps_secret(text, pointer.start, pointer.end, secrets):
             raise missing("Message excerpt")
         title = source["thread_title"]
@@ -1257,9 +1257,13 @@ def create_app(
 
         return reference, text, secrets
 
-    def resolve_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> MessageReference:
-        reference, _, _ = resolve_message_source(scope, pointer)
-        return reference
+    def snapshot_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> dict:
+        reference, text, _ = resolve_message_source(scope, pointer)
+        part = reference.model_dump()
+        if reference.role == "assistant" and "[[cite:" in reference.excerpt:
+            # The selected range can start inside a code fence or link label.
+            part["citation_markers"] = citation_markers_in_range(text, pointer.start, pointer.end)
+        return part
 
     @app.post("/v1/search/messages/context", response_model=MessageReferenceContext)
     def message_reference_context(
@@ -1284,6 +1288,7 @@ def create_app(
         return MessageReferenceContext(
             reference=reference, before=text[left:start], after=text[end:right],
             has_earlier=left > 0, has_later=right < len(text),
+            citation_markers=citation_markers_in_range(text, start, end) if reference.role == "assistant" else [],
         )
 
     @app.post("/v1/search/messages/preview", response_model=MessageReference)
@@ -1293,7 +1298,8 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         response.headers["Cache-Control"] = "private, no-store"
-        return resolve_message_reference(scope, payload)
+        reference, _, _ = resolve_message_source(scope, payload)
+        return reference
 
     @app.post("/v1/search/messages", response_model=list[MessageSearchResult])
     def search_messages(
@@ -1304,7 +1310,7 @@ def create_app(
         query = payload.query.strip()
         if not query or "\x00" in query:
             return []
-        secrets = configured_secrets(settings) if payload.quotable_only else ()
+        secrets = thread_title_secrets(settings) if payload.quotable_only else ()
         padding = max((len(secret) for secret in secrets if secret), default=0)
         hits = repository.search_messages(scope.workspace_id, query, quotable_only=payload.quotable_only,
                                           thread_id=payload.thread_id, guard_chars=padding)
@@ -1467,11 +1473,19 @@ def create_app(
             if not public_query_contains_credentials(question, settings)
         }
 
-    def mark_revisable_questions(scope: RequestScope, thread_id: str, messages: list[dict]) -> None:
+    def prepare_thread_messages(scope: RequestScope, thread_id: str, messages: list[dict]) -> None:
         candidates = [m for m in messages if m.get("run_id") and m["role"] == "user"]
         eligible = revisable_questions(scope, thread_id, [m["run_id"] for m in candidates])
+        secrets = thread_title_secrets(settings)
         for message in candidates:
             message["can_revise_question"] = message["run_id"] in eligible
+            # Legacy Task instructions are immutable. Only project their safe text.
+            message["parts"] = [
+                {**part, "text": redact_text(part["text"], secrets)}
+                if part.get("type") == "task_instruction" and isinstance(part.get("text"), str)
+                else part
+                for part in message["parts"]
+            ]
 
     @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail)
     async def get_thread(thread_id: str, scope: ScopeDependency) -> dict:
@@ -1481,7 +1495,7 @@ def create_app(
             raise missing("Thread")
         require_thread_agent(scope, thread)
         messages = load_thread_messages(repository, scope.workspace_id, thread_id)
-        mark_revisable_questions(scope, thread_id, messages)
+        prepare_thread_messages(scope, thread_id, messages)
         run_ids = list(
             dict.fromkeys(
                 str(message["run_id"])
@@ -1541,7 +1555,7 @@ def create_app(
             raise missing("Thread")
         require_thread_agent(scope, thread)
         messages = repository.list_messages(scope.workspace_id, thread_id, after=after, limit=limit)
-        mark_revisable_questions(scope, thread_id, messages)
+        prepare_thread_messages(scope, thread_id, messages)
         return messages
 
     @app.get(
@@ -1716,7 +1730,7 @@ def create_app(
                 for pointer in payload.citation_references
             )
         message_parts.extend(
-            resolve_message_reference(scope, pointer).model_dump() for pointer in payload.message_references
+            snapshot_message_reference(scope, pointer) for pointer in payload.message_references
         )
         message_parts.extend(artifact_references)
         if payload.passage_reference:
@@ -1819,31 +1833,53 @@ def create_app(
             run["can_revise_question"] = run_id in revisable_questions(scope, run["thread_id"], [run_id])
         return {**run, "events": repository.list_events(scope.workspace_id, run_id, after)}
 
-    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply/download")
-    async def download_thread_reply(
-        thread_id: str, run_id: str, scope: ScopeDependency,
-        format: Literal["docx", "md"] = "docx", locale: Literal["en", "zh"] = "en",
-    ) -> Response:
+    def saved_reply(
+        thread_id: str, run_id: str, scope: RequestScope, *, allow_partial: bool,
+    ) -> tuple[str, str, str]:
         require_workspace_operator(scope)
         scope.require("run:read")
         run = repository.get_run(scope.workspace_id, run_id)
         if not run or run["thread_id"] != thread_id:
             raise missing("Run")
         require_run_agent(scope, run)
+        if not allow_partial and run["status"] != "completed":
+            raise HTTPException(status_code=409, detail="A completed reply is required")
         if run["status"] not in {"completed", "failed", "cancelled"}:
             raise HTTPException(status_code=409, detail="Wait for the reply to finish before downloading")
         message_id = run.get("output_message_id")
         message = repository.get_message(scope.workspace_id, message_id) if message_id else None
-        if (not message or message["role"] != "assistant" or message["run_id"] != run_id
-                or message["thread_id"] != thread_id or message["status"] != run["status"]):
+        if (
+            not message or message["id"] != message_id or message["role"] != "assistant"
+            or message["run_id"] != run_id or message["thread_id"] != thread_id
+            or message["status"] != run["status"]
+        ):
             raise HTTPException(status_code=409, detail="No saved reply is available")
         content = "".join(part["text"] for part in message["parts"]
                           if part.get("type") == "text" and isinstance(part.get("text"), str))
         if not content.strip():
             raise HTTPException(status_code=409, detail="The saved reply has no text")
+        return message["id"], run["status"], content
+
+    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply")
+    def get_thread_reply(
+        thread_id: str, run_id: str, scope: ScopeDependency, response: Response,
+    ) -> dict[str, str]:
+        message_id, _, content = saved_reply(thread_id, run_id, scope, allow_partial=False)
+        # Redacting in place would invalidate the offsets used for message references.
+        if any(secret and secret in content for secret in thread_title_secrets(settings)):
+            raise missing("Reply")
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"thread_id": thread_id, "run_id": run_id, "message_id": message_id, "text": content}
+
+    @app.get("/v1/threads/{thread_id}/runs/{run_id}/reply/download")
+    async def download_thread_reply(
+        thread_id: str, run_id: str, scope: ScopeDependency,
+        format: Literal["docx", "md"] = "docx", locale: Literal["en", "zh"] = "en",
+    ) -> Response:
+        _, run_status, content = saved_reply(thread_id, run_id, scope, allow_partial=True)
         citations = repository.list_reply_citation_payloads(scope.workspace_id, run_id)
         try:
-            return await asyncio.to_thread(download_reply, content, format, locale, run["status"], citations)
+            return await asyncio.to_thread(download_reply, content, format, locale, run_status, citations)
         except DocumentExportError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -2071,6 +2107,9 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "Invalid public search request"})
         if request.method == "PATCH" and re.fullmatch(r"/v1/threads/[^/]+/title", request.url.path):
             return JSONResponse(status_code=422, content={"detail": "Provide a single-line title of up to 120 characters and the expected title."})
+        if re.fullmatch(r"/v1/tasks/[^/]+/commands", request.url.path):
+            # Pydantic model errors can include the entire submitted guidance.
+            return JSONResponse(status_code=422, content={"detail": "Invalid Task command"})
         if re.fullmatch(r"/v1/runs/[^/]+/inputs/[^/]+", request.url.path):
             # Validation errors can include the raw submitted body. An invalid
             # answer must not echo accidentally pasted credentials to clients.

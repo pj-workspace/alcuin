@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from io import BytesIO
 import json
 import re
@@ -27,6 +27,7 @@ DOCX_MEDIA_TYPE = (
 )
 MAX_EXPORT_CHARS = 1_000_000
 _CITATION = re.compile(r"\[\[cite:([A-Za-z0-9][A-Za-z0-9._:-]{0,199})\]\]")
+_STUDIO_MARKER = re.compile(r"\[\[cite:([A-Za-z0-9_-]{1,128})\]\]")
 _CITATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 _PRIVATE_LOCATORS = ("answer://", "attachment://", "conversation://", "knowledge://")
 _CITATION_LINKS = ("alcuin-citation:", "#alcuin-citation-")
@@ -38,30 +39,64 @@ class DocumentExportError(ValueError):
     """The Artifact cannot be exported through the supported text document path."""
 
 
-def export_artifact_markdown(
-    content: str, *, citations: Sequence[Mapping[str, Any]] = (),
-    locale: Locale | None = None, incomplete_notice: str | None = None,
+def citation_markers_in_range(content: str, start: int, end: int) -> list[dict]:
+    """Locate complete Studio prose markers in a selection, relative to its code points."""
+    if not 0 <= start < end <= len(content) or content.find("[[cite:", start, end) < 0:
+        return []
+
+    def capture(state: StateInline, silent: bool) -> bool:
+        if silent or state.linkLevel:
+            return False
+        match = _STUDIO_MARKER.match(state.src, state.pos, state.posMax)
+        if not match:
+            return False
+        # The inner [cite:id] can itself be a shortcut reference.
+        if f"CITE:{match[1].upper()}" in state.env.get("references", {}):
+            return False
+        token = state.push("alcuin_citation", "", 0)
+        token.meta["offset"] = state.pos
+        state.pos = match.end()
+        return True
+
+    parser = MarkdownIt("commonmark")
+    # Give real links (including [[cite:id]](url)) priority. Image alt text is
+    # parsed separately into nested children, which we intentionally never visit.
+    parser.inline.ruler.after("link", "alcuin_citation", capture)
+    lines = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", content)), len(content)]
+    result = []
+    for block in parser.parse(content):
+        if block.type != "inline" or not block.map:
+            continue
+        left, right = block.map
+        if lines[left] >= end or lines[right] <= start:
+            continue
+        offsets = {t.meta["offset"] for t in block.children or [] if t.type == "alcuin_citation"}
+        if not offsets:
+            continue
+        # CommonMark strips block prefixes and normalizes newlines, but preserves
+        # every marker spelling in inline source. Pair even the literal occurrences
+        # so identical IDs inside and outside code map to the correct original span.
+        original = _STUDIO_MARKER.finditer(content, lines[left], lines[right])
+        for local, raw in zip(_STUDIO_MARKER.finditer(block.content), original):
+            if local.start() in offsets and start <= raw.start() and raw.end() <= end:
+                result.append({
+                    "start": raw.start() - start,
+                    "end": raw.end() - start,
+                    "citation_id": raw[1],
+                })
+    return result
+
+
+def without_citation_markers(content: str) -> str:
+    """Drop run-local prose markers from quoted Markdown while preserving literal examples."""
+    if "[[cite:" not in content:
+        return content
+    return _rewrite_markdown_markers(content, lambda _identifier: "", None)
+
+
+def _rewrite_markdown_markers(
+    content: str, marker: Callable[[str], str], registry: _Citations | None,
 ) -> str:
-    """Keep Markdown source intact while making exact evidence markers portable."""
-    if len(content) > MAX_EXPORT_CHARS:
-        raise DocumentExportError("Artifact exceeds the document export limit")
-    registry = _Citations(citations, locale)
-
-    def escape(value: object) -> str:
-        single_line = re.sub(r"\s+", " ", _clean(value)).strip()
-        return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
-
-    def marker(identifier: str) -> str:
-        record = registry.records.get(identifier)
-        if record is None:
-            return registry.unresolved(identifier)
-        registry.used.add(identifier)
-        number = registry.numbers[identifier]
-        href = _source_url(record)
-        if href:
-            return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
-        return f"[{number}]"
-
     def inline(value: str) -> str:
         # Let CommonMark identify actual text. A global substitution would corrupt
         # code, existing link destinations/labels, escaped syntax or HTML attributes.
@@ -87,7 +122,7 @@ def export_artifact_markdown(
                 start, first_token = current.pos, len(current.tokens)
                 if not rule(current, silent):
                     return False
-                if silent or current is not state or current.linkLevel:
+                if registry is None or silent or current is not state or current.linkLevel:
                     return True
                 # CommonMark owns link syntax, including reference lookups, titles,
                 # nested emphasis and autolinks. Capture its original source span.
@@ -125,7 +160,7 @@ def export_artifact_markdown(
     parts: list[str] = []
     cursor = 0
     for token in blocks:
-        private_definition = token.type == "definition" and token.meta["url"].lower().startswith(
+        private_definition = registry is not None and token.type == "definition" and token.meta["url"].lower().startswith(
             (*_PRIVATE_LOCATORS, *_CITATION_LINKS)
         )
         if not token.map or (token.type != "inline" and not private_definition):
@@ -138,7 +173,34 @@ def export_artifact_markdown(
             parts.append(inline("".join(lines[start:end])))
         cursor = end
     parts.append("".join(lines[cursor:]))
-    result = "".join(parts)
+    return "".join(parts)
+
+
+def export_artifact_markdown(
+    content: str, *, citations: Sequence[Mapping[str, Any]] = (),
+    locale: Locale | None = None, incomplete_notice: str | None = None,
+) -> str:
+    """Keep Markdown source intact while making exact evidence markers portable."""
+    if len(content) > MAX_EXPORT_CHARS:
+        raise DocumentExportError("Artifact exceeds the document export limit")
+    registry = _Citations(citations, locale)
+
+    def escape(value: object) -> str:
+        single_line = re.sub(r"\s+", " ", _clean(value)).strip()
+        return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
+
+    def marker(identifier: str) -> str:
+        record = registry.records.get(identifier)
+        if record is None:
+            return registry.unresolved(identifier)
+        registry.used.add(identifier)
+        number = registry.numbers[identifier]
+        href = _source_url(record)
+        if href:
+            return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
+        return f"[{number}]"
+
+    result = _rewrite_markdown_markers(content, marker, registry)
     if incomplete_notice:
         result = f"> {escape(incomplete_notice)}\n\n" + result
     if not registry.used:

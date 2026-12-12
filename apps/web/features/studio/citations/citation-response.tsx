@@ -20,6 +20,7 @@ import { CitationThreadContext, DocumentPassageButton } from "./citation-documen
 import { citationCopy } from "./citation-copy";
 import { citationMarkerExcerpt } from "./citation-marker-excerpt";
 import { CitationMentions } from "./citation-mentions";
+import { QuotedPassage } from "./quoted-passage";
 import { isInternalCitationUrl, scopeAnswerEvidence, citationPageLabel, citationIdFromHref, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, type CitationSource } from "./citation-model";
 import "./citation-evidence.css";
 
@@ -127,7 +128,8 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
 
   const showPreview = useCallback((source: CitationSource | null, href: string, anchor: HTMLElement, pinned: boolean) => {
     cancelClose();
-    setPreview((current) => !pinned && current?.pinned ? current : { source, href, anchor, openedAt: anchor, pinned });
+    setPreview(current => !pinned && (current?.pinned || current?.anchor === anchor)
+      ? current : { source, href, anchor, openedAt: anchor, pinned });
     if (pinned && !source) loadHistory();
   }, [cancelClose, loadHistory]);
 
@@ -144,7 +146,13 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       data-citation-event={source?.eventId}
       aria-label={source ? `${copy.open} ${source.number}: ${source.kind === "human_answer" ? copy.confirmedAnswer + " · " : ""}${source.title || copy.unknownTitle}` : historyPending ? copy.loadSources : copy.missing}
       aria-haspopup="dialog"
-      onPointerEnter={(event) => { if (event.pointerType !== "touch" && !window.matchMedia(sheetQuery).matches) showPreview(source, href, event.currentTarget, false); }}
+      // Closing a keyboard preview can uncover a marker under a stationary
+      // pointer. Wait for actual pointer motion before previewing it again.
+      onPointerMove={(event) => {
+        if (event.pointerType !== "touch" && !window.matchMedia(sheetQuery).matches && !event.currentTarget.closest("dialog")) {
+          showPreview(source, href, event.currentTarget, false);
+        }
+      }}
       onPointerLeave={scheduleClose}
       onClick={(event) => showPreview(source, href, event.currentTarget, true)}
     >
@@ -260,7 +268,7 @@ const CitationSourceList = memo(function CitationSourceList({ citedEvents, sourc
                     <ChevronDown size={14} className={open ? "expanded" : ""} />
                   </button>
                   <div className="citation-collapse" data-expanded={open} aria-hidden={!open} inert={!open} id={detailId}>
-                    <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} />
+                    <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} active={expanded && open} />
                       {expanded && open && variant !== "thinking" && <CitationMentions source={source} responseRef={responseRef} variant={variant} locale={locale} />}
                       <SourceActions source={source} />
                     </div></div>
@@ -303,7 +311,9 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
   const ref = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(() => window.matchMedia(sheetQuery).matches);
-  const sheet = compact && preview.pinned;
+  // A preview opened inside a modal must join the browser's top layer too.
+  const nested = Boolean(preview.openedAt.closest("dialog"));
+  const sheet = (compact || nested) && preview.pinned;
   const [closing, setClosing] = useState(false);
   const [position, setPosition] = useState({ left: 12, top: 12, width: 360 });
   const { anchor, openedAt, pinned } = preview;
@@ -434,6 +444,7 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
     aria-label={preview.source ? `${copy.open} ${preview.source.number}` : historyPending ? copy.loadSources : copy.missing}
     className="citation-preview"
     data-sheet={sheet}
+    data-nested={nested || undefined}
     data-closing={closing}
     style={sheet ? undefined : position}
     onCancel={event => { if (event.target === event.currentTarget) { event.preventDefault(); close(); } }}
@@ -460,14 +471,14 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
         <p>{passage}</p>
       </div>}
       {preview.source ? <>
-        <SourceEvidence source={preview.source} anchor={preview.anchor} copy={copy} locale={locale} onLeavePreview={() => flushSync(onClose)} />
+        <SourceEvidence source={preview.source} anchor={preview.anchor} copy={copy} locale={locale} active={pinned} onLeavePreview={() => flushSync(onClose)} />
         {preview.pinned && <SourceActions source={preview.source} anchor={preview.anchor} onLeave={() => flushSync(onClose)} />}
       </> : <div className="citation-missing-message" role="status"><p>{historyStatus === "loading" ? copy.loadingSources : historyStatus === "error" ? copy.sourcesError : historyPending ? copy.pendingSource : copy.missingDetail}</p>{historyStatus === "error" && <button className="citation-sources-toggle" onClick={onRetry}>{copy.retry}</button>}</div>}
     </div>
   </dialog>, document.body);
 }
 
-function SourceEvidence({ source, copy, locale, anchor, onLeavePreview }: { source: CitationSource; anchor?: HTMLElement; copy: Copy; locale: "en" | "zh"; onLeavePreview?: () => void }) {
+function SourceEvidence({ source, copy, locale, anchor, active, onLeavePreview }: { source: CitationSource; anchor?: HTMLElement; copy: Copy; locale: "en" | "zh"; active: boolean; onLeavePreview?: () => void }) {
   const threadId = useContext(CitationThreadContext);
   if (source.kind === "human_answer" || source.messageReference) {
     const zh = locale === "zh";
@@ -496,7 +507,7 @@ function SourceEvidence({ source, copy, locale, anchor, onLeavePreview }: { sour
     const date = source.messageCreatedAt && new Date(source.messageCreatedAt);
     return <>
       <div className="citation-excerpt-heading"><small className="citation-excerpt-label">{zh ? "引用的发言" : "Quoted message"}</small></div>
-      <blockquote className="citation-excerpt">{source.snippet}</blockquote>
+      <QuotedPassage className="citation-excerpt" pointer={pointer} text={source.snippet ?? ""} active={active} onLeave={onLeavePreview}/>
       <footer className="citation-evidence-footer"><span>{pointer.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant")}
         {date && Number.isFinite(date.valueOf()) && <> · <time dateTime={source.messageCreatedAt}>{date.toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" })}</time></>}</span>
         <Link href={messageReferenceHref(pointer, threadId ? { threadId, runId: source.runId, speaker: "assistant", citation } : undefined)}
