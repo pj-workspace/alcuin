@@ -1734,6 +1734,7 @@ class RuntimeOrchestrator:
                 evidence = RunCitationRegistry(run_id, events=checkpoint["citation_events"]).register_human_answer(
                     thread_id=run["thread_id"], input_id=response["input_id"], question=response["question"],
                     answer=response["answer"], answered_at=answered_at,
+                    has_reply_reference="reply_reference" in response and not profile.get("task_step"),
                 )
                 for citation in evidence.citation_events:
                     event = self.store.append_event(workspace_id, run_id, EventType.CITATION_CREATED, citation)

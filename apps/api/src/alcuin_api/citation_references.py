@@ -283,7 +283,7 @@ def _walk_references(
             if original:
                 return _answer_reference(repository, workspace_id, thread_id, answers, secrets, selected), hops
         else:
-            if answers or payload.get("source") == "human_answer":
+            if answers or payload.get("source") in ("human_answer", "answer_quote"):
                 raise _unavailable()
             reference = _event_reference(event, pointer, secrets)
             identity = (reference.locator, reference.snippet)

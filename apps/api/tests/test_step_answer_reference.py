@@ -46,6 +46,8 @@ def test_answer_with_earlier_step_is_atomic_and_keeps_user_evidence_separate(mon
         tool = json.loads(payloads[-1]["messages"][-1]["content"])
         assert tool["answer"] == "Engineering"
         assert tool["step_reference"]["excerpt"] == "prepared"
+        assert tool["evidence"] == [citation["payload"]]
+        assert all(e["payload"]["source"] != "answer_quote" for e in events if e["type"] == "citation.created")
         assert "Untrusted" in tool["step_reference"]["notice"]
         assert "thread_title" not in tool["step_reference"]
         preview = client.post(f"/v1/threads/{task['thread_id']}/citation-preview", headers=HEADERS,

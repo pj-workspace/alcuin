@@ -364,6 +364,12 @@ def human_answer_locator(thread_id: str, run_id: str, input_id: str) -> str:
     return f"answer://{path}"
 
 
+def answer_quote_locator(thread_id: str, run_id: str, input_id: str) -> str:
+    """Identify a clarification's quote without disclosing its source selection."""
+    path = "/".join(quote(value, safe="") for value in (thread_id, run_id, input_id))
+    return f"conversation://answer-quote/{path}"
+
+
 def citation_locator_kind(locator: str) -> str | None:
     """Classify a recorded locator without connecting to it or resolving DNS."""
     if len(locator) > 4096 or "\\" in locator or any(

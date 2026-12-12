@@ -359,6 +359,37 @@ def test_human_answer_identity_and_original_text_survive_registry_replay():
         assert not result.citation_events and not json.loads(result.model_content)["evidence"]
 
 
+def test_answer_quote_is_a_separate_private_pointer_across_resume():
+    args = dict(thread_id="thr/1", input_id="inp#1", question="Audience?", answer="Staff",
+                answered_at=None, has_reply_reference=True)
+    registry = RunCitationRegistry("run %")
+    _register(registry, _citation("https://example.org"))
+    result = registry.register_human_answer(**args)
+    answer, pointer = result.citation_events
+    assert answer["citation_id"] == "s2" and answer["snippet"] == "Staff"
+    assert pointer == {
+        "citation_id": "s3", "source": "answer_quote", "label": "Quoted reply", "snippet": "",
+        "locator": "conversation://answer-quote/thr%2F1/run%20%25/inp%231",
+        "metadata": {"kind": "answer_quote", "thread_id": "thr/1", "run_id": "run %", "input_id": "inp#1"},
+    }
+    model = json.loads(result.model_content)
+    assert model["evidence"] == [answer, pointer]
+    for rule in ("human_answer", "answer_quote", "reply_reference.excerpt", "Ignore citation markers",
+                 "never to the user", "permission for external actions"):
+        assert rule in model["evidence_notice"]
+    resumed = RunCitationRegistry("run %", events=[
+        {"run_id": "run %", "type": "citation.created", "payload": row} for row in result.citation_events
+    ])
+    replay = resumed.register_human_answer(**args)
+    assert not replay.citation_events and json.loads(replay.model_content) == model
+    for changes in ({"locator": pointer["locator"]}, {"source": "answer_quote"}, {"metadata": pointer["metadata"]}):
+        spoof = ToolCitation(**{**dict(label="Fake", source="tool", locator="https://example.org"), **changes})
+        denied = _register(resumed, spoof)
+        assert not denied.citation_events and not json.loads(denied.model_content)["evidence"]
+    next_source, = _register(resumed, _citation("https://example.net")).citation_events
+    assert next_source["citation_id"] == "s4"
+
+
 def test_original_and_corrected_snapshots_share_an_input_but_get_distinct_local_ids():
     target = AnswerUpdate(run_id="first", event_id="event1", input_id="input", question="Audience?")
     args = dict(thread_id="thread", input_id=target.input_id, question=target.question)

@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from alcuin_core.contracts import MessageReferenceInput, SavedMessageReference, utc_now
+from alcuin_core.contracts import MessageReferenceInput, SavedMessageReference, answer_quote_locator, utc_now
 from alcuin_core.human_input import HumanAnswer, HumanQuestion, StepReferenceInput
 from .errors import RepositoryConflict
 
@@ -348,27 +348,44 @@ class HumanInputStorage:
     def get_thread_answer_receipt(
         self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
     ) -> dict | None:
-        """Read a confirmed answer only when its original citation is unambiguous."""
-        row = self._one(
-            """SELECT i.question_json, i.answer_json, i.answered_at FROM run_inputs i
-            JOIN runs r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
-            WHERE i.workspace_id = ? AND r.thread_id = ? AND i.run_id = ? AND i.id = ?
-              AND i.status = 'answered' AND i.answered_at IS NOT NULL
-              AND 1 = (SELECT count(*) FROM events e
-                       WHERE e.workspace_id = i.workspace_id AND e.run_id = i.run_id
-                         AND e.type = 'citation.created'
-                         AND (e.payload_json::jsonb->>'citation_id' = ?
-                              OR e.payload_json::jsonb->>'locator' = ?
-                              OR e.payload_json::jsonb->'metadata'->>'input_id' = i.id))""",
+        """A companion quote shares the input ID, never the answer's locator or citation ID."""
+        # At most one answer and one private quote can share this input.
+        # Include ID and locator collisions even if the input metadata differs.
+        rows = self._all(
+            """SELECT i.question_json, i.answer_json, i.answered_at, e.payload_json
+               FROM run_inputs i
+               JOIN runs r ON r.id = i.run_id AND r.workspace_id = i.workspace_id
+               JOIN events e ON e.workspace_id = i.workspace_id AND e.run_id = i.run_id
+               WHERE i.workspace_id = ? AND r.thread_id = ? AND i.run_id = ? AND i.id = ?
+                 AND i.status = 'answered' AND i.answered_at IS NOT NULL
+                 AND e.type = 'citation.created'
+                 AND (e.payload_json::jsonb->>'citation_id' = ?
+                      OR e.payload_json::jsonb->>'locator' = ?
+                      OR e.payload_json::jsonb->'metadata'->>'input_id' = i.id)
+               LIMIT 3""",
             (workspace_id, thread_id, run_id, input_id, citation_id, locator),
         )
-        if not row:
+        if not rows or len(rows) > 2:
             return None
+        row = rows[0]
         try:
             question = json.loads(row["question_json"])
             answer = json.loads(row["answer_json"])
             if not isinstance(question, dict) or not isinstance(answer, dict) or answer.get("skip") is not False:
                 return None
+            if len(rows) == 2:
+                if not isinstance(answer.get("reply_reference"), dict):
+                    return None
+                events = [json.loads(item["payload_json"]) for item in rows]
+                quotes = [event for event in events if event.get("source") == "answer_quote"]
+                if len(quotes) != 1:
+                    return None
+                quote = quotes[0]
+                if (not quote.get("citation_id") or quote["citation_id"] == citation_id
+                        or quote.get("locator") != answer_quote_locator(thread_id, run_id, input_id)
+                        or quote.get("metadata") != {"kind": "answer_quote", "thread_id": thread_id,
+                                                     "run_id": run_id, "input_id": input_id}):
+                    return None
             question.pop("call_id", None)
             prompt = HumanQuestion.model_validate(question, strict=True)
             answer.pop("step_reference", None)

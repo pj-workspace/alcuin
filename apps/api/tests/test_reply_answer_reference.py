@@ -51,6 +51,25 @@ def test_reply_is_private_context_and_never_user_evidence(monkeypatch):
         assert history["answer"] == {"answer": "Engineering", "skip": False}
         citation = _citation(done["events"])
         assert citation["payload"]["snippet"] == "Engineering"
+        private, = [e for e in done["events"] if e["type"] == "citation.created"
+                    and e["payload"]["source"] == "answer_quote"]
+        input_id = url.rsplit("/", 1)[-1]
+        assert private["payload"] == {
+            "citation_id": private["payload"]["citation_id"], "label": "Quoted reply", "snippet": "",
+            "source": "answer_quote", "locator": f"conversation://answer-quote/{thread['id']}/{target}/{input_id}",
+            "metadata": {"kind": "answer_quote", "thread_id": thread["id"], "run_id": target, "input_id": input_id},
+        }
+        assert private["payload"]["citation_id"] != citation["payload"]["citation_id"]
+        assert tool["evidence"] == [citation["payload"], private["payload"]]
+        assert all("[[cite:" not in e["payload"]["delta"] for e in done["events"] if e["type"] == "message.delta")
+        for events in (detail["citation_events"], client.get(f"/v1/runs/{target}/citations", headers=HEADERS).json()):
+            assert [e["payload"] for e in events if e["id"] == private["id"]] == [private["payload"]]
+        private_pointer = {"run_id": target, "event_id": private["id"]}
+        for path in ("/citation-preview", "/citation-origin", "/citation-passage"):
+            assert client.post(base + path, headers=HEADERS, json=private_pointer).status_code == 422
+        for field in ({"citation_references": [private_pointer]}, {"updates_answer": private_pointer}):
+            denied = client.post(base + "/runs", headers=HEADERS, json={"input": "follow-up", **field})
+            assert denied.status_code == 422 and "prepared" not in denied.text
         pointer = {"run_id": target, "event_id": citation["id"]}
         preview = client.post(base + "/citation-preview", headers=HEADERS, json=pointer)
         assert preview.status_code == 200 and preview.json()["snippet"] == "Engineering"
@@ -68,6 +87,32 @@ def test_reply_is_private_context_and_never_user_evidence(monkeypatch):
         monkeypatch.setenv("ALCUIN_SECRET_TEST_REPLY", "Report prepared using")
         denied = client.get(read, headers=HEADERS)
         assert denied.status_code == 404 and "prepared" not in denied.text
+
+
+def test_only_one_distinct_quote_may_share_a_confirmed_answer_input():
+    client, _ = question_client()
+    with client:
+        thread, target, url, quote = _pending(client)
+        body = {"answer": "Engineering", "reply_reference": quote}
+        assert client.post(url, headers=HEADERS, json=body).status_code == 202
+        events = _wait_for_run(client, target, HEADERS)["events"]
+        answer = _citation(events)
+        companion, = [e for e in events if e["type"] == "citation.created" and e["payload"]["source"] == "answer_quote"]
+        path = f"/v1/threads/{thread['id']}/citation-preview"
+        pointer = {"run_id": target, "event_id": answer["id"]}
+        store = client.app.state.store
+        payload = companion["payload"]
+        for change in ({"citation_id": answer["payload"]["citation_id"]}, {"locator": answer["payload"]["locator"]},
+                       {"metadata": {**payload["metadata"], "thread_id": "other"}}, {"source": "tool"}):
+            with store.connection:
+                store.connection.execute("UPDATE events SET payload_json = ? WHERE id = ?",
+                                         (json.dumps({**payload, **change}), companion["id"]))
+            assert client.post(path, headers=HEADERS, json=pointer).status_code == 422
+        with store.connection:
+            store.connection.execute("UPDATE events SET payload_json = ? WHERE id = ?", (json.dumps(payload), companion["id"]))
+        assert client.post(path, headers=HEADERS, json=pointer).status_code == 200
+        store.append_event("ws_demo", target, "citation.created", {**payload, "citation_id": "s99"})
+        assert client.post(path, headers=HEADERS, json=pointer).status_code == 422
 
 
 def test_invalid_reply_does_not_consume_question(monkeypatch):
