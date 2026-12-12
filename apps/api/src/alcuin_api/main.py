@@ -32,6 +32,7 @@ from alcuin_storage import (
     AttachmentBindingError,
     ControlPlaneRepository,
     QuestionRevisionUnavailable,
+    ReplyCorrectionUnavailable,
     RepositoryConflict,
     RuleSummary,
     SkillSummary,
@@ -103,6 +104,8 @@ from alcuin_core.contracts import (
     MessageReference,
     AnswerUpdate,
     QuestionRevision,
+    ReplyCorrection,
+    ReplySelection,
     MessageReferenceContext,
     MessageReferenceInput,
     SavedMessageReference,
@@ -369,7 +372,7 @@ def create_app(
             )
 
     def require_thread_agent(scope: RequestScope, thread: dict) -> None:
-        if scope.embed and repository.thread_has_answer_updates(scope.workspace_id, thread["id"]):
+        if scope.embed and repository.thread_has_operator_updates(scope.workspace_id, thread["id"]):
             raise HTTPException(status_code=403, detail="This conversation requires a workspace operator")
         if scope.embed and thread.get("branch_origin"):
             raise HTTPException(status_code=403, detail="Branched conversations require a workspace operator")
@@ -1468,6 +1471,29 @@ def create_app(
         require_thread_agent(scope, thread)
         return app.state.thread_titles.public_thread(thread)
 
+    def unavailable_reply() -> HTTPException:
+        return HTTPException(status_code=422, detail={
+            "code": "reply_correction_unavailable",
+            "message": "The selected reply cannot be corrected in this conversation.",
+        })
+
+    def correction_snapshot(scope: RequestScope, thread_id: str, selection: ReplySelection) -> dict:
+        if selection.thread_id != thread_id:
+            raise unavailable_reply()
+        pointer = MessageReferenceInput.model_validate(selection.model_dump(exclude={"excerpt"}))
+        try:
+            reference, text, _ = resolve_message_source(scope, pointer)
+            snapshot = answer_reference_snapshot(reference, text)
+        except (HTTPException, ValueError) as exc:
+            raise unavailable_reply() from exc
+        if (not snapshot or reference.excerpt != selection.excerpt
+                or correction_contains_credentials(text, settings)
+                or correction_contains_credentials(reference.excerpt, settings)):
+            raise unavailable_reply()
+        if correction_contains_credentials(reference.thread_title, settings):
+            snapshot["thread_title"] = "[REDACTED]"
+        return snapshot
+
     def unavailable_question() -> HTTPException:
         return HTTPException(status_code=422, detail={
             "code": "question_revision_unavailable",
@@ -1685,7 +1711,7 @@ def create_app(
             if web_search_service is None:
                 raise HTTPException(status_code=503, detail="Public web search is unavailable")
         if (payload.citation_references or payload.message_references or payload.followup_to_run_id
-                or payload.revises_run_id or payload.updates_answer):
+                or payload.revises_run_id or payload.updates_answer or payload.corrects_reply):
             require_workspace_operator(scope)
             scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1748,6 +1774,13 @@ def create_app(
             for part in message_parts:
                 if part["type"] == "text":
                     part["source"] = "requested_tool" if payload.requested_tool else "embed"
+        if payload.corrects_reply:
+            if correction_contains_credentials(payload.input, settings):
+                raise unavailable_reply()
+            message_parts.extend([
+                ReplyCorrection(run_id=payload.corrects_reply.run_id).model_dump(),
+                correction_snapshot(scope, thread_id, payload.corrects_reply),
+            ])
         if payload.updates_answer:
             if correction_contains_credentials(payload.input, settings):
                 raise HTTPException(status_code=422, detail="Do not include credentials in an answer")
@@ -1807,6 +1840,8 @@ def create_app(
                 followup_delivery=payload.followup_delivery,
                 max_total_attachment_bytes=settings.attachment_run_total_max_bytes,
             )
+        except ReplyCorrectionUnavailable as exc:
+            raise unavailable_reply() from exc
         except QuestionRevisionUnavailable as exc:
             raise unavailable_question() from exc
         except AttachmentBindingError as exc:
@@ -2150,6 +2185,8 @@ def create_app(
         if request.url.path in ("/v1/saved-passages", "/v1/saved-passages/search"):
             return JSONResponse(status_code=422, content={"detail": "Invalid saved passage request"},
                                 headers={"Cache-Control": "private, no-store"})
+        if isinstance(exc.body, dict) and "corrects_reply" in exc.body:
+            return JSONResponse(status_code=422, content={"detail": unavailable_reply().detail})
         if isinstance(exc.body, dict) and "updates_answer" in exc.body:
             return JSONResponse(status_code=422, content={"detail": "Invalid answer update"})
         if isinstance(exc.body, dict) and "web_query" in exc.body:

@@ -28,6 +28,7 @@ from alcuin_core.contracts import (
     CitationReference,
     SavedMessageReference,
     QuestionRevision,
+    ReplyCorrection,
     ExtensionManifest,
     KnowledgeSourceCreate,
     utc_now,
@@ -49,6 +50,7 @@ from .errors import (
     ArtifactVersionConflict,
     AttachmentBindingError,
     QuestionRevisionUnavailable,
+    ReplyCorrectionUnavailable,
     RepositoryConflict,
     TaskRevisionConflict,
     TaskTransitionConflict,
@@ -195,6 +197,8 @@ class SqlRepository(HumanInputStorage):
                 checked = {key: value for key, value in part.items() if key not in {"content", "title"}}
             elif part.get("type") == "answer_update":
                 AnswerUpdate.model_validate(part)
+            elif part.get("type") == "reply_correction":
+                ReplyCorrection.model_validate(part)
             elif part.get("type") == "question_revision":
                 QuestionRevision.model_validate(part)
             elif part.get("type") == "message_reference":
@@ -1087,10 +1091,11 @@ class SqlRepository(HumanInputStorage):
         )
         return self._thread(row) if row else None
 
-    def thread_has_answer_updates(self, workspace_id: str, thread_id: str) -> bool:
+    def thread_has_operator_updates(self, workspace_id: str, thread_id: str) -> bool:
         return self._one(
             """SELECT 1 FROM messages WHERE workspace_id = ? AND thread_id = ? AND role = 'user'
-               AND parts_json::jsonb @> '[{"type":"answer_update"}]'::jsonb LIMIT 1""",
+               AND (parts_json::jsonb @> '[{"type":"answer_update"}]'::jsonb
+                    OR parts_json::jsonb @> '[{"type":"reply_correction"}]'::jsonb) LIMIT 1""",
             (workspace_id, thread_id),
         ) is not None
 
@@ -2217,6 +2222,10 @@ class SqlRepository(HumanInputStorage):
                 raise RepositoryConflict(
                     "Run Agent version must match the immutable Thread version"
                 )
+            if any(part.get("type") == "reply_correction" for part in parts):
+                if followup_to_run_id or not 1 <= len(prompt.strip()) <= 2_000:
+                    raise ReplyCorrectionUnavailable()
+                self._check_reply_correction_locked(workspace_id, thread_id, prompt, parts)
             revisions = [part for part in parts if part.get("type") == "question_revision"]
             if revisions:
                 origin_id = revisions[0]["run_id"]
@@ -2359,6 +2368,40 @@ class SqlRepository(HumanInputStorage):
                     ),
                 )
         return self.get_run(workspace_id, run_id) or {}
+
+    def _check_reply_correction_locked(
+        self, workspace_id: str, thread_id: str, prompt: str, parts: list[dict[str, Any]],
+    ) -> None:
+        # Pin the completed pair while accepting the new turn. Branchable runs
+        # already exclude Task links and legacy requested-tool invocations.
+        if ([p.get("type") for p in parts] != ["text", "reply_correction", "message_reference"]
+                or parts[0] != {"type": "text", "text": prompt.strip()}):
+            raise ReplyCorrectionUnavailable()
+        ref = SavedMessageReference.model_validate(parts[2])
+        if ref.thread_id != thread_id or ref.role != "assistant" or ref.run_id != parts[1]["run_id"]:
+            raise ReplyCorrectionUnavailable()
+        row = self._one(
+            f"""SELECT src.parts_json AS question, m.parts_json AS reply, m.created_at
+                FROM runs r JOIN messages src ON src.workspace_id = r.workspace_id
+                  AND src.thread_id = r.thread_id AND src.run_id = r.id AND src.role = 'user'
+                JOIN messages m ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+                  AND m.run_id = r.id AND m.role = 'assistant'
+                WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ? AND {_BRANCHABLE_RUN}
+                  AND src.status = 'completed' AND m.status = 'completed' AND src.sequence < m.sequence
+                  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.workspace_id = r.workspace_id
+                      AND t.thread_id = r.thread_id AND t.status != ALL(?))
+                FOR SHARE""",
+            (workspace_id, thread_id, ref.run_id, sorted(str(status) for status in TERMINAL_TASK_STATUSES)),
+        )
+        if not row or row["created_at"] != ref.created_at:
+            raise ReplyCorrectionUnavailable()
+        question = self._decoded_json(row["question"])
+        if any(p.get("type") == "task_instruction" or p.get("source") in ("embed", "requested_tool")
+               for p in question):
+            raise ReplyCorrectionUnavailable()
+        text = "".join(p["text"] for p in self._decoded_json(row["reply"]) if p.get("type") == "text")
+        if text[ref.start:ref.end] != ref.excerpt:
+            raise ReplyCorrectionUnavailable()
 
     def create_run_with_messages(
         self,

@@ -150,6 +150,22 @@ class MessageReferenceInput(StrictModel):
         return self
 
 
+class ReplySelection(MessageReferenceInput):
+    role: Literal["assistant"]
+    excerpt: str = Field(min_length=1, max_length=1200, strict=True)
+
+    @model_validator(mode="after")
+    def validate_excerpt(self) -> "ReplySelection":
+        if len(self.excerpt) != self.end - self.start or not self.excerpt.strip():
+            raise ValueError("Excerpt does not match the selected range")
+        return self
+
+
+class ReplyCorrection(StrictModel):
+    type: Literal["reply_correction"] = "reply_correction"
+    run_id: str = Field(min_length=1, max_length=200, strict=True)
+
+
 class MessageReference(MessageReferenceInput):
     type: Literal["message_reference"]
     thread_title: str = Field(max_length=300, strict=True)
@@ -561,6 +577,7 @@ class AttachmentPassage(PassageReferenceInput):
 
 
 class RunCreate(StrictModel):
+    corrects_reply: ReplySelection | None = None
     updates_answer: CitationReferenceInput | None = None
     revises_run_id: str | None = Field(default=None, min_length=1, max_length=200, strict=True)
     followup_to_run_id: str | None = Field(default=None, min_length=1, max_length=200)
@@ -585,6 +602,15 @@ class RunCreate(StrictModel):
 
     @model_validator(mode="after")
     def validate_content(self) -> "RunCreate":
+        if self.corrects_reply is not None:
+            self.input = self.input.strip()
+            if (not 1 <= len(self.input) <= 2_000 or "\x00" in self.input
+                    or self.input.casefold().startswith("data:")
+                    or self.updates_answer or self.revises_run_id or self.followup_to_run_id
+                    or self.requested_tool or self.web_query or self.attachment_ids
+                    or self.message_references or self.citation_references
+                    or self.passage_reference or self.artifact_references):
+                raise ValueError("Reply corrections require only 1 to 2000 characters of plain text")
         if self.updates_answer is not None:
             self.input = self.input.strip()
             if "\x00" in self.updates_answer.run_id or "\x00" in self.updates_answer.event_id:
