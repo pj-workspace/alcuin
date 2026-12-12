@@ -22,6 +22,7 @@ from alcuin_storage import ControlPlaneRepository, RepositoryConflict
 from ..config import Settings
 from ..run_profile import resolve_run_model_controls
 from ..security import answer_update_contains_credentials, redact_text, thread_title_secrets
+from .activity import ActivityScope, TaskActivityPage, activity_page
 from .planning import TaskPlanner
 
 
@@ -173,6 +174,19 @@ class TaskService:
             raise TaskNotFound("Task not found")
         return self._public_task(task)
 
+    def activity(
+        self,
+        workspace_id: str,
+        *,
+        scope: ActivityScope,
+        before: tuple[str, str] | None,
+        limit: int,
+    ) -> TaskActivityPage:
+        count, rows = self.repository.task_activity(
+            workspace_id, scope=scope, before=before, limit=limit + 1,
+        )
+        return activity_page(count, rows, limit, thread_title_secrets(self.settings))
+
     def list(
         self,
         workspace_id: str,
@@ -180,12 +194,14 @@ class TaskService:
         thread_id: str | None = None,
         statuses: tuple[str, ...] = (),
         limit: int = 50,
+        current_first: bool = False,
     ) -> list[dict[str, Any]]:
         tasks = self.repository.list_tasks(
             workspace_id,
             thread_id=thread_id,
             statuses=statuses,
             limit=limit,
+            current_first=current_first,
         )
         return [self._public_task(task) for task in tasks]
 

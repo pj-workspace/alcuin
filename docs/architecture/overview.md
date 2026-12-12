@@ -17,6 +17,10 @@ published agent and version within the token’s workspace.
 
 The assistant directory at `/agents` opens a new conversation with the selected assistant. Creating an optional assistant asks for its name and optional guidance, uses the workspace chat model, and opens its empty conversation. The assistant starts with no extra tools or knowledge bindings. Its customization link opens `/agents?edit=<id>` for that workspace assistant. Agent Builder’s **Start a conversation** saves edits when present and opens an empty Studio conversation with the selected assistant. The first message creates the thread against the current saved definition. Publishing for an embed remains an explicit, separate action under advanced options.
 
+`GET /v1/task-activity` gives Studio operators with `run:read` a non-cacheable, workspace-scoped index across threads. It pages by descending update time and Task ID (`scope=all|open|finished`, opaque `cursor`, default 20 items, maximum 50). The workspace open count includes every Task except completed, cancelled and failed Tasks, independent of the requested page and filter. The display title comes from the current goal because plans have no separate title. Only current-plan steps contribute to progress, with skipped steps counted as complete. The index reads no attempts, results or event history.
+
+Studio looks up the current task using `GET /v1/tasks?thread_id=…&current_first=true&limit=1`, then reads its detail for questions and approvals. This order puts open tasks first and prefers the latest creation time within each group, with update time and ID as tie breakers. The default list order remains most recently updated first.
+
 The sidebar reads the operator-only, workspace-scoped `GET /v1/pending-requests` for its **Waiting for you** section. It returns a total and the five oldest outstanding request pointers, including a task ID when applicable. Following a pointer opens its question or approval in Studio. The existing decision endpoint records the user’s response. The index exposes neither question text nor tool arguments.
 
 Studio’s workspace search reads persisted conversation text through `POST /v1/search/messages` with a JSON `query`. It returns up to 30 recent matches with the thread, run, speaker and an excerpt. The search term stays out of the URL and HTTP access-log path. Studio opens a result by thread, run and speaker. An in-memory phrase lets the reader highlight visible words on arrival. A direct link also works independently of that phrase.
@@ -355,6 +359,18 @@ The Artifact API supports Workspace-scoped list/get, optimistic edits after the 
 `RunCitationRegistry` assigns exact `citation_id` values such as `s1` to bounded retrieved evidence and restores the registry on approval continuation. Reused evidence retains its source event identity, so separate selections from the same address can be cited individually. Tool messages carry IDs, locators, and snippets; `citation.created` persists their public metadata. `[[cite:s1]]` markers resolve only against the current Run. Studio opens source details from inline references, and Word exports use the same registry numbering and append used sources. Unknown or ambiguous references must not resolve to an invented source. Knowledge document/chunk metadata supports source inspection but does not imply a PDF page. Citation identity is not an automatic proof that a source entails every claim.
 
 ### Planning and running a task
+
+Studio resolves `/studio?thread=…&task=…` against both the workspace and the thread.
+Opening an older task uses a separate observation session. The composer still targets
+the current task. If the target cannot be verified, the canvas shows a recovery
+action and does not substitute the latest task. During a visit the tab keeps the
+originating draft's identifiers and selection offsets so the operator can return.
+
+The task observer follows the SSE cursor and reconciles a dropped connection with a
+read of the same task. Transient snapshot failures use a bounded backoff, with an
+early retry when the browser comes online. Leaving the task cancels the observer.
+HTTP 401, 403, 404 and 410 clear its projection and stop automatic retries.
+Only reads are retried. The operator must initiate each answer or command.
 
 `apps/api/tasks` orchestrates explicit sequential Steps above Runs. PostgreSQL persists Tasks, Plans, Attempts, links to Runs, checkpoint transitions, idempotent commands, and dispatch leases. Operator controls include pause/resume/cancel/retry and queue/steer/interrupt guidance. Completed Run boundaries are reconciled after restart; uncertain in-flight work pauses for operator verification instead of silently repeating external effects. Task creation persists `model_override` and `reasoning_effort`, validates them with the shared chat catalog policy, and revalidates them before each new Step Run. Default values use the Thread's pinned Agent definition. Multi-agent execution and distributed exactly-once scheduling are not implemented.
 

@@ -8,7 +8,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from alcuin_core.tasks import (
     TERMINAL_TASK_STATUSES,
@@ -6449,6 +6449,59 @@ class SqlRepository(HumanInputStorage):
             else result_task
         )
 
+    def task_activity(
+        self,
+        workspace_id: str,
+        *,
+        scope: Literal["all", "open", "finished"],
+        before: tuple[str, str] | None,
+        limit: int,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Count open Tasks and page their lightweight projections in one snapshot."""
+        if not 1 <= limit <= 51:
+            raise ValueError("Invalid Task activity page size including lookahead")
+        terminal = tuple(sorted(self._TASK_TERMINAL_STATUSES))
+        placeholders = ",".join("?" for _ in terminal)
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id, *terminal, workspace_id]
+        if scope != "all":
+            operator = {"open": "NOT IN", "finished": "IN"}[scope]
+            clauses.append(f"status {operator} ({placeholders})")
+            params.extend(terminal)
+        if before is not None:
+            clauses.append("(updated_at, id) < (?, ?)")
+            params.extend(before)
+        # Page before joining steps. The outer join preserves the workspace
+        # count even when this scope or the requested page is empty.
+        rows = self._all(
+            f"""WITH totals AS (
+                SELECT COUNT(*) AS open_count FROM tasks
+                WHERE workspace_id = ? AND status NOT IN ({placeholders})
+            ), page AS (
+                SELECT workspace_id, id, thread_id, goal, status, updated_at,
+                       current_plan_id, current_step_id
+                FROM tasks WHERE {' AND '.join(clauses)}
+                ORDER BY updated_at DESC, id DESC LIMIT ?
+            )
+            SELECT totals.open_count, p.id AS task_id, p.thread_id, p.goal, p.status, p.updated_at,
+                   COUNT(s.id) AS total_steps,
+                   COUNT(s.id) FILTER (WHERE s.status IN ('completed', 'skipped')) AS completed_steps,
+                   MAX(s.title) FILTER (WHERE s.id = p.current_step_id) AS current_step_title
+            FROM totals LEFT JOIN page p ON TRUE
+            LEFT JOIN task_steps s ON s.workspace_id = p.workspace_id
+              AND s.task_id = p.id AND s.plan_id = p.current_plan_id
+            GROUP BY totals.open_count, p.id, p.thread_id, p.goal, p.status, p.updated_at
+            ORDER BY p.updated_at DESC, p.id DESC""",
+            (*params, limit),
+        )
+        items = []
+        for row in rows:
+            if row["task_id"] is not None:
+                item = dict(row)
+                del item["open_count"]
+                items.append(item)
+        return int(rows[0]["open_count"]), items
+
     def list_tasks(
         self,
         workspace_id: str,
@@ -6456,6 +6509,7 @@ class SqlRepository(HumanInputStorage):
         thread_id: str | None = None,
         statuses: tuple[str, ...] = (),
         limit: int = 50,
+        current_first: bool = False,
     ) -> list[dict[str, Any]]:
         if not 1 <= limit <= 200:
             raise ValueError("Task list limit must be between 1 and 200")
@@ -6472,10 +6526,19 @@ class SqlRepository(HumanInputStorage):
         if statuses:
             clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             values.extend(statuses)
+        order = "updated_at DESC, id DESC"
+        if current_first:
+            terminal = tuple(sorted(self._TASK_TERMINAL_STATUSES))
+            marks = ",".join("?" for _ in terminal)
+            order = (
+                f"CASE WHEN status IN ({marks}) THEN 1 ELSE 0 END, "
+                "created_at DESC, updated_at DESC, id DESC"
+            )
+            values.extend(terminal)
         values.append(limit)
         rows = self._all(
-            f"""SELECT * FROM tasks WHERE {' AND '.join(clauses)}
-            ORDER BY updated_at DESC, id DESC LIMIT ?""",
+            f"""SELECT id FROM tasks WHERE {' AND '.join(clauses)}
+            ORDER BY {order} LIMIT ?""",
             tuple(values),
         )
         return [

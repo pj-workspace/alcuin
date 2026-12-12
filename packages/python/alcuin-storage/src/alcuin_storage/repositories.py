@@ -689,6 +689,15 @@ class TaskRepository(Protocol):
 
     def get_task_status(self, workspace_id: str, task_id: str) -> str | None: ...
 
+    def task_activity(
+        self,
+        workspace_id: str,
+        *,
+        scope: Literal["all", "open", "finished"],
+        before: tuple[str, str] | None,
+        limit: int,
+    ) -> tuple[int, list[Record]]: ...
+
     def list_tasks(
         self,
         workspace_id: str,
@@ -696,6 +705,7 @@ class TaskRepository(Protocol):
         thread_id: str | None = None,
         statuses: tuple[str, ...] = (),
         limit: int = 50,
+        current_first: bool = False,
     ) -> list[Record]: ...
 
     def replace_task_plan(

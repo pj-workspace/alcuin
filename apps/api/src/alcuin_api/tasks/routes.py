@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import UUID4
 
 from ..security import RequestScope, resolve_scope
+from .activity import ActivityScope, TaskActivityPage, activity_position
 from .downloads import TaskDownload, download_task_result
 from .service import TaskNotFound, TaskService, TaskStateConflict
 from .planning import PlanningError
@@ -111,12 +112,28 @@ def create_task_router(service: TaskService) -> APIRouter:
         except TaskNotFound as exc:
             raise _task_error(exc) from exc
 
+    @router.get("/v1/task-activity")
+    def task_activity(
+        response: Response,
+        scope: ScopeDependency,
+        activity_scope: ActivityScope = Query(default="all", alias="scope"),
+        limit: int = Query(default=20, ge=1, le=50),
+        cursor: str | None = Query(default=None, min_length=1, max_length=128),
+    ) -> TaskActivityPage:
+        _ensure_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "no-store"
+        return service.activity(
+            scope.workspace_id, scope=activity_scope, before=activity_position(cursor), limit=limit,
+        )
+
     @router.get("/v1/tasks", response_model=list[Task], response_model_exclude={"__all__": {"approvals"}})
     async def list_tasks(
         scope: ScopeDependency,
         thread_id: str | None = None,
         status_filter: list[TaskStatus] = Query(default=[], alias="status"),
         limit: int = Query(default=50, ge=1, le=100),
+        current_first: bool = False,
     ) -> list[dict]:
         _ensure_operator(scope)
         scope.require("run:read")
@@ -125,6 +142,7 @@ def create_task_router(service: TaskService) -> APIRouter:
             thread_id=thread_id,
             statuses=tuple(item.value for item in status_filter),
             limit=limit,
+            current_first=current_first,
         )
 
     @router.get("/v1/tasks/{task_id}", response_model=Task)
