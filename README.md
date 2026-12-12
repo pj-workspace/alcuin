@@ -164,6 +164,8 @@ In a completed answer, **Show in document** opens the sent snapshot at the highl
 
 An unfinished message appears as **Draft** in the conversation list. Text and the Chat or Plan selection survive a refresh in the same tab. You can switch conversations and return to attachments and recordings on the same page. Before refreshing, download any recording you want to keep. After refresh, Studio recovers available uploads and matching saved Canvas documents in their original order. If a document changed, review the new version before using it. A failed lookup can be retried; missing or expired sources can be replaced or removed.
 
+While a reply is streaming, type your next message and choose **Send after reply** to let the assistant finish first. Typing or pressing Enter alone keeps the message as a draft. Only one draft can wait in the open chat. You can cancel with **Esc** in the composer or the cancel button. Editing the draft, leaving or reloading the chat, stopping generation, a failed reply, or a new question or approval request cancels auto-send. After delivery, **View previous reply** takes you to the answer you followed up on. If you need to interrupt the current reply instead, choose **Stop and send**.
+
 With the official OpenAI provider configured, Studio's attachment menu also accepts a microphone recording or an audio file for transcription into an editable draft. **More → Read aloud** on a completed answer plays a synthesized voice, with longer answers available in sections. These actions use the workspace's OpenAI connection even when the conversation uses another model.
 
 ### Pick up a request from your agent

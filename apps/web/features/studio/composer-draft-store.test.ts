@@ -19,6 +19,29 @@ function fixture() {
   return { contents, store: createComposerDraftStore(storage), reload: () => createComposerDraftStore(storage) };
 }
 
+test("a pending follow-up guards only that thread and draft until the creation response", () => {
+  const { store, contents, reload } = fixture();
+  store.writeText(thread, "same draft");
+  store.writeText(key, "same draft");
+  const revision = store.read(thread).revision;
+  const before = contents.get(thread);
+  const release = store.beginFollowup(thread, revision)!;
+  assert.equal(store.read(thread).pendingFollowup, revision);
+  assert.equal(store.beginFollowup(thread, revision), null);
+  assert.equal(store.read(key).pendingFollowup, undefined);
+  assert.equal(contents.get(thread), before);
+  assert.equal(reload().read(thread).pendingFollowup, undefined);
+  store.writeText(thread, "next draft");
+  const next = store.read(thread).revision;
+  const releaseNext = store.beginFollowup(thread, next)!;
+  release();
+  assert.equal(store.acceptText(thread, revision), false);
+  assert.equal(store.read(thread).pendingFollowup, next);
+  releaseNext();
+  assert.equal(store.read(thread).pendingFollowup, undefined);
+  assert.equal(store.read(thread).text, "next draft");
+});
+
 test("promoting a draft retains media and CAS identity, then isolates new edits", () => {
   const { store } = fixture();
   let notifications = 0;

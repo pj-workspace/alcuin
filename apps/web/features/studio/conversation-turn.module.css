@@ -26,6 +26,11 @@
   .revise { transition: opacity 160ms ease, background-color 160ms ease; }
 }
 
+.delivery {
+  color: var(--muted);
+  font-size: 12px;
+  margin-inline-end: 8px;
+}
 .followup {
   display: inline-flex;
   align-items: center;

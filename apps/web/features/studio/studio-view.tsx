@@ -105,6 +105,7 @@ import { savedAnswer } from "./citations/citation-model";
 import { draftReference, useSourceRecovery } from "./use-source-recovery";
 import { PassageFollowupContext, PassageFollowupConflictError } from "./attachments/passage-followup";
 import { FollowupInterrupt } from "./followup-interrupt";
+import { useAfterReply } from "./use-after-reply";
 import { ComposerPassage } from "./attachments/composer-passage";
 import { ComposerWebSource } from "./composer-web-source";
 import { QuestionRevisionDraft } from "./question-revision-draft";
@@ -574,20 +575,26 @@ export function StudioView({
   const composerNotice = modelBlockReason ?? (!draft.missingSources.length ? attachmentBlockReason : null);
   const showImageRecovery = Boolean(imageModelNotice && composerMode === "chat" && !activeTask &&
     (composerNotice === imageModelNotice || composerNotice === modelBlockReason && modelBlockReason));
-  const sendDisabled = composerBlocked || staleRecipient || Boolean(sendBlockReason) ||
+  const pendingFollowup = draft.pendingFollowup === draft.revision;
+  const sendDisabled = composerBlocked || pendingFollowup || staleRecipient || Boolean(sendBlockReason) ||
     Boolean(draft.questionRevision && (!prompt.trim() || activeTask || hasProposal || composerMode !== "chat")) ||
     (!draftInput && (hasCitations || Boolean(draft.passagePointer) || Boolean(activeTask) || attachmentController.items.length === 0)) ||
     Boolean(activeTask && !taskCanAcceptGuidance);
   const writingDuringReply = Boolean(passageThreadId && !activeTask && !hasProposal && composerMode === "chat"
     && state.phase === "streaming" && state.activeRunId && latestTurn?.runId === state.activeRunId
     && (latestTurn.status === "queued" || latestTurn.status === "running"));
-  const canInterrupt = writingDuringReply && !session.connectionRecovery && !draft.questionRevision && !draft.guidanceTarget && !taskHydrating && !stopping && !pendingRequest &&
-    !sendBlockReason && Boolean(draftInput);
+  const canFollowUp = Boolean(agent && passageThreadId && !activeTask && !settledTaskRun && !hasProposal &&
+    composerMode === "chat" && !planning && !confirmingPlan && !restoringChat && !conversationModel.failed &&
+    !session.connectionRecovery && !draft.questionRevision && !draft.guidanceTarget && !stopping && !pendingRequest &&
+    !pendingFollowup && !sendBlockReason && draftInput);
+  const canInterrupt = writingDuringReply && canFollowUp && !state.stop && !state.error;
   const turnKey = `${state.thread?.id ?? "new"}:${latestTurn?.id ?? "empty"}`;
   const { anchorRef, endRef, scrollRef: timelineRef, readingOriginRef, followingRef, spacerPx, canJumpToLatest, jumpToLatest, holdPosition } = usePinnedTurnScroll(
     turnKey,
     activeEvents.length + (running ? 1 : 0),
     Boolean(agent),
+    latestTurn?.followupDelivery === "after_reply" && latestTurn.followupToRunId
+      ? `${state.thread?.id}:${latestTurn.followupToRunId}` : undefined,
   );
   useConversationReadingPlace(workspace.id, state.turns.length ? passageThreadId : null,
     Boolean(destination || searchPosition || (passageThreadId && branchReadingPlace(workspace.id, passageThreadId))), timelineRef, followingRef, readingOriginRef, holdPosition);
@@ -919,7 +926,7 @@ export function StudioView({
   const copyResponse = useCallback((text: string) => navigator.clipboard.writeText(text), []);
 
   async function submit(input = prompt, asNewMessage = false) {
-    if (interruptRequest.current || staleRecipient) return;
+    if (interruptRequest.current || pendingFollowup || staleRecipient) return;
     const value = input.trim() || draft.webSource?.query || "";
     if (restoringChat && value) {
       showToast(loadingNotice);
@@ -999,15 +1006,18 @@ export function StudioView({
     } finally { release(); }
   }
 
-  async function sendChatDraft(value: string, { followupToRunId, onAccepted, asNewMessage }: {
-    followupToRunId?: string; onAccepted?: () => void; asNewMessage?: boolean;
+  async function sendChatDraft(value: string, { followupToRunId, followupDelivery, onAccepted, asNewMessage }: {
+    followupToRunId?: string; followupDelivery?: "after_reply"; onAccepted?: () => void; asNewMessage?: boolean;
   } = {}) {
     if (!agent) return;
     const scope = viewScopeRef.current;
+    const release = followupToRunId ? composerDrafts.beginFollowup(draftKey, draft.revision) : null;
+    if (followupToRunId && !release) return;
     try {
       setDocumentReferenceError(null);
       await session.send(value, attachmentController.readyResources, {
-        runOptions: { modelOverride, providerOverride, reasoningEffort, followupToRunId, revisesRunId: asNewMessage ? undefined : draft.questionRevision?.runId, webQuery: draft.webSource?.query || undefined },
+        runOptions: { modelOverride, providerOverride, reasoningEffort, followupToRunId, followupDelivery,
+          revisesRunId: asNewMessage ? undefined : draft.questionRevision?.runId, webQuery: draft.webSource?.query || undefined },
         passageReference: draft.passage ?? undefined,
         messageReferences: draft.messages.flatMap(item => item.snapshot ? [item.snapshot] : []),
         citationReferences: draft.citations.flatMap(item => item.snapshot ? [item.snapshot] : []),
@@ -1018,6 +1028,10 @@ export function StudioView({
           const acceptedKey = composerDraftKey(workspace.id, agent.id, run.thread_id);
           const current = composerDrafts.read(acceptedKey);
           const cleared = composerDrafts.acceptText(acceptedKey, draft.revision);
+          release?.();
+          if (followupToRunId && viewScopeRef.current !== scope && viewScopeRef.current.key === acceptedKey) {
+            void session.refresh();
+          }
           attachmentController.clearAccepted(attachmentController.readyResources.map((resource) => resource.id), acceptedKey);
           // Accepted upload IDs are now bound to the sent message. Subsequent edits stay in the draft.
           if (draft.questionRevision && !cleared) return;
@@ -1049,9 +1063,23 @@ export function StudioView({
       else if (followupToRunId && error instanceof AlcuinApiError && error.status === 409) {
         showToast(locale === "zh" ? "对话已更新。草稿仍在，查看最新回复后可以再发。" : "The conversation changed. Review the latest reply before sending your draft.");
         await session.refresh();
+      } else if (followupDelivery && (!(error instanceof AlcuinApiError) || error.status >= 500)) {
+        // A lost response may still have created a turn. Read back, never re-post.
+        showToast(locale === "zh" ? "没有收到发送确认。草稿已保留，重发前请先查看最新消息。"
+          : "No send confirmation. Your draft is saved. Check the latest messages before sending again.", 6000);
+        await session.refresh();
       } else showToast(error instanceof Error ? error.message : t("Run failed"));
+    } finally {
+      release?.();
     }
   }
+
+  const afterReply = useAfterReply({
+    state, draftKey, draft,
+    eligible: canFollowUp && !interrupting && !mediaPanel,
+    send: runId => void sendChatDraft(draftInput, { followupToRunId: runId, followupDelivery: "after_reply" }),
+    notify: () => showToast(locale === "zh" ? "自动发送已取消，草稿已保留。" : "Auto-send cancelled. Your draft is still here.", 2500),
+  });
 
   async function createTaskFromPrompt() {
     if (draft.guidanceTarget) return;
@@ -1548,7 +1576,13 @@ export function StudioView({
           {!planLanding && draftReturn}
           {planComposer ? <ProposalComposer proposal={proposal} model={planModel} onOpen={openTaskCanvas}
             busy={confirmingPlan} onChat={() => setComposerMode("chat")} /> : <>
-          <div className={clsx("composer studio-composer", pendingRequest && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+          <div className={clsx("composer studio-composer", pendingRequest && "awaiting-answer", composerFocused && "focused", running && "running", activeTask && "task-guidance", dragActive && "drag-active")} onKeyDown={event => {
+            if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !afterReply.queued) return;
+            event.preventDefault();
+            event.stopPropagation();
+            afterReply.cancel();
+            promptRef.current?.focus({ preventScroll: true });
+          }} onDragEnter={handleDragEnter} onDragOver={(event) => { if (!composerBlocked && event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDragLeave={handleDragLeave} onDrop={handleDrop}>
             {liveVoiceAvailable && mediaPanel?.type === "live" && mediaPanel.origin.key === draftKey && <LiveVoicePanel
               ensureThread={session.ensureThread}
               onPark={(excerpt, excluded) => composerDrafts.parkVoice(mediaPanel.origin.key, excerpt, excluded)}
@@ -1669,7 +1703,12 @@ export function StudioView({
             {draft.webSource && <ComposerWebSource key={`web-source:${draftKey}`} source={draft.webSource} available={webAllowed}
               disabled={interrupting} zh={locale === "zh"} onChange={source => composerDrafts.setWebSource(draftKey, source)}
               onDone={() => promptRef.current?.focus({ preventScroll: true })} />}
-            <FollowupInterrupt canSend={canInterrupt} busy={interrupting} zh={locale === "zh"} onInterrupt={() => void stopAndSend()} />
+            <FollowupInterrupt canSend={canInterrupt && !mediaPanel} busy={interrupting} zh={locale === "zh"}
+              queued={afterReply.queued} onQueue={afterReply.queue} onCancelQueue={afterReply.cancel}
+              onInterrupt={() => void stopAndSend()} />
+            {pendingFollowup && state.phase !== "submitting" && <p className="composer-inline-notice" role="status">
+              {locale === "zh" ? "正在确认这条消息是否已发送…" : "Checking whether this message was sent…"}
+            </p>}
             {!activeTask && conversationModel.failed ? <div className="composer-image-recovery">
               <span role="status">{locale === "zh" ? "未能确认这段对话使用的模型。" : "Couldn’t verify the model for this conversation."}</span>
               <button type="button" onClick={conversationModel.retry}>{t("Reload models")}</button>
@@ -1708,7 +1747,7 @@ export function StudioView({
                   onCreateImage={() => setMediaPanel({ type: "image", origin: viewScopeRef.current })} />
                 <input ref={attachmentInputRef} hidden type="file" accept={ATTACHMENT_ACCEPT} multiple disabled={composerBlocked || Boolean(activeTask)} onChange={(event) => addFiles(event.target.files)} />
               </div>
-              <MessageComposerInput key={draftKey} draftKey={draftKey} inputRef={promptRef} onText={setPrompt} rows={1} aria-describedby={pendingRequest ? "studio-pending-request" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingRequest) goToPendingRequest(); else void submit(); } }} placeholder={pendingRequest || writingDuringReply ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : recipient ? (locale === "zh" ? "补充这一步的要求…" : "Add guidance for this step…") : activeTask ? (locale === "zh" ? "补充后续要求…" : "Guide the next step or retry…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : branchOrigin && !state.turns.length ? (locale === "zh" ? "从这条回复接着聊…" : "Continue from this reply…") : (locale === "zh" ? "输入消息…" : "Message Alcuin…")} />
+              <MessageComposerInput key={draftKey} draftKey={draftKey} inputRef={promptRef} onText={setPrompt} onCompositionStart={afterReply.cancel} onExpand={afterReply.cancel} rows={1} aria-describedby={pendingRequest ? "studio-pending-request" : undefined} value={prompt} aria-label={locale === "zh" ? "消息输入" : "Message input"} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} onPaste={(event) => { const files = Array.from(event.clipboardData.files); if (files.length > 0) { event.preventDefault(); addFiles(files); } }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (pendingRequest) goToPendingRequest(); else void submit(); } }} placeholder={pendingRequest || writingDuringReply ? (locale === "zh" ? "在这里起草下一条消息…" : "Draft your next message here…") : recipient ? (locale === "zh" ? "补充这一步的要求…" : "Add guidance for this step…") : activeTask ? (locale === "zh" ? "补充后续要求…" : "Guide the next step or retry…") : composerMode === "plan" ? (locale === "zh" ? "描述目标，先生成计划再执行…" : "Describe a goal. Review a plan before it runs…") : hasCitations ? (locale === "zh" ? "想就这些来源问什么？" : "What would you like to ask about these sources?") : draft.passagePointer ? (locale === "zh" ? "想了解这段原文的什么内容？" : "What would you like to know about this passage?") : branchOrigin && !state.turns.length ? (locale === "zh" ? "从这条回复接着聊…" : "Continue from this reply…") : (locale === "zh" ? "输入消息…" : "Message Alcuin…")} />
               <div className="composer-send-group">
                 {taskCanAcceptGuidance && !draft.questionRevision && (destinations.length || draft.guidanceTarget)
                   ? <GuidancePicker key={taskId} destinations={destinations} disabled={composerBlocked}
@@ -1723,11 +1762,11 @@ export function StudioView({
                   aria-label={locale === "zh" ? "实时语音对话" : "Live voice"} title={locale === "zh" ? "实时语音对话" : "Live voice"}
                   aria-haspopup="dialog" aria-expanded={mediaPanel?.type === "live"} disabled={composerBlocked}
                   onClick={() => setMediaPanel({ type: "live", origin: viewScopeRef.current })}><AudioLines size={18} aria-hidden="true" /></button>}
-                {canStop ? <button type="button" className="send-button stop-button" aria-label={t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation")} aria-busy={stopping} disabled={stopping || interrupting} onClick={() => void session.stop()}>{stopping ? <span className="send-spinner" /> : <Square size={13} fill="currentColor" />}</button> : <button className="send-button" aria-label={draft.missingSources.length ? sendButtonLabel : sendBlockReason ?? sendButtonLabel} aria-busy={restoringChat} disabled={sendDisabled || interrupting} onClick={() => void submit()}>{restoringChat || planning || confirmingPlan || (activeTask && taskSession.busy) || (!activeTask && running) ? <span className="send-spinner" /> : composerMode === "plan" ? <ListChecks size={17} /> : <ArrowUp size={17} />}</button>}</div>
+                {canStop ? <button type="button" className="send-button stop-button" aria-label={t(stopping ? "Stopping…" : state.stop?.error ? "Retry stop" : "Stop generation")} aria-busy={stopping} disabled={stopping || interrupting} onClick={() => { afterReply.cancel(); void session.stop(); }}>{stopping ? <span className="send-spinner" /> : <Square size={13} fill="currentColor" />}</button> : <button className="send-button" aria-label={draft.missingSources.length ? sendButtonLabel : sendBlockReason ?? sendButtonLabel} aria-busy={restoringChat} disabled={sendDisabled || interrupting} onClick={() => void submit()}>{restoringChat || planning || confirmingPlan || (activeTask && taskSession.busy) || (!activeTask && running) ? <span className="send-spinner" /> : composerMode === "plan" ? <ListChecks size={17} /> : <ArrowUp size={17} />}</button>}</div>
             </div>
             {dragActive && <div className="composer-drop-overlay"><Paperclip size={18} /><span>{t("Drop files to attach")}</span></div>}
           </div>
-          <p className="composer-hint">{pendingApproval ? (locale === "zh" ? "Enter 查看待确认操作" : "Enter to review the action") : pendingQuestion ? (locale === "zh" ? "Enter 前往回答" : "Enter to go to the question") : (writingDuringReply || interrupting) ? (locale === "zh" ? "回复结束后可发送下一条消息" : "Send your next message when this reply finishes") : composerMode === "plan" && !activeTask ? (locale === "zh" ? "生成计划不会执行操作；确认后才开始。" : "Planning takes no action. You decide when to start.") : (locale === "zh" ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for a new line")}</p>
+          <p className="composer-hint">{pendingApproval ? (locale === "zh" ? "Enter 查看待确认操作" : "Enter to review the action") : pendingQuestion ? (locale === "zh" ? "Enter 前往回答" : "Enter to go to the question") : afterReply.queued ? (locale === "zh" ? "Esc 取消自动发送，保留草稿" : "Esc to cancel auto-send and keep your draft") : (writingDuringReply || interrupting) ? (locale === "zh" ? "回复结束后可发送下一条消息" : "Send your next message when this reply finishes") : composerMode === "plan" && !activeTask ? (locale === "zh" ? "生成计划不会执行操作；确认后才开始。" : "Planning takes no action. You decide when to start.") : (locale === "zh" ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for a new line")}</p>
           {entryLayout && <ConversationStarters active={composerMode === "chat" && !draft.webSource && !prompt.trim() && !attachmentController.items.length}
             resumeChat={resumeChat} prompts={assistantName ? agent.definition.starter_prompts : []}
             onReadFile={() => attachmentInputRef.current?.click()} onSearch={editWebQuery}

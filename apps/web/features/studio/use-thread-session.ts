@@ -377,6 +377,7 @@ export function useThreadSession({
       answerUpdate: update,
       questionRevision: revisionRunId ? { runId: revisionRunId } : undefined,
       webQuery: options.runOptions?.webQuery, followupToRunId: options.runOptions?.followupToRunId,
+      followupDelivery: options.runOptions?.followupDelivery,
     } };
     // Keep private edits in their dialog until the server accepts the source and the text.
     dispatch(update ? { type: "answer.sending" } : submitted);

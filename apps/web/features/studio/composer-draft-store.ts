@@ -123,6 +123,8 @@ function restoredEffort(value: unknown): ReasoningEffort | null {
 }
 
 export interface ComposerDraft {
+  /** In-memory only. Creating a Run may outlive a visit to its conversation. */
+  pendingFollowup?: number;
   modelSelection: ModelSelection | null;
   reasoningEffort: ReasoningEffort | null;
   guidanceTarget: GuidanceTarget | null;
@@ -687,6 +689,16 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (moved.memoryOnly) entries.set(from, empty);
       else save(from, empty);
       publish();
+    },
+    beginFollowup(key: string, expectedRevision: number) {
+      const current = read(key);
+      if (current.revision !== expectedRevision || current.pendingFollowup === expectedRevision) return null;
+      update(key, { pendingFollowup: expectedRevision }, "memory");
+      return () => {
+        if (read(key).pendingFollowup === expectedRevision) {
+          update(key, { pendingFollowup: undefined }, "memory");
+        }
+      };
     },
     acceptText(key: string, expectedRevision: number) {
       const current = read(key);

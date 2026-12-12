@@ -116,12 +116,17 @@ export const ConversationTurn = memo(function ConversationTurn({
                 fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
               <CornerLeftUp size={13} aria-hidden/>{zh ? "查看原提问" : "View original question"}
             </Link>}
-            {turn.followupToRunId && turn.runId && threadId && <Link
-              className={turnStyles.followup} data-followup-to-run={turn.followupToRunId}
-              href={{ pathname: "/studio", query: { thread: threadId, run: turn.followupToRunId, speaker: "assistant",
-                fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
-              <CornerLeftUp size={13} aria-hidden="true" />{locale === "zh" ? "查看上一条回复" : "View previous reply"}
-            </Link>}
+            {turn.followupToRunId && turn.runId && threadId && <>
+              {turn.followupDelivery === "after_reply" && <span className={turnStyles.delivery}>
+                {zh ? "已在回复结束后发送" : "Sent after reply"}
+              </span>}
+              <Link
+                className={turnStyles.followup} data-followup-to-run={turn.followupToRunId}
+                href={{ pathname: "/studio", query: { thread: threadId, run: turn.followupToRunId, speaker: "assistant",
+                  fromThread: threadId, fromRun: turn.runId, fromSpeaker: "user" } }} scroll={false}>
+                <CornerLeftUp size={13} aria-hidden="true" />{locale === "zh" ? "查看上一条回复" : "View previous reply"}
+              </Link>
+            </>}
             {turn.messageReferences?.map((part, index) => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
               pairedPreview={previews?.[index]}
               canRequote={turn.hasSavedMessageReferences && !turn.optimistic && turn.status === "completed"}

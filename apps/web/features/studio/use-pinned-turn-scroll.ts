@@ -60,11 +60,12 @@ export function usePinnedTurnScroll(
   turnKey: string,
   streamVersion: number,
   timelineMounted: boolean,
+  continuationOf?: string,
 ): PinnedTurnScroll {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
   const endRef = useRef<HTMLElement | null>(null);
-  const activeTurnRef = useRef<string | null>(null);
+  const activeTurnRef = useRef<{ key: string; continuationOf?: string } | null>(null);
   const autoFollowRef = useRef(true);
   const readingOriginRef = useRef(false);
   const upwardIntentRef = useRef(false);
@@ -107,10 +108,13 @@ export function usePinnedTurnScroll(
     const visibleHeight = Math.max(160, container.clientHeight - BOTTOM_CLEARANCE_PX);
     const distance = latestContentDistance(container.scrollHeight, spacerValueRef.current, scrollTop, container.clientHeight);
     setCanJumpToLatest(!autoFollowRef.current && distance > NEAR_BOTTOM_PX);
-    updateSpacer(pinnedTurnSpacerPx(visibleHeight, turnHeight));
+    // An automatic follow-up should append below the answer, without pushing
+    // that answer offscreen just to pin a new user bubble at the top.
+    const continuation = activeTurnRef.current?.continuationOf;
+    updateSpacer(continuation ? 0 : pinnedTurnSpacerPx(visibleHeight, turnHeight));
 
     if (!readingOriginRef.current && autoFollowRef.current) {
-      let target = turnHeight + TOP_PAD_PX <= visibleHeight
+      let target = !continuation && turnHeight + TOP_PAD_PX <= visibleHeight
         ? Math.max(0, anchorTop - TOP_PAD_PX)
         : Math.max(0, endBottom - visibleHeight);
       // When an Agent pauses, start at the request even if its choices fill the screen.
@@ -170,9 +174,12 @@ export function usePinnedTurnScroll(
 
   useLayoutEffect(() => {
     if (!timelineMounted) return;
-    const isNewTurn = activeTurnRef.current !== turnKey;
-    if (isNewTurn) {
-      activeTurnRef.current = turnKey;
+    const previous = activeTurnRef.current;
+    // Preserve manual reading through both submission and the server assigning
+    // a permanent id. A different chat or an explicit send starts a new pin.
+    const continued = continuationOf && (previous?.key === continuationOf || previous?.continuationOf === continuationOf);
+    activeTurnRef.current = { key: turnKey, continuationOf };
+    if (previous?.key !== turnKey && !continued) {
       upwardIntentRef.current = false;
       autoFollowRef.current = true;
       setCanJumpToLatest(false);
@@ -180,7 +187,7 @@ export function usePinnedTurnScroll(
       return;
     }
     scheduleMeasure("follow");
-  }, [scheduleMeasure, streamVersion, turnKey, timelineMounted]);
+  }, [scheduleMeasure, streamVersion, turnKey, timelineMounted, continuationOf]);
 
   useLayoutEffect(() => {
     const container = scrollRef.current;

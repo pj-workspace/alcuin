@@ -12,9 +12,10 @@ type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   draftKey: string;
   value: string;
   onText: (value: string) => void;
+  onExpand?: () => void;
 };
 
-export function MessageComposerInput({ inputRef, draftKey, value, onText, ...inputProps }: Props) {
+export function MessageComposerInput({ inputRef, draftKey, value, onText, onExpand, ...inputProps }: Props) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const probe = useRef<HTMLSpanElement>(null);
@@ -87,6 +88,7 @@ export function MessageComposerInput({ inputRef, draftKey, value, onText, ...inp
   function expand() {
     const field = inputRef.current;
     if (!field) return;
+    onExpand?.();
     selection.current = [field.selectionStart, field.selectionEnd, field.selectionDirection];
     setOpen(true);
   }

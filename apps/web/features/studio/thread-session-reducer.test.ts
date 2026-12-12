@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ArtifactReferenceMessagePart, AttachmentPassageMessagePart, ExecutionEvent, ThreadDetail } from "@alcuin/contracts";
-import { followupStopState } from "./followup-stop-state.ts";
+import { afterReplyState, followupStopState } from "./followup-stop-state.ts";
 import { stopRecoveryDelay } from "./stop-recovery.ts";
 import { toolDisplayStatus } from "./run-stop-display.ts";
 
@@ -311,6 +311,31 @@ test("explicit follow-up waits for its own ready turn and rejects questions, app
     assert.equal(check({ ...terminal, activeRunId: "new" }), "blocked");
     assert.equal(check({ ...terminal, turns: [...terminal.turns, optimisticTurn("new", "Next", [])] }), "blocked");
     assert.equal(followupStopState(terminal, "different-thread", run.id), "blocked");
+  }
+});
+
+test("auto-send requires natural completion without a new human checkpoint, even within one SSE batch", () => {
+  const run = { ...detail.runs[0], status: "running" as const };
+  const streaming = threadSessionReducer(initialThreadSessionState, {
+    type: "hydrate.completed", detail: { ...detail, runs: [run] }, latestRunId: run.id, latestRunStatus: run.status,
+  });
+  const check = (next: typeof streaming, since = 6) => afterReplyState(next, detail.thread.id, run.id, since);
+  const settled = threadSessionReducer(streaming, { type: "run.settled", runId: run.id, status: "completed" });
+  assert.equal(check(streaming), "running");
+  assert.equal(check(settled), "ready");
+  assert.equal(afterReplyState(settled, "another", run.id, 6), "blocked");
+  assert.equal(afterReplyState(settled, detail.thread.id, "another", 6), "blocked");
+  for (const status of ["cancel_requested", "cancelled", "failed", "waiting_for_input", "waiting_for_approval"] as const) {
+    assert.equal(check(threadSessionReducer(streaming, { type: "run.settled", runId: run.id, status })), "blocked");
+  }
+  assert.equal(check(threadSessionReducer(streaming, { type: "stop.requested", runId: run.id })), "blocked");
+  for (const type of ["input.required", "approval.required", "run.cancel_requested"] as const) {
+    const event: ExecutionEvent = { id: "pause", run_id: run.id, sequence: 7, timestamp: run.created_at, type, payload: {} };
+    const batch = threadSessionReducer(streaming, { type: "events.appended", runId: run.id, events: [
+      event, { ...event, id: "done", type: "run.completed", sequence: 9 },
+    ] });
+    assert.equal(batch.phase, "idle");
+    assert.equal(check(batch), "blocked");
   }
 });
 

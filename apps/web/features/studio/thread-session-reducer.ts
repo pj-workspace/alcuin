@@ -31,6 +31,7 @@ export type ConversationTurn = {
   id: string;
   runId: string | null;
   followupToRunId?: string;
+  followupDelivery?: "after_reply";
   canReviseQuestion?: boolean;
   canBranch?: boolean;
   questionRevision?: { runId: string; excerpt?: string };
@@ -474,11 +475,13 @@ function referencesFromMessage(message: ThreadMessageShape | undefined) {
   const passage = parts.find((part) => part.type === "attachment_passage");
   const revision = parts.find(part => part.type === "question_revision");
   const updates = parts.filter(part => part.type === "answer_update");
+  const followup = parts.find(part => part.type === "followup");
   return {
     answerUpdate: updates.length === 1 ? updates[0] : undefined,
     questionRevision: revision && { runId: revision.run_id, excerpt: revision.excerpt },
     webQuery: parts.find(part => part.type === "web_query")?.query,
-    followupToRunId: parts.find(part => part.type === "followup")?.run_id,
+    followupToRunId: followup?.run_id,
+    followupDelivery: followup?.delivery,
     artifactReferences,
     messageReferences: parts.filter(part => part.type === "message_reference"),
     passageReference: passage && { ...passage },
