@@ -8,6 +8,8 @@ import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import type { ConversationTurn } from "../thread-session-reducer";
 import { taskResultModel } from "./task-result-model";
+import type { QuoteReturn } from "./task-quote-context";
+import { createTaskQuoteTurnSelector, indexTaskQuoteSources } from "./task-quote-sources";
 import { TaskResult } from "./task-result";
 import styles from "./task-quote-reader.module.css";
 
@@ -16,31 +18,35 @@ type Visit = {
   workspaceId: string;
   origin: TaskStepOrigin;
   part: MessageReferencePart;
-  trigger: HTMLButtonElement;
+  back: QuoteReturn;
 };
 
-export function useTaskQuoteReader(workspaceId: string, threadId: string | null, turns: ConversationTurn[], task: Task | null) {
+export function useTaskQuoteReader(workspaceId: string, threadId: string | null, turns: ConversationTurn[], task: Task | null, onOpen: () => void) {
   const [visit, setVisit] = useState<Visit | null>(null);
   const sequence = useRef(0);
-  const focus = useRef<HTMLButtonElement | null>(null);
+  const selectQuotes = useMemo(() => createTaskQuoteTurnSelector(), []);
+  const quoteTurns = selectQuotes(turns);
+  const focus = useRef<QuoteReturn | null>(null);
   const active = visit?.workspaceId === workspaceId && visit.part.thread_id === threadId ? visit : null;
   useLayoutEffect(() => {
     setVisit(null);
     focus.current = null;
   }, [workspaceId, threadId]);
   useLayoutEffect(() => {
-    const target = focus.current;
-    if (active || !target) return;
+    const back = focus.current;
+    if (active || !back) return;
     focus.current = null;
+    const target = back.trigger;
     if (!target.isConnected || target.closest("[inert]")) return;
     target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    target.scrollIntoView({ block: back.kind === "source" ? "center" : "nearest", inline: "nearest", behavior: "instant" });
+    if (back.kind === "source") back.reopen?.();
   }, [active]);
   const context = useMemo(() => {
     if (!threadId) return null;
     const origins = new Map<string, TaskStepOrigin>();
-    for (const turn of turns) {
-      if (turn.taskStep && turn.runId && !turn.optimistic && turn.status === "completed") {
+    for (const turn of quoteTurns) {
+      if (turn.taskStep && turn.runId) {
         origins.set(turn.runId, turn.taskStep);
       }
     }
@@ -52,19 +58,22 @@ export function useTaskQuoteReader(workspaceId: string, threadId: string | null,
         origins.set(step.runId, { task_id: task.id, step_id: step.id, ordinal: step.ordinal, title: step.title });
       }
     }
+    if (!origins.size) return null;
     return {
       threadId, origins,
-      view(part: MessageReferencePart, trigger: HTMLButtonElement) {
+      sources: indexTaskQuoteSources(threadId, quoteTurns),
+      view(part: MessageReferencePart, back: QuoteReturn) {
         const origin = origins.get(part.run_id);
         if (!origin || part.thread_id !== threadId || part.role !== "assistant") return;
-        setVisit({ id: ++sequence.current, workspaceId, origin, part, trigger });
+        setVisit({ id: ++sequence.current, workspaceId, origin, part, back });
+        onOpen();
       },
     };
-  }, [threadId, workspaceId, turns, task]);
+  }, [threadId, workspaceId, quoteTurns, task, onOpen]);
   return {
     context, active,
     close(restore = true) {
-      focus.current = restore ? active?.trigger ?? null : null;
+      focus.current = restore ? active?.back ?? null : null;
       setVisit(null);
     },
   };
@@ -109,7 +118,9 @@ export function TaskQuoteReader({ visit, currentTask, onBack }: {
     }}>
     <div className={styles.toolbar}>
       <button type="button" ref={back} onClick={onBack}>
-        <ArrowLeft size={16} aria-hidden />{zh ? "返回引用" : "Back to quote"}
+        <ArrowLeft size={16} aria-hidden />{visit.back.kind === "source"
+          ? (zh ? "返回来源" : "Back to source")
+          : (zh ? "返回引用" : "Back to quote")}
       </button>
       {verified && <span title={result.goal}>{result.goal}</span>}
     </div>

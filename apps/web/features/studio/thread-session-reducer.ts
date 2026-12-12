@@ -39,6 +39,7 @@ export type ConversationTurn = {
   artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
   messageReferences?: MessageReferencePart[];
+  hasSavedMessageReferences?: boolean;
   taskStep?: ThreadMessage["task_step"];
   citationReferences?: CitationReferenceMessagePart[];
   hasSavedReply?: boolean;
@@ -155,9 +156,12 @@ export function threadSessionReducer(
       return { ...state, thread: action.thread };
     case "references.hydrated": {
       if (state.thread?.id !== action.threadId || action.message.thread_id !== action.threadId
+        || action.message.workspace_id !== state.thread.workspace_id
         || action.message.run_id !== action.runId || action.message.role !== "user") return state;
+      const references = referencesFromMessage(action.message);
       return { ...state, turns: state.turns.map((turn) => turn.runId === action.runId
-        ? { ...turn, ...referencesFromMessage(action.message) } : turn) };
+        ? { ...turn, ...references, hasSavedMessageReferences: action.message.status === "completed" &&
+          references.messageReferences.length > 0 } : turn) };
     }
     case "run.created":
       return {
@@ -345,6 +349,13 @@ export function turnsFromThreadDetail(
       assistantMessage,
       mergeRunEvents(run.id, failure ? [...receipts, failure] : receipts, run.id === latestRunId ? latestRunEvents : []),
     );
+    // Settling a Run does not prove that a local draft matches its persisted input.
+    if (turn.messageReferences?.length && userMessage?.role === "user" && userMessage.status === "completed"
+      && userMessage.id === inputMessageId && userMessage.run_id === run.id
+      && userMessage.workspace_id === detail.thread.workspace_id && run.workspace_id === detail.thread.workspace_id
+      && userMessage.thread_id === detail.thread.id && run.thread_id === detail.thread.id) {
+      turn.hasSavedMessageReferences = true;
+    }
     // A task origin belongs to the canonical assistant output, never to its input
     // or to a citation from another conversation.
     if (assistantMessage?.task_step && assistantMessage.role === "assistant" &&

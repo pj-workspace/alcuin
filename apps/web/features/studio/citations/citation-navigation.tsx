@@ -98,8 +98,9 @@ export function useCitationNavigation(scope: string, threadId: string | null,
       return;
     }
     const restoreTask = current.fromTask && current.anchor.isConnected;
+    const restoreQuote = current.anchor.isConnected && current.anchor.closest("[data-task-quote-reader]");
     if (restoreTask) returnToTask();
-    else setSurface("conversation");
+    else setSurface(restoreQuote ? "canvas" : "conversation");
     setPosition(null);
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
@@ -112,7 +113,7 @@ export function useCitationNavigation(scope: string, threadId: string | null,
         ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - offset
         : current.top;
       container.scrollTo({ top, behavior: "instant" });
-      if (restoreTask) anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (restoreTask || restoreQuote) anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
       (anchor.isConnected ? anchor : container).focus({ preventScroll: true });
     });
   }

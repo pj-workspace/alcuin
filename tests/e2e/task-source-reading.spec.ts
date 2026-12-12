@@ -272,7 +272,9 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     }
   }
   const viewStep = (details: Locator) => details.getByRole("button", { name: zh ? "查看这一步" : "View step", exact: true });
-  async function visitStep(details: Locator, quote: typeof quotes[number], stage: "draft" | "sent") {
+  const preview = page.locator("dialog.citation-preview");
+  async function visitStep(details: Locator, quote: typeof quotes[number], stage: "draft" | "sent" | "inline" | "list") {
+    const fromSource = stage === "inline" || stage === "list";
     const trigger = viewStep(details);
     if (zh) await trigger.tap();
     else await trigger.press("Enter");
@@ -293,9 +295,29 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
     await expect(target.locator(":scope > header")).toContainText(quote.title);
     await expect(target.locator("[data-step-reply]")).toHaveCount(1);
     await expectStepHighlight(reply, quote.excerpt);
-    const back = reader.getByRole("button", { name: zh ? "返回引用" : "Back to quote", exact: true });
+    if (fromSource) await expect(preview).toBeHidden();
+    const backName = fromSource ? (zh ? "返回来源" : "Back to source") : (zh ? "返回引用" : "Back to quote");
+    const back = reader.getByRole("button", { name: backName, exact: true });
     await expect(back).toBeVisible();
     await capture(`task-${stage}-quote-step`);
+    if (stage === "inline") {
+      const marker = reply.locator(".citation-inline");
+      await activate(marker);
+      await expect(preview).toContainText(records[0].snippet);
+      await activate(preview.getByRole("button", { name: zh ? "查看检索记录" : "View retrieval record", exact: true }));
+      const record = page.locator("dialog.citation-origin-dialog");
+      await expect(record.locator(".citation-origin-question")).toContainText(quote.title);
+      await activate(record.getByRole("button", { name: zh ? "阅读上下文" : "Read in context", exact: true }));
+      await expect(record.locator(".citation-passage-text mark")).toHaveText(records[0].snippet);
+      await capture("task-source-handbook");
+      await activate(record.getByRole("button", { name: zh ? "在对话中查看" : "Show in conversation", exact: true }));
+      const original = page.locator('.conversation-turn[data-source-current="true"]');
+      await expect(original).toHaveAttribute("data-run-id", quote.pointer.run_id);
+      await expect(original).toBeFocused();
+      await activate(page.getByRole("button", { name: zh ? "返回刚才的位置" : "Back to previous position", exact: true }));
+      await expect(marker).toBeFocused();
+      await expectStepHighlight(reply, quote.excerpt);
+    }
     if (!zh && stage === "draft") await page.keyboard.press("Escape");
     else await activate(back);
     if (zh) {
@@ -345,6 +367,13 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
   expect(sent?.parts.filter(part => part.type === "message_reference")).toMatchObject(
     quotes.map(({ pointer, excerpt, created_at }) => ({ ...pointer, excerpt, created_at })),
   );
+  const followupTurn = page.locator(`.conversation-turn[data-run-id="${followup.id}"]`);
+  const answer = followupTurn.locator(".agent-turn");
+  const markers = answer.locator(".markdown-answer .citation-inline");
+  // The answer should become traceable when it finishes, without reloading.
+  for (const [i, quote] of quotes.entries()) {
+    await expect(markers.nth(i)).toHaveAccessibleName(new RegExp(quote.title));
+  }
 
   // The current plan no longer owns either quoted run when the conversation reopens.
   const newer = await request.post(threadUrl + "/tasks", {
@@ -355,7 +384,7 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
   expect(plan.thread_id).toBe(task.thread_id);
   expect(plan.id).not.toBe(task.id);
   await page.reload();
-  const turn = page.locator(`.conversation-turn[data-run-id="${followup.id}"] .user-turn`);
+  const turn = followupTurn.locator(".user-turn");
   await expect(turn).toContainText(question);
   await checkSummaries(turn);
   for (const [i, { pointer, excerpt }] of quotes.entries()) {
@@ -373,8 +402,73 @@ test("quotes the task result and an earlier step in one follow-up", async ({ pag
   await page.route(api + "/tasks/" + task.id, route => route.fulfill({ status: 503 }), { times: 1 });
   await visitStep(turn.locator("details").nth(1), quotes[1], "sent");
   await checkSummaries(turn);
-  await expect(page.getByText(zh ? "选择日期" : "Pick a date", { exact: true }).first()).toBeVisible();
+  const activeStep = page.getByText(zh ? "选择日期" : "Pick a date", { exact: true }).first();
+  await expect(activeStep).toBeVisible();
   await expect(turn.locator("blockquote")).toHaveText(quotes.map(quote => quote.excerpt));
+
+  await expect(markers).toHaveCount(2);
+  async function checkPreview(index: number) {
+    const quote = quotes[index];
+    await expect(preview.locator(".citation-preview-steps [role=status]")).toHaveText(`${index + 1} / 2`);
+    await expect(preview).toContainText(quote.step);
+    await expect(preview).toContainText(quote.title);
+    await expect(preview.locator(".citation-excerpt")).toHaveText(quote.excerpt);
+    await expect(preview.locator(".citation-preview-passage")).toHaveCount(0);
+    const original = preview.getByRole("link", { name: zh ? "查看原消息" : "Open original message" });
+    await expect(original).toBeVisible();
+    await expect(original).toHaveAttribute("href", new RegExp("run=" + quote.pointer.run_id));
+    await expect(viewStep(preview)).toBeVisible();
+  }
+  await activate(markers.first());
+  await checkPreview(0);
+  await activate(preview.getByRole("button", { name: zh ? "下一个来源" : "Next source", exact: true }));
+  await checkPreview(1);
+  await visitStep(preview, quotes[1], "inline");
+  await checkPreview(1);
+  await activate(preview.getByRole("button", { name: zh ? "关闭证据" : "Close evidence", exact: true }));
+  await expect(preview).toBeHidden();
+  await expect(markers.nth(1)).toBeFocused();
+  await expect(markers.nth(1)).toBeInViewport();
+
+  const list = answer.locator(".markdown-answer ~ .citation-sources");
+  const toggle = list.locator(".citation-sources-toggle");
+  if (await toggle.getAttribute("aria-expanded") !== "true") await activate(toggle);
+  const rows = list.locator(".citation-source-row");
+  await expect(rows).toHaveCount(2);
+  for (const [i, quote] of quotes.entries()) {
+    await expect(rows.nth(i)).toBeVisible();
+    await expect(rows.nth(i)).toContainText(quote.step);
+    await expect(rows.nth(i)).toContainText(quote.title);
+  }
+  const firstRow = rows.first();
+  if (await firstRow.getAttribute("aria-expanded") !== "true") await activate(firstRow);
+  const item = list.locator("li[data-citation-event]").first();
+  await expect(item.locator(".citation-excerpt")).toHaveText(quotes[0].excerpt);
+  await visitStep(item, quotes[0], "list");
+  await expect(item.locator(".citation-excerpt")).toBeInViewport({ ratio: 0.98 });
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(firstRow).toHaveAttribute("aria-expanded", "true");
+  await expect(activeStep).toBeVisible();
+  expect(submitted).toEqual([threadUrl + "/runs"]);
+
+  // An old or inconsistent readback must not give one source the other step's identity.
+  await page.route(threadUrl, async route => {
+    const response = await route.fetch();
+    const detail = await response.json();
+    const input = (detail.messages as ThreadMessage[]).find(m => m.role === "user" && m.run_id === followup.id)!;
+    const first = input.parts.find(part => part.type === "message_reference")!;
+    first.excerpt = "x".repeat([...first.excerpt].length);
+    await route.fulfill({ response, json: detail });
+  });
+  await page.reload();
+  await expect(markers.nth(1)).toHaveAccessibleName(new RegExp(quotes[1].title));
+  await activate(markers.first());
+  await expect(preview.locator(".citation-excerpt")).toHaveText(quotes[0].excerpt);
+  await expect(viewStep(preview)).toHaveCount(0);
+  await expect(preview.getByRole("link", { name: zh ? "查看原消息" : "Open original message" })).toBeVisible();
+  await activate(preview.getByRole("button", { name: zh ? "下一个来源" : "Next source", exact: true }));
+  await checkPreview(1);
+  expect(submitted).toEqual([threadUrl + "/runs"]);
 });
 
 test("reads and quotes the cited tail of a long step only when opened", async ({ page, request }, info) => {

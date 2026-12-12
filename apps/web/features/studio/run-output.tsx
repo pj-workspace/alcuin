@@ -216,7 +216,7 @@ export function RunOutput({
     {(failed || assistantText || documentLinks || events.some((event) => event.type === "citation.created")) && (
       <div className={clsx("assistant-output", running && "streaming")}>
         <DocumentQuoteActions passageReference={passageReference} reference={documentReference} attachments={attachments}>
-          <CitationResponse afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
+          <CitationResponse allowTaskSteps afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
             withSourcePositions={quoteAvailable}
             extraAction={runId && (status === "completed" || saveKind) && <>{comparison}<ReplyMoreActions key={runId}
               events={events} receiptThreadId={quoteThreadId}

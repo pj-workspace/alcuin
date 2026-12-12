@@ -1,12 +1,14 @@
 "use client";
 
 import type { ExecutionEvent } from "@alcuin/contracts";
-import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Copy as CopyIcon, MessageSquare, ExternalLink, FileText, Globe2, Link2, X } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Copy as CopyIcon, MessageSquare, ExternalLink, FileText, Globe2, Link2, ListChecks, X } from "lucide-react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { defaultUrlTransform } from "react-markdown";
 
 import Link from "next/link";
+import { useCitedTaskSteps, type CitedTaskStep } from "../tasks/task-quote-context";
+import { replyExcerptPreview } from "./portable-citations";
 import { messageReferenceHref } from "../message-search-location";
 import { PositionedMessageContext } from "../studio-location";
 import { MarkdownContent } from "@/shared/components/markdown-content";
@@ -25,7 +27,7 @@ import { isInternalCitationUrl, scopeAnswerEvidence, citationPageLabel, citation
 import "./citation-evidence.css";
 
 type Copy = ReturnType<typeof citationCopy>;
-type Preview = { source: CitationSource | null; href: string; anchor: HTMLElement; openedAt: HTMLElement; pinned: boolean };
+type Preview = { source: CitationSource | null; href: string; anchor: HTMLElement; openedAt: HTMLElement; pinned: boolean; returningToStep?: boolean };
 type HistoryStatus = "idle" | "loading" | "ready" | "error";
 const sheetQuery = "(max-width: 820px)";
 const citationPlugins = [remarkCitationMarkers];
@@ -40,7 +42,7 @@ function renderedMarkers(response: HTMLElement | null, variant: string) {
   );
 }
 
-export const CitationResponse = memo(function CitationResponse({ content, afterContent, events, runId, running = false, preloadSources = false, variant = "answer", withSourcePositions = false, onCopy, extraAction }: { content: string; afterContent?: ReactNode; events: ExecutionEvent[]; runId?: string | null; running?: boolean; preloadSources?: boolean; variant?: "answer" | "thinking" | "artifact"; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void>; extraAction?: ReactNode }) {
+export const CitationResponse = memo(function CitationResponse({ content, afterContent, events, runId, running = false, preloadSources = false, variant = "answer", allowTaskSteps = false, withSourcePositions = false, onCopy, extraAction }: { content: string; afterContent?: ReactNode; events: ExecutionEvent[]; runId?: string | null; running?: boolean; preloadSources?: boolean; variant?: "answer" | "thinking" | "artifact"; allowTaskSteps?: boolean; withSourcePositions?: boolean; onCopy?: (content: string) => void | Promise<void>; extraAction?: ReactNode }) {
   const { locale, t } = useI18n();
   const copy = useMemo(() => citationCopy(locale), [locale]);
   const returning = useContext(CanvasCitationReturnContext);
@@ -52,6 +54,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
   const threadId = useContext(CitationThreadContext);
   const collected = useMemo(() => selectSources(events, history.runId === runId ? history.events : noEvents), [events, history.events, history.runId, runId, selectSources]);
   const sources = useMemo(() => collected.map(source => scopeAnswerEvidence(source, threadId)), [collected, threadId]);
+  const steps = useCitedTaskSteps(sources, allowTaskSteps && !running && variant === "answer" ? runId : null, locale === "zh");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -135,6 +138,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
 
   const renderLink = useCallback(({ href = "", children }: { href?: string; children: ReactNode }) => {
     const source = resolveCitationSource(href, sources);
+    const step = source && steps.get(source.eventId);
     const explicit = citationIdFromHref(href);
     if (!source && !explicit && !isInternalCitationUrl(href)) return undefined;
     return <button
@@ -144,7 +148,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       data-citation-id={explicit ?? source?.ids[0]}
       data-citation-number={source?.number}
       data-citation-event={source?.eventId}
-      aria-label={source ? `${copy.open} ${source.number}: ${source.kind === "human_answer" ? copy.confirmedAnswer + " · " : ""}${source.title || copy.unknownTitle}` : historyPending ? copy.loadSources : copy.missing}
+      aria-label={source ? `${copy.open} ${source.number}: ${source.kind === "human_answer" ? copy.confirmedAnswer + " · " : ""}${step ? step.label + " · " + step.title : source.title || copy.unknownTitle}` : historyPending ? copy.loadSources : copy.missing}
       aria-haspopup="dialog"
       // Closing a keyboard preview can uncover a marker under a stationary
       // pointer. Wait for actual pointer motion before previewing it again.
@@ -160,7 +164,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       {source?.kind === "human_answer" && <MessageSquare size={10} aria-hidden />}
       <span className="citation-reference-number">{source?.number ?? "?"}</span>
     </button>;
-  }, [sources, historyPending, copy, showPreview, scheduleClose]);
+  }, [sources, steps, historyPending, copy, showPreview, scheduleClose]);
 
   const stepIndex = preview?.pinned && !running ? orderedEvents.indexOf(preview.anchor.dataset.citationEvent ?? "") : -1;
   function stepTo(index: number) {
@@ -178,6 +182,8 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
     setPreview({ ...preview, source, href: anchor.dataset.citationHref ?? "", anchor });
   }
 
+  const previewSource = preview && (resolveCitationSource(preview.href, sources)
+    ?? (preview.source && scopeAnswerEvidence(preview.source, threadId)));
   return <div ref={responseRef} className="citation-response" data-history-status={historyStatus}>
     {content && <MarkdownContent
       content={content}
@@ -188,7 +194,7 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       renderLink={renderLink}
     />}
     {afterContent}
-    {sources.length > 0 && <CitationSourceList citedEvents={running || variant === "thinking" ? null : citedEvents} sources={sources} copy={copy} locale={locale} responseRef={responseRef} variant={variant} defaultExpanded={!preloadSources && historyStatus === "ready"} />}
+    {sources.length > 0 && <CitationSourceList steps={steps} citedEvents={running || variant === "thinking" ? null : citedEvents} sources={sources} copy={copy} locale={locale} responseRef={responseRef} variant={variant} defaultExpanded={!preloadSources && historyStatus === "ready"} />}
     {sources.length === 0 && runId && !running && (preloadSources || hasCitationReferences(content)) && <div className="citation-history">
       {historyStatus !== "ready" && <button className="citation-sources-toggle" disabled={historyStatus === "loading"} onClick={loadHistory}><BookOpen size={13} />{historyStatus === "loading" ? copy.loadingSources : historyStatus === "error" ? copy.retry : copy.loadSources}</button>}
       {historyStatus === "ready" && <p>{copy.noSources}</p>}
@@ -211,7 +217,14 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
       stepCount={orderedEvents.length}
       variant={variant}
       onStep={stepTo}
-      preview={{ ...preview, source: resolveCitationSource(preview.href, sources) ?? (preview.source && scopeAnswerEvidence(preview.source, threadId)) }}
+      preview={{ ...preview, source: previewSource }}
+      step={previewSource ? steps.get(previewSource.eventId) : undefined}
+      onReopen={() => {
+        const anchor = preview.anchor;
+        if (!previewSource || anchor.dataset.citationEvent !== previewSource.eventId || !responseRef.current?.contains(anchor)) return;
+        cancelClose();
+        setPreview({ ...preview, source: previewSource, openedAt: anchor, returningToStep: true });
+      }}
       copy={copy}
       locale={locale}
       onClose={dismiss}
@@ -224,8 +237,12 @@ export const CitationResponse = memo(function CitationResponse({ content, afterC
   </div>;
 });
 
-const CitationSourceList = memo(function CitationSourceList({ citedEvents, sources, copy, locale, responseRef, variant, defaultExpanded = false }: {
-  citedEvents: Set<string> | null; sources: CitationSource[]; copy: Copy; locale: "en" | "zh"; responseRef: RefObject<HTMLDivElement | null>;
+function StepHeading({ step }: { step: CitedTaskStep }) {
+  return <><span className="citation-step-number">{step.label}</span>{step.title}</>;
+}
+
+const CitationSourceList = memo(function CitationSourceList({ steps, citedEvents, sources, copy, locale, responseRef, variant, defaultExpanded = false }: {
+  steps: ReadonlyMap<string, CitedTaskStep>; citedEvents: Set<string> | null; sources: CitationSource[]; copy: Copy; locale: "en" | "zh"; responseRef: RefObject<HTMLDivElement | null>;
   variant: "answer" | "thinking" | "artifact"; defaultExpanded?: boolean;
 }) {
   const returning = useContext(CanvasCitationReturnContext);
@@ -260,15 +277,19 @@ const CitationSourceList = memo(function CitationSourceList({ citedEvents, sourc
             <ol className="citation-source-list" aria-label={group.label || copy.sources}>
               {group.rows.map((source) => {
                 const open = selected === source.key;
+                const step = steps.get(source.eventId);
                 const detailId = `${listId}-${source.number}`;
                 return <li key={source.key} value={source.number} data-citation-event={source.eventId}>
                   <button className="citation-source-row" aria-expanded={open} aria-controls={detailId} onClick={() => setSelected(open ? null : source.key)}>
                     <span className="citation-list-number">{source.number}</span>
-                    <span className="citation-source-row-text"><strong>{source.title || copy.unknownTitle}</strong><small>{source.publisher || sourceKind(source, copy)}{source.kind === "attachment" && source.pageNumber !== null && ` · ${citationPageLabel(source, locale === "zh")}`}{source.kind === "knowledge" && source.chunkIndex !== null ? ` · ${copy.chunk} ${source.chunkIndex + 1}` : ""}</small></span>
+                    {step ? <span className="citation-source-row-text citation-step-row">
+                      <strong><StepHeading step={step} /></strong>
+                      {expanded && !open && <small>{replyExcerptPreview(source.snippet ?? "")}</small>}
+                    </span> : <span className="citation-source-row-text"><strong>{source.title || copy.unknownTitle}</strong><small>{source.publisher || sourceKind(source, copy)}{source.kind === "attachment" && source.pageNumber !== null && ` · ${citationPageLabel(source, locale === "zh")}`}{source.kind === "knowledge" && source.chunkIndex !== null ? ` · ${copy.chunk} ${source.chunkIndex + 1}` : ""}</small></span>}
                     <ChevronDown size={14} className={open ? "expanded" : ""} />
                   </button>
                   <div className="citation-collapse" data-expanded={open} aria-hidden={!open} inert={!open} id={detailId}>
-                    <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} copy={copy} locale={locale} active={expanded && open} />
+                    <div className="citation-collapse-inner"><div className="citation-source-details"><SourceEvidence source={source} step={step} copy={copy} locale={locale} active={expanded && open} />
                       {expanded && open && variant !== "thinking" && <CitationMentions source={source} responseRef={responseRef} variant={variant} locale={locale} />}
                       <SourceActions source={source} />
                     </div></div>
@@ -292,8 +313,10 @@ function SourceActions({ source, anchor, onLeave }: { source: CitationSource; an
   </div>;
 }
 
-function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, copy, locale, onClose, onPointerEnter, onPointerLeave, historyStatus, historyPending, onRetry }: {
+function CitationPreview({ id, step, onReopen, stepIndex, stepCount, onStep, preview, variant, copy, locale, onClose, onPointerEnter, onPointerLeave, historyStatus, historyPending, onRetry }: {
   id: string;
+  step?: CitedTaskStep;
+  onReopen(): void;
   stepIndex: number;
   stepCount: number;
   onStep(index: number): void;
@@ -318,6 +341,7 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
   const [position, setPosition] = useState({ left: 12, top: 12, width: 360 });
   const { anchor, openedAt, pinned } = preview;
   const passage = useMemo(() => pinned && variant !== "thinking" ? citationMarkerExcerpt(anchor) : "", [pinned, variant, anchor]);
+  const directQuote = Boolean(step && passage && passage === preview.source?.snippet);
   const passageLabel = variant === "artifact"
     ? (locale === "zh" ? "文稿中的引用位置" : "Cited in this document")
     : (locale === "zh" ? "回复中的引用位置" : "Cited in this answer");
@@ -358,9 +382,13 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
     const element = ref.current!;
     if (sheet) element.showModal();
     else element.setAttribute("open", ""); // Hover previews must leave keyboard focus in the document.
-    if (pinned) closeRef.current?.focus({ preventScroll: true });
+    if (pinned) {
+      const resume = preview.returningToStep && element.querySelector<HTMLButtonElement>(".citation-step-launch");
+      if (resume) resume.focus();
+      else closeRef.current?.focus({ preventScroll: true });
+    }
     return () => element.close();
-  }, [sheet, pinned]);
+  }, [sheet, pinned, preview.returningToStep]);
 
   useLayoutEffect(() => {
     if (sheet) return;
@@ -391,6 +419,10 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
     const resize = new ResizeObserver(schedule);
     resize.observe(openedAt);
     resize.observe(element);
+    // A returning marker can move horizontally while the task pane slides away
+    // without changing its own width or height.
+    const timeline = openedAt.closest(".conversation-scroll");
+    if (timeline) resize.observe(timeline);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
     measure();
@@ -456,7 +488,7 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
       <div className="citation-preview-heading"><span className="citation-preview-kind"><SourceIcon kind={preview.source?.kind ?? "other"} />
         <span>{preview.source ? `${sourceKind(preview.source, copy)} · ${preview.source.number}` : historyPending ? copy.loadSources : copy.missing}
           {preview.source?.kind === "web" && preview.source.url && <> · <bdi>{preview.source.publisher}</bdi></>}</span></span>
-        {preview.source && <h3>{preview.source.title || copy.unknownTitle}</h3>}
+        {preview.source && <h3>{step ? <StepHeading step={step} /> : preview.source.title || copy.unknownTitle}</h3>}
       </div>
       <button ref={closeRef} onClick={close} aria-label={copy.close}><X size={15} /></button>
       {stepIndex >= 0 && stepCount > 1 && <div className="citation-preview-steps">
@@ -466,19 +498,23 @@ function CitationPreview({ id, stepIndex, stepCount, onStep, preview, variant, c
       </div>}
     </header>
     <div key={preview.source?.eventId} className="citation-preview-body">
-      {passage && <div className="citation-preview-passage" role="group" aria-label={passageLabel}>
+      {passage && !directQuote && <div className="citation-preview-passage" role="group" aria-label={passageLabel}>
         <small>{passageLabel}</small>
         <p>{passage}</p>
       </div>}
       {preview.source ? <>
-        <SourceEvidence source={preview.source} anchor={preview.anchor} copy={copy} locale={locale} active={pinned} onLeavePreview={() => flushSync(onClose)} />
+        <SourceEvidence source={preview.source} step={step} directQuote={directQuote} onReopen={onReopen} anchor={preview.anchor}
+          copy={copy} locale={locale} active={pinned} onLeavePreview={() => flushSync(onClose)} />
         {preview.pinned && <SourceActions source={preview.source} anchor={preview.anchor} onLeave={() => flushSync(onClose)} />}
       </> : <div className="citation-missing-message" role="status"><p>{historyStatus === "loading" ? copy.loadingSources : historyStatus === "error" ? copy.sourcesError : historyPending ? copy.pendingSource : copy.missingDetail}</p>{historyStatus === "error" && <button className="citation-sources-toggle" onClick={onRetry}>{copy.retry}</button>}</div>}
     </div>
   </dialog>, document.body);
 }
 
-function SourceEvidence({ source, copy, locale, anchor, active, onLeavePreview }: { source: CitationSource; anchor?: HTMLElement; copy: Copy; locale: "en" | "zh"; active: boolean; onLeavePreview?: () => void }) {
+function SourceEvidence({ source, step, directQuote, onReopen, copy, locale, anchor, active, onLeavePreview }: {
+  source: CitationSource; step?: CitedTaskStep; directQuote?: boolean; onReopen?(): void;
+  anchor?: HTMLElement; copy: Copy; locale: "en" | "zh"; active: boolean; onLeavePreview?: () => void;
+}) {
   const threadId = useContext(CitationThreadContext);
   if (source.kind === "human_answer" || source.messageReference) {
     const zh = locale === "zh";
@@ -506,7 +542,18 @@ function SourceEvidence({ source, copy, locale, anchor, active, onLeavePreview }
     const pointer = source.messageReference!;
     const date = source.messageCreatedAt && new Date(source.messageCreatedAt);
     return <>
-      <div className="citation-excerpt-heading"><small className="citation-excerpt-label">{zh ? "引用的发言" : "Quoted message"}</small></div>
+      <div className="citation-excerpt-heading">
+        <small className="citation-excerpt-label">{directQuote ? (zh ? "回复引用的原文" : "Quoted in this answer")
+          : step ? (zh ? "步骤原文" : "Step excerpt") : (zh ? "引用的发言" : "Quoted message")}</small>
+        {step && active && <button type="button" className="citation-step-launch" aria-controls="studio-canvas-panel"
+          onClick={event => {
+            const trigger = anchor ?? event.currentTarget;
+            onLeavePreview?.();
+            step.view(trigger, onReopen);
+          }}>
+          <ListChecks size={15} aria-hidden />{zh ? "查看这一步" : "View step"}
+        </button>}
+      </div>
       <QuotedPassage className="citation-excerpt" pointer={pointer} text={source.snippet ?? ""} active={active} onLeave={onLeavePreview}/>
       <footer className="citation-evidence-footer"><span>{pointer.role === "user" ? (zh ? "用户" : "User") : (zh ? "助手" : "Assistant")}
         {date && Number.isFinite(date.valueOf()) && <> · <time dateTime={source.messageCreatedAt}>{date.toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" })}</time></>}</span>

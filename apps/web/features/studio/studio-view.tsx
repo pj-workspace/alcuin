@@ -316,9 +316,9 @@ export function StudioView({
   const waitingForHistory = Boolean(activeThreadId && state.thread?.id !== activeThreadId);
   const passageThreadId = activeThreadId && state.thread?.id === activeThreadId &&
     state.thread.workspace_id === workspace.id && state.thread.agent_id === agent?.id ? activeThreadId : null;
-  const quoteReader = useTaskQuoteReader(workspace.id, passageThreadId, state.turns, taskSession.task);
+  const showQuotedStep = useCallback(() => setMobileSurface("canvas"), []);
+  const quoteReader = useTaskQuoteReader(workspace.id, passageThreadId, state.turns, taskSession.task, showQuotedStep);
   const visibleCanvas = canvasOpen || Boolean(quoteReader.active);
-  const visibleSurface = quoteReader.active ? "canvas" : mobileSurface;
   const conversationModel = useConversationModel(agent, passageThreadId ? state.thread : null);
   // Reopening a waiting task also restores its Run into the conversation.
   // Task SSE can settle that question without the chat stream ever restarting.
@@ -1164,23 +1164,23 @@ export function StudioView({
     <div className={clsx("studio-layout", !visibleCanvas && "canvas-closed")}>
       {entryLayout ? <div className={entryStyles.phoneEntryBrand}>Alcuin</div> :
       <div className="mobile-studio-switch" role="tablist" aria-label={t("Studio panel")}>
-        <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={visibleSurface === "conversation"} className={clsx(visibleSurface === "conversation" && "active")} onClick={() => {
-          if (quoteReader.active) {
+        <button id="mobile-conversation-tab" role="tab" aria-controls="studio-conversation-panel" aria-selected={mobileSurface === "conversation"} className={clsx(mobileSurface === "conversation" && "active")} onClick={() => {
+          if (quoteReader.active && mobileSurface === "canvas") {
             quoteReader.close();
             showConversation();
-          } else if (visibleSurface === "canvas" && pendingRequest) {
+          } else if (mobileSurface === "canvas" && pendingRequest) {
             flushSync(showConversation);
             goToPendingRequest();
-          } else if (blankConversation && visibleSurface === "canvas") {
+          } else if (blankConversation && mobileSurface === "canvas") {
             closeCanvas();
             requestAnimationFrame(() => mediaTrigger.current?.focus({ preventScroll: true }));
           } else showConversation();
-        }}>{t("Chat")}{pendingRequest && visibleSurface === "canvas" && <span className="question-tab-label">{pendingApproval
+        }}>{t("Chat")}{pendingRequest && mobileSurface === "canvas" && <span className="question-tab-label">{pendingApproval
           ? (locale === "zh" ? "待确认" : "Needs review") : (locale === "zh" ? "待回答" : "Needs an answer")}</span>}</button>
-        <button id="mobile-canvas-tab" role="tab" aria-controls="studio-canvas-panel" aria-selected={visibleSurface === "canvas"} className={clsx(visibleSurface === "canvas" && "active")} onClick={() => { if (!quoteReader.active) openCanvas(); }}>{t("Canvas")}</button>
+        <button id="mobile-canvas-tab" role="tab" aria-controls="studio-canvas-panel" aria-selected={mobileSurface === "canvas"} className={clsx(mobileSurface === "canvas" && "active")} onClick={quoteReader.active ? showQuotedStep : openCanvas}>{t("Canvas")}</button>
       </div>}
       <TaskQuoteContext.Provider value={quoteReader.context}>
-      <section id="studio-conversation-panel" role={entryLayout ? "region" : "tabpanel"} aria-label={entryLayout ? t("Chat") : undefined} aria-labelledby={entryLayout ? undefined : "mobile-conversation-tab"} className={clsx("conversation-pane", entryStyles.pane, entryLayout && entryStyles.entry, visibleSurface !== "conversation" && "mobile-surface-hidden")}>
+      <section id="studio-conversation-panel" role={entryLayout ? "region" : "tabpanel"} aria-label={entryLayout ? t("Chat") : undefined} aria-labelledby={entryLayout ? undefined : "mobile-conversation-tab"} className={clsx("conversation-pane", entryStyles.pane, entryLayout && entryStyles.entry, mobileSurface !== "conversation" && "mobile-surface-hidden")}>
         <header className={clsx("surface-header conversation-header", entryStyles.header)}>
           {!blankConversation && <h1 title={threadHeading}>{threadHeading}</h1>}
           <div className="header-actions">
@@ -1489,7 +1489,7 @@ export function StudioView({
       </section>
       </TaskQuoteContext.Provider>
 
-      <aside id="studio-canvas-panel" role="tabpanel" aria-labelledby="mobile-canvas-tab" aria-hidden={!visibleCanvas} inert={!visibleCanvas ? true : undefined} className={clsx("context-canvas", visibleSurface !== "canvas" && "mobile-surface-hidden")}>
+      <aside id="studio-canvas-panel" role="tabpanel" aria-labelledby="mobile-canvas-tab" aria-hidden={!visibleCanvas} inert={!visibleCanvas ? true : undefined} className={clsx("context-canvas", mobileSurface !== "canvas" && "mobile-surface-hidden")}>
         {quoteReader.active && <TaskQuoteReader key={quoteReader.active.id} visit={quoteReader.active}
           currentTask={taskSession.task} onBack={() => { quoteReader.close(); showConversation(); }} />}
         <header className="canvas-header">

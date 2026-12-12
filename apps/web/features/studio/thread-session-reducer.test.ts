@@ -200,6 +200,27 @@ const detail: ThreadDetail = {
   ],
 };
 
+test("answer sources use saved input quotes, never unsynced draft references", () => {
+  const quote = {
+    type: "message_reference" as const, run_id: "earlier", thread_id: "thr_1", role: "assistant" as const,
+    start: 0, end: 2, excerpt: "检查", created_at: detail.messages[1].created_at, thread_title: "Planning",
+  };
+  const message = { ...detail.messages[1], parts: [quote] };
+  const restored = (change: Partial<typeof message>) =>
+    turnsFromThreadDetail({ ...detail, messages: [detail.messages[0], { ...message, ...change }] })[0];
+  assert.equal(restored({}).hasSavedMessageReferences, true);
+  assert.equal(restored({ id: "unrelated" }).hasSavedMessageReferences, undefined);
+  assert.equal(restored({ workspace_id: "other" }).hasSavedMessageReferences, undefined);
+  assert.equal(restored({ thread_id: "other" }).hasSavedMessageReferences, undefined);
+  const turn = { ...optimisticTurn("pending", "Check", [], [], undefined, [], [quote]), runId: "run_1" };
+  const state = threadSessionReducer({ ...initialThreadSessionState, thread: detail.thread, turns: [turn] },
+    { type: "run.settled", runId: "run_1", status: "completed" });
+  assert.equal(state.turns[0].hasSavedMessageReferences, undefined);
+  const action = { type: "references.hydrated" as const, threadId: "thr_1", runId: "run_1", message };
+  assert.equal(threadSessionReducer(state, { ...action, message: { ...message, workspace_id: "other" } }), state);
+  assert.equal(threadSessionReducer(state, action).turns[0].hasSavedMessageReferences, true);
+});
+
 test("only the same thread's completed output identifies the quoted task step", () => {
   const origin = { task_id: "tsk", step_id: "step", ordinal: 1, title: "Review" };
   const message = { ...detail.messages[0], task_step: origin };

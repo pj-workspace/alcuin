@@ -1,12 +1,19 @@
 "use client";
 
 import type { MessageReferencePart, TaskStepOrigin } from "@alcuin/contracts";
-import { createContext, useContext } from "react";
+import { createContext, use, useContext, useMemo } from "react";
+import type { CitationSource } from "../citations/citation-model";
+import { lookupTaskQuoteSource, type TaskQuoteSourceIndex } from "./task-quote-sources";
+
+export type QuoteReturn =
+  | { kind: "quote"; trigger: HTMLButtonElement }
+  | { kind: "source"; trigger: HTMLElement; reopen?(): void };
 
 export const TaskQuoteContext = createContext<{
   threadId: string;
   origins: ReadonlyMap<string, TaskStepOrigin>;
-  view(part: MessageReferencePart, trigger: HTMLButtonElement): void;
+  sources: TaskQuoteSourceIndex;
+  view(part: MessageReferencePart, back: QuoteReturn): void;
 } | null>(null);
 
 export function useTaskQuote(part?: MessageReferencePart | null) {
@@ -14,5 +21,34 @@ export function useTaskQuote(part?: MessageReferencePart | null) {
   if (!tasks || part?.role !== "assistant" || part.thread_id !== tasks.threadId) return null;
   const origin = tasks.origins.get(part.run_id);
   if (!origin) return null;
-  return { origin, view: (trigger: HTMLButtonElement) => tasks.view(part, trigger) };
+  return { origin, view: (trigger: HTMLButtonElement) => tasks.view(part, { kind: "quote", trigger }) };
+}
+
+export type CitedTaskStep = {
+  label: string;
+  title: string;
+  view(trigger: HTMLElement, reopen?: () => void): void;
+};
+
+export function useCitedTaskSteps(sources: CitationSource[], answerRunId: string | null | undefined, zh: boolean) {
+  // Only subscribe answers with conversation citations to the quote context. Other
+  // responses should remain memoized when a new turn is streaming.
+  const tasks = answerRunId && sources.some(item => item.messageReference) ? use(TaskQuoteContext) : null;
+  return useMemo(() => {
+    const steps = new Map<string, CitedTaskStep>();
+    if (!tasks || !answerRunId) return steps;
+    for (const source of sources) {
+      if (source.kind !== "conversation_message" || source.runId !== answerRunId) continue;
+      const part = lookupTaskQuoteSource(tasks.sources, source);
+      if (!part || part.thread_id !== tasks.threadId) continue;
+      const origin = tasks.origins.get(part.run_id);
+      if (!origin) continue;
+      steps.set(source.eventId, {
+        label: zh ? `第 ${origin.ordinal + 1} 步` : `Step ${origin.ordinal + 1}`,
+        title: origin.title,
+        view: (trigger, reopen) => tasks.view(part, { kind: "source", trigger, reopen }),
+      });
+    }
+    return steps;
+  }, [tasks, sources, answerRunId, zh]);
 }
