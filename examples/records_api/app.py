@@ -228,6 +228,17 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
         except ValueError:
             envelope = {}
         if isinstance(envelope, dict) and isinstance(envelope.get("evidence"), list):
+            if "Who is the intended audience according to my selected answer?" in last_user:
+                for row in envelope["evidence"]:
+                    if not isinstance(row, dict) or row.get("source") != "human_answer":
+                        continue
+                    metadata = row.get("metadata")
+                    if (isinstance(metadata, dict) and metadata.get("kind") == "human_answer"
+                            and metadata.get("question") == "Who will read the report?"
+                            and isinstance(row.get("snippet"), str) and row["snippet"].strip()
+                            and re.fullmatch(r"s[1-9][0-9]*", str(row.get("citation_id", "")))):
+                        return f"You confirmed the audience is {row['snippet']} [[cite:{row['citation_id']}]]"
+                return "No confirmed audience answer reached the model."
             report_prompts = {
                 "根据所选段落生成档案查阅报告，标明来源。": "档案查阅报告",
                 "Prepare an archive access report from the selected passage and cite its source.": "Archive access report",
@@ -317,10 +328,12 @@ def provider_final_text(messages: list[dict[str, Any]]) -> str:
     )
     calls = assistant_call.get("tool_calls") or []
     tool_name = str(calls[0].get("function", {}).get("name") or "") if calls else ""
-    if tool_name == "human_ask" and "cite my audience requirement" in last_user:
+    if tool_name == "human_ask" and ("cite my audience requirement" in last_user or "引用我的受众要求" in last_user):
         envelope = json.loads(tool_message["content"])
         for record in envelope.get("evidence", []):
             if record.get("citation_id") and record.get("snippet"):
+                if "引用我的受众要求" in last_user:
+                    return f"会按你确认的受众和要求整理报告。[[cite:{record['citation_id']}]]"
                 return f"The requested audience is {record['snippet']} [[cite:{record['citation_id']}]]"
         return "No audience requirement was cited."
     if tool_name == "web_search":

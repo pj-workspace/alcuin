@@ -188,6 +188,12 @@ In a longer conversation, open the question at the top of **Activity**. Search b
 
 Choose **Show in chat** to go to the reply and **Back to activity** to return. If the assistant is waiting for your input, the button takes you to the pending question or confirmation. Your draft stays in place. If part of an older record cannot be loaded, use **Retry** to read it again without repeating the action.
 
+### Reuse an answer you gave
+
+When the assistant asks who a report is for, your answer stays with the original question. To refer to it later in the same chat, select **Use my answer** below your answer, in its citation, or in **Activity**. Your draft stays editable. Choose **Review question sources** to check the question, your words, and the time you answered. For long answers, the preview shows the first 1,200 characters and labels the excerpt. Remove it with the close button or send your follow-up when ready.
+
+Expand the quoted answer in your sent message and select **View original question** to read the full exchange. **Back to question** returns you to the follow-up. If you revise the follow-up, choose **Reuse sources** to include the answer again. A quoted answer supplies context only. Any action that requires your approval still needs a separate decision.
+
 ### Find an earlier message
 
 To rename a conversation on desktop, select its pencil in the sidebar or focus its row and press **F2**. On mobile, choose **Rename** above the list, then tap a conversation. Save with the check button or **Enter**, or cancel with **Escape**. You can rename another conversation while keeping your current draft open. Search will find it by the new name.

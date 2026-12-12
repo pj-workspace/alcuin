@@ -13,7 +13,8 @@ import { ActionValue } from "./approvals/approval-changes";
 import { actionFields, approvalPreviewTitle } from "./approvals/approval-model";
 import { ProposalState } from "./approvals/proposal-navigation";
 import { SourceActions } from "./citations/citation-response";
-import { citationPageLabel, scopeAnswerEvidence } from "./citations/citation-model";
+import { citationPageLabel, receiptSource, scopeAnswerEvidence, type CitationSource } from "./citations/citation-model";
+import { AddCitationReference } from "./citations/citation-followup";
 import { activeRunDuration } from "./run-duration";
 import styles from "./conversation-activity.module.css";
 
@@ -61,7 +62,7 @@ function headline({ first, question, approval, citation }: ActivityRow, zh: bool
   return labels[first.type]?.[zh ? 0 : 1] ?? (zh ? "记录了一项活动" : "Recorded an activity");
 }
 
-function Step({ row, threadId, original, zh, all }: { row: ActivityRow; all: boolean; threadId: string; original?: string; zh: boolean }) {
+function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow; all: boolean; threadId: string; original?: string; zh: boolean; receipt?: CitationSource }) {
   const { first, last, approval, question } = row;
   const type = first.type;
   const source = row.citation && scopeAnswerEvidence(row.citation, threadId);
@@ -97,6 +98,7 @@ function Step({ row, threadId, original, zh, all }: { row: ActivityRow; all: boo
       <code>{type} · #{first.sequence}{first !== last && `–${last.sequence}`}</code>
     </details>
     {note && <p className={styles.note} dir="auto">{note}{pages && <span> · {pages}</span>}</p>}
+    {receipt && <AddCitationReference source={receipt} />}
     {field && <div className={styles.field}><span>{field.label}</span><ActionValue field={field} /></div>}
     {proposal && <div className={styles.action}>
       {!all && proposal.decision === "approved" && <span className={styles.allowed}>{zh ? "你已允许" : "You allowed this"}</span>}
@@ -165,6 +167,8 @@ function ActivityBody({ current, workspaceId, threadId, onShowInChat, waiting }:
     {context && <CorrectionContext key={context.id} event={context} />}
     <ol className={styles.list} aria-label={zh ? "本轮执行过程" : "Activity for this turn"}>
       {(all ? rows : highlights).map(row => <Step key={row.first.id} row={row} all={all}
+        receipt={row.first.type === "input.answered" && row.question
+          ? receiptSource(row.question, turn.events, threadId, turn.runId) : undefined}
         zh={zh} threadId={threadId} original={turn.confirmedInput} />)}
     </ol>
     {duration > 0 ? <p className={styles.duration}>

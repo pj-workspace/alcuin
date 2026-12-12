@@ -38,8 +38,9 @@ export function StudioRouteReader({ onRoute }: {
   const visit = useRef(0);
   useEffect(() => {
     if (thread && question !== null) {
-      const returnTo: MessageReturnLocation | undefined = fromThread === thread && fromRun && fromSpeaker === "assistant"
-        ? { threadId: thread, runId: fromRun, speaker: "assistant", citation: citationLocation(fromCite, fromOccurrence) } : undefined;
+      const returnTo: MessageReturnLocation | undefined = fromThread === thread && fromRun && (fromSpeaker === "assistant" || fromSpeaker === "user")
+        ? { threadId: thread, runId: fromRun, speaker: fromSpeaker,
+          citation: fromSpeaker === "assistant" ? citationLocation(fromCite, fromOccurrence) : undefined } : undefined;
       onRoute(thread, { kind: "question", returnTo, threadId: thread, runId: run ?? "", inputId: question, ...(task ? { taskId: task } : {}) });
     } else if (thread && approval !== null) {
       onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval, ...(task ? { taskId: task } : {}) });

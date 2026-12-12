@@ -109,6 +109,46 @@
 .citation-followup-action button { background: var(--ultramarine-soft); color: var(--ultramarine); }
 .citation-followup-action button:disabled, .citation-draft-item > button:disabled { opacity: .65; cursor: default; }
 .citation-followup-action small { color: var(--warning); }
+.citation-followup-action[data-answer] { margin-block: 6px 0; gap: 2px 8px; }
+.citation-followup-action[data-answer] > span { color: var(--muted); font-size: 12px; }
+.citation-followup-action[data-answer] button {
+  padding-inline: 6px; min-height: 32px; font: 500 13px/1.45 var(--font-ui);
+  color: var(--ultramarine); background: transparent;
+}
+.citation-followup-action[data-answer] button:disabled { opacity: 1; color: var(--success); }
+.citation-followup-action[data-answer] button:enabled:hover { background: var(--ultramarine-soft); }
+.agent-question-receipt, .citation-answer-body { overflow-wrap: anywhere; }
+.citation-answer-body > p { margin: 0; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
+.citation-answer-body .citation-excerpt { white-space: pre-wrap; color: var(--ink); }
+.citation-answer-body .citation-snapshot-origin > a { align-items: center; min-height: 32px; }
+.citation-answer-body .citation-snapshot-origin strong { color: var(--ink); font-weight: 550; }
+.citation-review-tray { min-width: 0; max-width: calc(100% - 20px); margin: 9px 10px 0; }
+.citation-review-tray[data-answer] {
+  display: flex; align-items: center; width: fit-content; border-radius: 12px;
+  background: color-mix(in srgb, var(--ultramarine) 6%, transparent);
+}
+.citation-review-tray[data-answer] .citation-review-launch {
+  padding-inline: 10px 5px; height: 36px; font-size: 13px; border-radius: 12px;
+}
+.citation-review-tray[data-answer] .citation-review-launch > span { font-size: 13px; }
+.citation-review-tray[data-answer] .citation-review-launch > svg:first-child { color: var(--ultramarine); }
+.citation-remove-answer {
+  flex: none; border: 0; display: grid; place-items: center;
+  width: 32px; height: 32px; color: var(--muted); background: transparent;
+  border-radius: 9px; cursor: pointer;
+}
+.citation-remove-answer:hover, .citation-remove-answer:focus-visible { color: var(--ink); background: var(--panel-hover); }
+.citation-remove-answer:focus-visible { outline: 2px solid var(--ultramarine); }
+@media (pointer: coarse), (max-width: 820px) {
+  .citation-remove-answer, .citation-review-tray[data-answer] .citation-review-launch,
+  .citation-followup-action[data-answer] button, .citation-answer-body .citation-snapshot-origin > a { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .citation-followup-action[data-answer] svg, .citation-review-tray[data-answer] .citation-review-launch > svg:first-child {
+    animation: citation-selection-in 180ms var(--ease-out) both;
+  }
+  .citation-remove-answer, .citation-review-tray { transition: background 160ms ease, color 160ms ease; }
+}
 .citation-snapshots { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
 .citation-snapshot, .citation-draft-item { min-width: 0; }
 .citation-snapshot summary { max-width: 100%; list-style: none; }

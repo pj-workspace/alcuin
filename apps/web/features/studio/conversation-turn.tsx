@@ -25,6 +25,7 @@ import { RewriteReview } from "@/features/studio/artifacts/rewrite-review";
 import { MessageExcerpt } from "./message-excerpts";
 import { messagePointerKey } from "./composer-draft-store";
 import { SavedCitationReferences } from "./citations/citation-followup";
+import { receiptSource } from "./citations/citation-model";
 import { PassageReferenceButton } from "./attachments/passage-followup";
 
 export const ConversationTurn = memo(function ConversationTurn({
@@ -113,7 +114,7 @@ export const ConversationTurn = memo(function ConversationTurn({
             {turn.messageReferences?.map(part => <MessageExcerpt key={messagePointerKey(part)} part={part} pairedRevision={pairedRevision}
               canRequote={turn.hasSavedMessageReferences && !turn.optimistic && turn.status === "completed"}
               returnTo={threadId && turn.runId ? { threadId, runId: turn.runId, speaker: "user" } : undefined} />)}
-            {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} />}
+            {!!turn.citationReferences?.length && <SavedCitationReferences references={turn.citationReferences} threadId={threadId} runId={turn.runId} />}
             {Boolean(turn.artifactReferences?.length) && <MessageArtifactReferences references={turn.artifactReferences ?? []} />}
             {turn.passageReference && <PassageReferenceButton allowFollowup reference={turn.passageReference} />}
             <MessageAttachments attachments={turn.attachments} />
@@ -161,6 +162,7 @@ export const ConversationTurn = memo(function ConversationTurn({
             </button>)}
             onCopy={onCopy}
             interaction={turn.runId && questionRecords(turn.events, turn.status).filter(record => !canvasQuestions?.includes(record.id)).map((record) => <QuestionCard key={record.id} record={record} runStatus={turn.status}
+              source={receiptSource(record, turn.events, threadId, turn.runId)}
               draftScope={threadId && turn.runId ? { workspaceId, threadId, runId: turn.runId } : null} onAnswer={(answer, skip) => onAnswer(turn.runId!, record.id, answer, skip)} />)}
           />
           {rewrite && threadId && turn.runId && turn.status === "completed" && turn.assistantText.trim() &&

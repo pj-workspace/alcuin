@@ -6,11 +6,14 @@ import { useI18n } from "@/shared/lib/i18n";
 import type { RunStatus } from "@alcuin/contracts";
 import { EMPTY_QUESTION_DRAFT, questionDraftStore, validQuestionDraftScope, type QuestionDraftScope } from "./question-draft";
 import type { QuestionRecord } from "./question-model";
+import type { CitationSource } from "../citations/citation-model";
+import { AddCitationReference } from "../citations/citation-followup";
 
 import "./interaction-card.css";
 
 type QuestionCardProps = {
   record: QuestionRecord;
+  source?: CitationSource;
   draftScope?: { workspaceId: string; threadId: string | null; runId: string } | null;
   runStatus?: RunStatus | "submitting";
   onAnswer: (answer: string, skip: boolean) => Promise<void>;
@@ -29,7 +32,7 @@ export function QuestionCard(props: QuestionCardProps) {
   return <QuestionCardBody key={JSON.stringify([workspaceId, threadId, runId, inputId])} {...props} scope={scope} />;
 }
 
-function QuestionCardBody({ record, scope, runStatus, onAnswer }: QuestionCardProps & { scope: QuestionDraftScope | null }) {
+function QuestionCardBody({ record, scope, runStatus, onAnswer, source }: QuestionCardProps & { scope: QuestionDraftScope | null }) {
   const { t, locale } = useI18n();
   const id = useId();
   const root = useRef<HTMLElement>(null);
@@ -136,7 +139,10 @@ function QuestionCardBody({ record, scope, runStatus, onAnswer }: QuestionCardPr
           <button className="button secondary" type="button" disabled={busy} onClick={() => void submit(true)}>{t("Skip and let AI continue")}</button>
           <button className="button dark" type="submit" title={locale === "zh" ? "Ctrl / ⌘ + Enter 提交回答" : "Submit with Ctrl / ⌘ + Enter"} disabled={busy || !answer.trim()}>{t(busy ? "Saving answer…" : "Answer and continue")}{!busy && <ArrowRight size={14} aria-hidden />}</button>
         </div>
-      </form> : record.state === "answered" ? <blockquote className="agent-question-receipt">{record.answer}</blockquote> : null}
+      </form> : record.state === "answered" ? <>
+        <blockquote className="agent-question-receipt" dir="auto">{record.answer}</blockquote>
+        {source && <AddCitationReference source={source} />}
+      </> : null}
     </section>
   );
 }

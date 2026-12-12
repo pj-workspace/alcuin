@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 
 import { quotedSources, verifiedQuoteMarkers } from "./quoted-sources.ts";
-import { citationPageLabel, collectCitationSources, createCitationSourceSelector, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, scopeAnswerEvidence, type CitationMarkdownNode } from "./citation-model.ts";
+import { citationPageLabel, collectCitationSources, createCitationSourceSelector, receiptSource, remarkCitationMarkers, resolveCitationSource, safeSourceUrl, savedAnswer, scopeAnswerEvidence, type CitationMarkdownNode } from "./citation-model.ts";
 
 test("web evidence identifies the original site while knowledge keeps its collection name", () => {
   const [web, knowledge] = collectCitationSources([
@@ -296,4 +296,35 @@ test("confirmed answers retain source numbers and validate receipt identity befo
     assert.equal(row.url, null);
     assert.equal(row.answerReference, undefined);
   }
+});
+
+test("an answer shortcut is bound to one matching receipt, even across Unicode excerpt boundaries", () => {
+  const question = "Who is this for?";
+  const answeredAt = "2026-12-01T00:12:00Z";
+  const snippet = "答".repeat(1199) + "📚";
+  const record = { id: "q1", question, options: [], state: "answered" as const, answer: snippet + "tail", answeredAt };
+  const metadata = { kind: "human_answer", thread_id: "t", run_id: "run-sources", input_id: "q1", question, answered_at: answeredAt };
+  const payload = { metadata, snippet, source: "human_answer", citation_id: "s1", locator: "answer://t/run-sources/q1" };
+  const original = citation(2, payload);
+  const match = receiptSource(record, [original], "t", "run-sources");
+  assert.equal(match?.eventId, original.id);
+  assert.equal(match?.answerReference?.truncated, true);
+  assert.equal(match?.snippet, snippet);
+  assert.equal(receiptSource({ ...record, answer: snippet }, [original], "t", "run-sources")?.answerReference?.truncated, undefined);
+  for (const state of ["pending", "skipped", "closed"] as const) {
+    assert.equal(receiptSource({ ...record, state }, [original], "t", "run-sources"), undefined);
+  }
+  for (const events of [[], [original, citation(3, payload)], [citation(2, { ...payload, tool: "external" })],
+    [citation(2, { ...payload, snippet: "mismatch" })], [citation(2, { ...payload, source_run_id: "other" })],
+    [citation(2, { ...payload, metadata: { ...metadata, question: "Different?" } })],
+    [citation(2, { ...payload, metadata: { ...metadata, answered_at: "2026-12-02T00:12:00Z" } })]]) {
+    assert.equal(receiptSource(record, events, "t", "run-sources"), undefined);
+  }
+  assert.equal(receiptSource(record, [original], "other", "run-sources"), undefined);
+  assert.equal(receiptSource(record, [original], "t", "other"), undefined);
+  const ref = { ...payload, type: "citation_reference" as const, run_id: "later", event_id: "e", label: question, retrieved_at: answeredAt };
+  assert.equal(savedAnswer(ref, "t")?.runId, "run-sources");
+  assert.equal(savedAnswer(ref, "other"), undefined);
+  assert.equal(savedAnswer({ ...ref, source: "web" }, "t"), undefined);
+  assert.equal(savedAnswer({ ...ref, locator: "answer://t/later/q1" }, "t"), undefined);
 });

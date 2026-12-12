@@ -401,7 +401,8 @@ export function StudioView({
       focusComposer() { if (stageScope.current === draftKey) promptRef.current?.focus(); },
     };
   }, [stageEnabled, passageThreadId, draftKey, locale]);
-  const citationActions = useMemo(() => stageEnabled ? {
+  const citationActions = useMemo(() => stageEnabled && passageThreadId ? {
+    threadId: passageThreadId,
     stage(pointer: CitationReferencePointer) {
       if (stageScope.current !== draftKey) return false;
       if (!composerDrafts.addCitation(draftKey, pointer)) {
@@ -410,9 +411,12 @@ export function StudioView({
       flushSync(() => setMobileSurface("conversation"));
       return true;
     },
-    has(pointer: CitationReferencePointer) { return draft.citations.some(item => sameCitation(item.pointer, pointer)); },
+    has(pointer: CitationReferencePointer, answerLocator?: string) {
+      return draft.citations.some(item => sameCitation(item.pointer, pointer)
+        || Boolean(answerLocator && item.snapshot?.locator === answerLocator));
+    },
     focusComposer() { if (stageScope.current === draftKey) promptRef.current?.focus(); },
-  } : null, [stageEnabled, draftKey, locale, draft.citations]);
+  } : null, [stageEnabled, passageThreadId, draftKey, locale, draft.citations]);
   const hasCitations = draft.citations.length > 0 || draft.messages.length > 0;
   const citationBlockReason = !hasCitations ? null : activeTask || composerMode === "plan"
     ? (locale === "zh" ? "请先移除提问来源，再进入任务。" : "Remove the question sources to continue with a task.")
@@ -1460,7 +1464,7 @@ export function StudioView({
                 composerDrafts.cancelQuestionRevision(draftKey);
                 promptRef.current?.focus({ preventScroll: true });
               }}>
-              {revisionOrigin && <QuestionRevisionSources key={revisionOrigin.id} turn={revisionOrigin}
+              {revisionOrigin && <QuestionRevisionSources key={revisionOrigin.id} turn={revisionOrigin} threadId={passageThreadId}
                 draftKey={draftKey} disabled={composerBlocked} />}
               {unavailableRevision?.key === draftKey && unavailableRevision.runId === draft.questionRevision.runId &&
                 <div className={entryStyles.revisionRecovery}>

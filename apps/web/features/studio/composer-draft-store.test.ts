@@ -124,6 +124,27 @@ test("voice reviews follow only their conversation, retain independent selection
   assert.equal(store.read(thread).voiceReviews.length, 0);
 });
 
+test("a re-cited answer and its original occupy one source slot and persist only the first pointer", () => {
+  for (const reversed of [false, true]) {
+    const { store, contents, reload } = fixture();
+    const original = { run_id: "original", event_id: "event-1" };
+    store.addCitation(thread, original);
+    store.addCitation(thread, { run_id: "later", event_id: "event-2" });
+    const selections = [...store.read(thread).citations];
+    if (reversed) selections.reverse();
+    for (const item of selections) {
+      store.resolveCitation(thread, item, {
+        ...item.pointer, type: "citation_reference", citation_id: "s1", source: "human_answer",
+        label: "private question", locator: "answer://thread/original/q1", snippet: "private answer",
+        retrieved_at: "2026-12-01T00:12:00Z", metadata: { kind: "human_answer" },
+      });
+    }
+    assert.deepEqual(store.read(thread).citations.map(item => item.pointer), [original]);
+    assert.doesNotMatch(contents.get(thread)!, /answer:|private|human_answer|event-2/);
+    assert.deepEqual(reload().read(thread).citations, [{ pointer: original, snapshot: null, failed: false }]);
+  }
+});
+
 test("citation drafts save only ordered event pointers and ignore stale lookups and acknowledgements", () => {
   const { store, contents, reload } = fixture();
   const pointer = { run_id: "old-run", event_id: "evt-1" };

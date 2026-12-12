@@ -460,7 +460,15 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       const { citations } = read(key);
       if (!citations.includes(expected)) return;
       if (snapshot && !sameCitation(expected.pointer, snapshot)) snapshot = null;
-      update(key, { citations: citations.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) }, "resolution");
+      // The original receipt and a later reply can resolve to the same answer.
+      // Keep the first selection even when the previews arrive out of order.
+      let next = citations.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item);
+      if (snapshot?.metadata.kind === "human_answer") {
+        const { locator } = snapshot;
+        const first = next.find(item => item.snapshot?.locator === locator);
+        next = next.filter(item => item === first || item.snapshot?.locator !== locator);
+      }
+      update(key, { citations: next }, "resolution");
     },
     retryCitation(key: string, pointer: CitationReferencePointer) {
       const { citations } = read(key);

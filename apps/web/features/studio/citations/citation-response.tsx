@@ -333,7 +333,8 @@ const CitationSourceList = memo(function CitationSourceList({ replies, citedEven
 });
 
 export function SourceActions({ source, anchor, onLeave }: { source: CitationSource; anchor?: HTMLElement; onLeave?(): void }) {
-  if (source.messageReference || source.kind === "human_answer") return null;
+  if (source.messageReference) return null;
+  if (source.kind === "human_answer") return <AddCitationReference source={source} onStaged={onLeave} />;
   const canTrace = source.kind !== "other" && Boolean(source.snippet && source.runId && source.eventId);
   return <div className="citation-evidence-actions">
     {canTrace && <OriginalRetrieval pointer={{ run_id: source.runId, event_id: source.eventId }} attachment={source.kind === "attachment"} direct={!source.reused} anchor={anchor} onLeave={onLeave} />}
@@ -372,6 +373,8 @@ function CitationPreview({ id, reply, onReopen, stepIndex, stepCount, onStep, pr
   const directQuote = useMemo(() => Boolean(reply && passage &&
     (passage === reply.part.excerpt || passage === replyExcerptPreview(reply.part.excerpt).replace(/\s+/gu, " "))),
   [reply, passage]);
+  const repeatsAnswer = preview.source?.kind === "human_answer" &&
+    passage === preview.source.snippet?.trim().replace(/\s+/gu, " ");
   const passageLabel = variant === "artifact"
     ? (locale === "zh" ? "文稿中的引用位置" : "Cited in this document")
     : (locale === "zh" ? "回复中的引用位置" : "Cited in this answer");
@@ -528,7 +531,7 @@ function CitationPreview({ id, reply, onReopen, stepIndex, stepCount, onStep, pr
       </div>}
     </header>
     <div key={preview.source?.eventId} className="citation-preview-body">
-      {passage && !directQuote && <div className="citation-preview-passage" role="group" aria-label={passageLabel}>
+      {passage && !directQuote && !repeatsAnswer && <div className="citation-preview-passage" role="group" aria-label={passageLabel}>
         <small>{passageLabel}</small>
         <p>{passage}</p>
       </div>}
@@ -562,7 +565,8 @@ function SourceEvidence({ source, reply, directQuote, onReopen, copy, locale, an
         params.set("fromOccurrence", String(citation.occurrence));
       }
       return <>
-        <small className="citation-excerpt-label">{zh ? "已保存的回答" : "Saved answer"}</small>
+        <small className="citation-excerpt-label">{answer.truncated ? (zh ? "回答节选 · 前 1200 字" : "Answer excerpt · first 1,200 characters")
+          : (zh ? "已保存的回答" : "Saved answer")}</small>
         <blockquote className="citation-excerpt">{source.snippet}</blockquote>
         <footer className="citation-evidence-footer"><time dateTime={answer.answeredAt}>{new Date(answer.answeredAt).toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" })}</time>
           <Link href={`/studio?${params}`} scroll={false} onClick={onLeavePreview}><MessageSquare size={13} />{zh ? "查看原提问" : "View original question"}</Link>
