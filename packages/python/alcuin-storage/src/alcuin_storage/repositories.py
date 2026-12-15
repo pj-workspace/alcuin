@@ -1092,7 +1092,9 @@ class ControlPlaneRepository(
         estimated_tokens: int | None = None,
     ) -> Record: ...
 
-    def list_pending_requests(self, workspace_id: str) -> Record: ...
+    def list_pending_requests(
+        self, workspace_id: str, limit: int = 5, *, after: tuple[str, str] | None = None,
+    ) -> Record: ...
 
     def get_pending_request(
         self, workspace_id: str, run_id: str, request_id: str, kind: Literal["question", "approval"],

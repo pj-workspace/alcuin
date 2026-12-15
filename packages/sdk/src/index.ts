@@ -252,8 +252,25 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     if (!id || id === "." || id === "..") throw new TypeError("Invalid saved passage ID");
     await send(`/v1/saved-passages/${resourceId(id)}`, { method: "DELETE", signal, cache: "no-store" });
   },
-  listPendingRequests: (signal?: AbortSignal) =>
-    request<PendingRequestIndex>("/v1/pending-requests", { signal, cache: "no-store" }),
+  listPendingRequests: async (signal?: AbortSignal, options?: {
+    limit?: number;
+    after?: Pick<PendingRequestItem, "requested_at" | "request_id">;
+  }) => {
+    const { limit, after } = options ?? {};
+    const params = new URLSearchParams();
+    if (limit !== undefined) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+        throw new RangeError("limit must be an integer between 1 and 50");
+      }
+      params.set("limit", String(limit));
+    }
+    if (after) {
+      params.set("after_at", after.requested_at);
+      params.set("after_id", after.request_id);
+    }
+    const path = "/v1/pending-requests";
+    return request<PendingRequestIndex>(params.size ? `${path}?${params}` : path, { signal, cache: "no-store" });
+  },
   async previewPendingRequest(item: PendingRequestItem, signal?: AbortSignal) {
     const query = new URLSearchParams({ kind: item.kind });
     const preview = await request<PendingRequestPreview>(

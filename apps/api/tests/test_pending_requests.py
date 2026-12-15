@@ -12,6 +12,26 @@ def preview_path(item):
     return f"/v1/runs/{item['run_id']}/pending-requests/{item['request_id']}?kind={item['kind']}"
 
 
+def cursor(item):
+    return {"after_at": item["requested_at"], "after_id": item["request_id"]}
+
+
+def test_pending_requests_reject_invalid_pagination_without_echoing_input():
+    with make_client() as client:
+        valid = {"after_at": "2021-01-01T00:00:00+00:00", "after_id": "private-id"}
+        for params in (
+            {"limit": 0}, {"limit": 51}, {"limit": "private-id"},
+            {"after_at": valid["after_at"]}, {"after_id": valid["after_id"]},
+            {**valid, "after_at": ""}, {**valid, "after_id": ""},
+            {**valid, "after_at": " "}, {**valid, "after_id": "private-id\x00"},
+            {**valid, "after_at": "a" * 65}, {**valid, "after_id": "b" * 129},
+        ):
+            response = client.get(PATH, headers=HEADERS, params=params)
+            assert response.status_code == 422
+            assert response.headers["cache-control"] == "private, no-store"
+            assert "private-id" not in response.text
+
+
 def test_pending_requests_are_bounded_scoped_and_read_only():
     with make_client() as client:
         store = client.app.state.store
@@ -20,9 +40,10 @@ def test_pending_requests_are_bounded_scoped_and_read_only():
             thread = store.create_thread(WS, "agt_starter", "Private title", {})
             return store.create_run(WS, thread["id"], thread["agent_version_id"], "Private prompt")
 
-        def get_index():
-            response = client.get(PATH, headers=HEADERS)
+        def get_index(**params):
+            response = client.get(PATH, headers=HEADERS, params=params)
             assert response.status_code == 200
+            assert response.headers["cache-control"] == "private, no-store"
             return response.json()
 
         run = new_run()
@@ -56,6 +77,15 @@ def test_pending_requests_are_bounded_scoped_and_read_only():
             for request, owner, thread_id in sorted(approvals)
         ]
         assert get_index() == get_index() == {"items": [expected_question, *expected_approvals[:4]], "total": 7}
+        assert get_index(**cursor(expected_question)) == {"items": expected_approvals[:5], "total": 7}
+        first = get_index(limit=2)
+        assert first == {"items": [expected_question, expected_approvals[0]], "total": 7}
+        boundary = cursor(first["items"][-1])
+        assert get_index(limit=1, **boundary) == {"items": expected_approvals[1:2], "total": 7}
+        assert get_index(limit=50, **boundary) == {"items": expected_approvals[1:], "total": 7}
+        assert get_index(**cursor(expected_approvals[-1])) == {"items": [], "total": 7}
+        other_page = client.get(PATH, headers={"X-Alcuin-Workspace": "ws_other"}, params=boundary)
+        assert other_page.json() == {"items": [], "total": 0}
         path = preview_path(expected_question)
         preview = client.get(path, headers=HEADERS)
         assert "no-store" in preview.headers["cache-control"]
@@ -72,6 +102,8 @@ def test_pending_requests_are_bounded_scoped_and_read_only():
         assert client.get(path, headers=HEADERS).status_code == 404
         assert get_index() == {"items": expected_approvals[:5], "total": 6}
         assert store.decide_approval(WS, expected_approvals[0]["request_id"], "denied", None)
+        # Both first-page requests have left the queue, including the cursor row.
+        assert get_index(limit=2, **boundary) == {"items": expected_approvals[1:3], "total": 5}
         assert client.get(preview_path(expected_approvals[0]), headers=HEADERS).status_code == 404
         assert get_index() == {"items": expected_approvals[1:], "total": 5}
         other = client.get(PATH, headers={"X-Alcuin-Workspace": "ws_other"})
@@ -86,6 +118,7 @@ def test_pending_requests_are_bounded_scoped_and_read_only():
         active = preview_path(expected_approvals[-1])
         assert client.get(active, headers=embed).status_code == 403
         client.app.dependency_overrides[resolve_scope] = lambda: RequestScope(WS, allowed_actions=frozenset())
+        assert client.get(PATH, headers=HEADERS, params=boundary).status_code == 403
         assert client.get(active, headers=HEADERS).status_code == 403
 
 

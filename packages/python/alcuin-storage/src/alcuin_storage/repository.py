@@ -3121,21 +3121,29 @@ class SqlRepository(HumanInputStorage):
         )
         return self._run(row) if row else None
 
-    def list_pending_requests(self, workspace_id: str) -> dict[str, Any]:
+    def list_pending_requests(
+        self, workspace_id: str, limit: int = 5, *, after: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
+        # Keep the count and page in one snapshot, including when the cursor is past the last item.
+        boundary = "WHERE (requested_at, request_id) > (?, ?)" if after else ""
         rows = self._all(
-            _PENDING_REQUESTS + """
+            _PENDING_REQUESTS + f""", page AS (
+                SELECT * FROM pending {boundary}
+                ORDER BY requested_at, request_id LIMIT ?
+            )
             SELECT p.thread_id, p.run_id, p.kind, p.request_id, p.requested_at,
-                   t.id AS task_id, COUNT(*) OVER () AS total
-            FROM pending p
+                   t.id AS task_id, counts.total
+            FROM (SELECT COUNT(*) AS total FROM pending) counts
+            LEFT JOIN page p ON true
             LEFT JOIN task_run_links l ON l.workspace_id = p.workspace_id AND l.run_id = p.run_id
             LEFT JOIN tasks t ON t.workspace_id = p.workspace_id AND t.id = l.task_id AND t.thread_id = p.thread_id
-            ORDER BY p.requested_at, p.request_id LIMIT 5""",
-            (workspace_id, workspace_id),
+            ORDER BY p.requested_at, p.request_id""",
+            (workspace_id, workspace_id, *(after or ()), limit),
         )
         return {
             "items": [{key: value for key, value in row.items() if key != "total" and value is not None}
-                      for row in rows],
-            "total": int(rows[0]["total"]) if rows else 0,
+                      for row in rows if row["request_id"] is not None],
+            "total": int(rows[0]["total"]),
         }
 
     def get_pending_request(

@@ -1907,9 +1907,20 @@ def create_app(
         return run
 
     @app.get("/v1/pending-requests")
-    async def list_pending_requests(scope: ScopeDependency) -> dict:
+    async def list_pending_requests(
+        scope: ScopeDependency, response: Response,
+        limit: Annotated[int, Query(ge=1, le=50)] = 5,
+        after_at: Annotated[str | None, Query(min_length=1, max_length=64, pattern=r"^[^\s\x00]+$")] = None,
+        after_id: Annotated[str | None, Query(min_length=1, max_length=128, pattern=r"^[^\s\x00]+$")] = None,
+    ) -> dict:
         require_workspace_operator(scope)
-        return repository.list_pending_requests(scope.workspace_id)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        if (after_at is None) != (after_id is None):
+            raise HTTPException(422, "Provide after_at and after_id together",
+                                headers={"Cache-Control": "private, no-store"})
+        after = (after_at, after_id) if after_at is not None and after_id is not None else None
+        return repository.list_pending_requests(scope.workspace_id, limit, after=after)
 
     @app.get("/v1/runs/{run_id}/pending-requests/{request_id}")
     def get_pending_request(
@@ -2233,6 +2244,9 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def safe_input_validation(request: Request, exc: RequestValidationError):
+        if request.url.path == "/v1/pending-requests":
+            return JSONResponse(status_code=422, content={"detail": "Invalid pending request query"},
+                                headers={"Cache-Control": "private, no-store"})
         if request.url.path == "/v1/search/messages/corrections":
             return JSONResponse(status_code=422, content={"detail": "Invalid correction lookup"},
                                 headers={"Cache-Control": "private, no-store"})

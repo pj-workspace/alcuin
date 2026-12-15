@@ -129,19 +129,47 @@ test("getRun reads events after the supplied sequence and rejects invalid cursor
 
 test("listPendingRequests reads the current workspace index without caching", async () => {
   const { signal } = new AbortController();
+  const signals: RequestInit["signal"][] = [];
   const index = { total: 1, items: [{ thread_id: "thread_1", run_id: "run_1", kind: "question",
     request_id: "inp_1", requested_at: "2026-12-03T00:00:00Z" }] };
   const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_review",
     fetch: async (url, init) => {
       assert.equal(String(url), "https://agents.example.test/v1/pending-requests");
       assert.equal(init?.method ?? "GET", "GET");
-      assert.equal(init?.signal, signal);
+      signals.push(init?.signal);
       assert.equal(init?.cache, "no-store");
       assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
       return Response.json(index);
     },
   });
+  assert.deepEqual(await client.listPendingRequests(), index);
   assert.deepEqual(await client.listPendingRequests(signal), index);
+  assert.equal(signals[0], undefined);
+  assert.equal(signals[1], signal);
+});
+
+test("listPendingRequests encodes both cursor fields and preserves the workspace total", async () => {
+  const { signal } = new AbortController();
+  const after = { requested_at: "2026-12-03T08:00:00.123456+08:00", request_id: "inp/a+b&c=#" };
+  const urls: string[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test/", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
+      return Response.json({ total: 72, items: [] });
+    },
+  });
+  await client.listPendingRequests(signal, { limit: 1 });
+  await client.listPendingRequests(signal, { after });
+  assert.equal((await client.listPendingRequests(signal, { limit: 50, after })).total, 72);
+  for (const limit of [0, 51, 1.5, NaN]) {
+    await assert.rejects(client.listPendingRequests(signal, { limit }), RangeError);
+  }
+  const url = "https://agents.example.test/v1/pending-requests?";
+  const cursor = "after_at=2026-12-03T08%3A00%3A00.123456%2B08%3A00&after_id=inp%2Fa%2Bb%26c%3D%23";
+  assert.deepEqual(urls, [url + "limit=1", url + cursor, url + "limit=50&" + cursor]);
 });
 
 test("previewPendingRequest only reads the selected request and rejects a mismatched owner", async () => {
