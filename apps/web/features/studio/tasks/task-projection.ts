@@ -64,9 +64,11 @@ export function projectTaskEvents(
   if (incoming.length === 0) return previous;
   const merged = new Map(previous.events.map((event) => [event.id, event]));
   const knownTaskId = previous.task?.id ?? previous.baseTask?.id;
+  const workspaceId = previous.task?.workspace_id ?? previous.baseTask?.workspace_id;
 
   for (const event of incoming) {
     if (knownTaskId && event.task_id !== knownTaskId) continue;
+    if (workspaceId && event.workspace_id !== workspaceId) continue;
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 1) continue;
     if (!merged.has(event.id)) merged.set(event.id, event);
   }
@@ -216,7 +218,8 @@ function applyStepEvent(task: TaskProjectionRecord, event: TaskEvent): TaskProje
   if (index < 0) return task;
 
   const previous = task.plan.steps[index];
-  const requested = stepStatus(raw.status) ?? statusForStepEvent(event.type);
+  // For a question, payload.status describes the input ("pending"), not the step.
+  const requested = statusForStepEvent(event.type) ?? stepStatus(raw.status);
   const retry = event.type === "task.step.retry_requested" && previous.status === "failed";
   const status = retry ? "running" : requested && canMoveStep(previous.status, requested) ? requested : previous.status;
   const evidence = recordArray(raw.evidence)
@@ -256,12 +259,15 @@ function applyAttemptEvent(task: TaskProjectionRecord, event: TaskEvent): TaskPr
   if (!step) return task;
   const index = step.attempts.findIndex((attempt) => attempt.id === attemptId);
   const previous = index >= 0 ? step.attempts[index] : null;
+  // A Run is bound once. An older frame cannot relink a saved attempt.
+  const runId = optionalString(raw.run_id);
+  if (previous?.run_id && runId && previous.run_id !== runId) return task;
   const status = attemptStatus(raw.status) ?? statusForAttemptEvent(event.type);
   const attempt: TaskAttempt = {
     id: attemptId,
     task_id: task.id,
     step_id: stepId,
-    run_id: optionalString(raw.run_id) ?? previous?.run_id,
+    run_id: runId ?? previous?.run_id,
     number: finiteNumber(raw.number) ?? previous?.number ?? step.attempts.length + 1,
     status: status ?? previous?.status ?? "queued",
     started_at: optionalString(raw.started_at) ?? previous?.started_at ?? (event.type === "task.attempt.started" ? event.timestamp : null),
@@ -275,6 +281,19 @@ function applyAttemptEvent(task: TaskProjectionRecord, event: TaskEvent): TaskPr
 
 export function canWithdrawGuidance(item: TaskIntervention): boolean {
   return item.status === "pending" && (item.kind === "queue" || item.kind === "steer") && !item.target_step_id;
+}
+
+/** Only future first attempts can be reserved. Continuations already own a message. */
+export function guidanceDestinations(task: Task) {
+  const occupied = new Set<string>();
+  for (const item of task.interventions ?? (task.pending_intervention ? [task.pending_intervention] : [])) {
+    if (item.task_id !== task.id || item.status === "rejected") continue;
+    if (item.target_step_id) occupied.add(item.target_step_id);
+    if (item.requested_step_id) occupied.add(item.requested_step_id);
+  }
+  return task.plan.steps.flatMap((step, index) =>
+    step.task_id === task.id && step.status === "pending" && !step.attempts.length && !step.started_at
+      ? [{ step, number: index + 1, reserved: occupied.has(step.id) }] : []);
 }
 
 export function shouldRefreshGuidance(snapshot: Task | null, event: TaskEvent): boolean {
@@ -334,6 +353,7 @@ function applyInterventionEvent(task: TaskProjectionRecord, event: TaskEvent): T
       status: applied ? "applied" : "rejected",
       applied_at: applied ? optionalString(raw.applied_at) ?? event.timestamp : null,
       reason: optionalString(raw.reason) ?? item.reason,
+      requested_step_id: item.requested_step_id ?? optionalString(raw.requested_step_id),
       target_step_id: optionalString(raw.target_step_id) ?? item.target_step_id ?? (attemptId ? optionalString(raw.step_id) : null),
       target_attempt_id: optionalString(raw.target_attempt_id) ?? item.target_attempt_id ?? attemptId,
       target_run_id: optionalString(raw.target_run_id) ?? item.target_run_id,
@@ -545,6 +565,7 @@ function interventionFromRecord(raw: Record<string, unknown> | null, taskId: str
     kind,
     status: interventionStatus(raw.status) ?? "pending",
     message,
+    requested_step_id: optionalString(raw.requested_step_id),
     target_run_id: optionalString(raw.target_run_id),
     target_step_id: optionalString(raw.target_step_id),
     target_attempt_id: optionalString(raw.target_attempt_id),

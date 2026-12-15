@@ -32,6 +32,7 @@ export type TaskSessionState = {
 
 export type TaskSessionAction =
   | { type: "reset" }
+  | { type: "task.unavailable" }
   | { type: "hydrate.started" }
   | { type: "hydrate.completed"; task: Task | null; events?: TaskEvent[] }
   | { type: "hydrate.failed"; message: string }
@@ -67,6 +68,8 @@ export function taskSessionReducer(
   switch (action.type) {
     case "reset":
       return initialTaskSessionState;
+    case "task.unavailable":
+      return { ...initialTaskSessionState, phase: "error", error: "task-unavailable" };
     case "hydrate.started":
       return { ...state, phase: "loading", error: null };
     case "hydrate.completed": {

@@ -57,10 +57,10 @@ test("compares the replies to an original and revised question", async ({ page, 
     if (mobile) {
       await expect(oldPanel).toBeHidden();
       await expect(dialog.getByRole("tab", { name: revisedName })).toHaveAttribute("aria-selected", "true");
-      const height = await dialog.evaluate(element => element.offsetHeight);
+      const height = await dialog.evaluate((element: HTMLDialogElement) => element.offsetHeight);
       await activate(dialog.getByRole("tab", { name: originalName }));
       await expect(newPanel).toBeHidden();
-      expect(await dialog.evaluate(element => element.offsetHeight)).toBe(height);
+      expect(await dialog.evaluate((element: HTMLDialogElement) => element.offsetHeight)).toBe(height);
     } else {
       await expect(oldPanel).toBeVisible();
       const left = await oldPanel.boundingBox();

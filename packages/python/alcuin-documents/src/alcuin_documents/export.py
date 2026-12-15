@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from io import BytesIO
 import json
 import re
@@ -17,7 +17,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import autolink, link
+from markdown_it.rules_inline import autolink, image, link
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
@@ -96,6 +96,7 @@ def without_citation_markers(content: str) -> str:
 
 def _rewrite_markdown_markers(
     content: str, marker: Callable[[str], str], registry: _Citations | None,
+    *, standalone_links: bool = False,
 ) -> str:
     def inline(value: str) -> str:
         # Let CommonMark identify actual text. A global substitution would corrupt
@@ -126,22 +127,30 @@ def _rewrite_markdown_markers(
                     return True
                 # CommonMark owns link syntax, including reference lookups, titles,
                 # nested emphasis and autolinks. Capture its original source span.
-                token = next(t for t in current.tokens[first_token:] if t.type == "link_open")
-                href = token.attrGet("href") or ""
+                token = next(t for t in current.tokens[first_token:] if t.type in {"link_open", "image"})
+                href = token.attrGet("src" if rule is image else "href") or ""
                 if href.lower().startswith((*_PRIVATE_LOCATORS, *_CITATION_LINKS)):
                     identifier = registry.link_id(href)
                     replacement = marker(identifier) if identifier else registry.unresolved_locator(href)
                     replacements.append((start, current.pos, replacement))
                 else:
+                    # Reference definitions are document-global in Markdown. Inline
+                    # each step's own destinations before composing the report.
+                    if standalone_links and token.meta.get("label"):
+                        left = start + int(rule is image)
+                        right = parser.helpers.parseLinkLabel(current, left) + 1
+                        title = str(token.attrGet("title") or "").replace("&", "&amp;").replace('"', "&quot;")
+                        suffix = f' "{title}"' if title else ""
+                        replacements.append((right, current.pos, f"(<{href}>{suffix})"))
                     identifier = registry.link_id(href)
-                    if identifier:
-                        registry.used.add(identifier)
+                    if identifier and rule is not image:
                         replacements.append((current.pos, current.pos, " " + marker(identifier)))
                 return True
             return parse
 
         parser.inline.ruler.at("link", capture_link(link))
         parser.inline.ruler.at("autolink", capture_link(autolink))
+        parser.inline.ruler.at("image", capture_link(image))
         parser.inline.ruler.at("alcuin_citation", capture)
         parser.inline.tokenize(state)
         parts: list[str] = []
@@ -153,23 +162,23 @@ def _rewrite_markdown_markers(
         return "".join(parts)
 
     lines = content.splitlines(keepends=True)
-    parser = MarkdownIt("commonmark", {"inline_definitions": True})
+    parser = MarkdownIt("commonmark", {"inline_definitions": True, "store_labels": standalone_links})
     environment: dict[str, Any] = {}
     blocks = parser.parse(content, environment)
     parser.inline.ruler.before("link", "alcuin_citation", lambda _state, _silent: False)
     parts: list[str] = []
     cursor = 0
     for token in blocks:
-        private_definition = registry is not None and token.type == "definition" and token.meta["url"].lower().startswith(
-            (*_PRIVATE_LOCATORS, *_CITATION_LINKS)
+        skip_definition = registry is not None and token.type == "definition" and (
+            standalone_links or token.meta["url"].lower().startswith((*_PRIVATE_LOCATORS, *_CITATION_LINKS))
         )
-        if not token.map or (token.type != "inline" and not private_definition):
+        if not token.map or (token.type != "inline" and not skip_definition):
             continue
         start, end = token.map
         if start < cursor:
             continue
         parts.append("".join(lines[cursor:start]))
-        if not private_definition:
+        if not skip_definition:
             parts.append(inline("".join(lines[start:end])))
         cursor = end
     parts.append("".join(lines[cursor:]))
@@ -185,55 +194,63 @@ def export_artifact_markdown(
         raise DocumentExportError("Artifact exceeds the document export limit")
     registry = _Citations(citations, locale)
 
-    def escape(value: object) -> str:
-        single_line = re.sub(r"\s+", " ", _clean(value)).strip()
-        return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
+    result = _markdown_body(content, registry)
+    if incomplete_notice:
+        result = f"> {_escape(incomplete_notice)}\n\n" + result
+    if not registry.used:
+        return result
+    chinese = locale == "zh" if locale else bool(re.search(r"[\u4e00-\u9fff]", content))
+    heading = "引用来源" if chinese else "Sources"
+    return result.rstrip() + f"\n\n## {heading}\n\n" + _markdown_sources(registry, chinese) + "\n"
 
+
+def _escape(value: object) -> str:
+    single_line = re.sub(r"\s+", " ", _clean(value)).strip()
+    return re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", single_line)
+
+
+def _markdown_body(content: str, registry: _Citations, *, standalone_links: bool = False) -> str:
     def marker(identifier: str) -> str:
         record = registry.records.get(identifier)
         if record is None:
             return registry.unresolved(identifier)
-        registry.used.add(identifier)
-        number = registry.numbers[identifier]
+        number = registry.use(identifier)
         href = _source_url(record)
         if href:
             return f"[{number}](<{quote(href, safe='/:?&=#@!$%()*+,;[]')}>)"
         return f"[{number}]"
 
-    result = _rewrite_markdown_markers(content, marker, registry)
-    if incomplete_notice:
-        result = f"> {escape(incomplete_notice)}\n\n" + result
-    if not registry.used:
-        return result
-    chinese = locale == "zh" if locale else bool(re.search(r"[\u4e00-\u9fff]", content))
-    heading = "引用来源" if chinese else "Sources"
+    return _rewrite_markdown_markers(content, marker, registry, standalone_links=standalone_links)
+
+
+def _markdown_sources(registry: _Citations, chinese: bool) -> str:
     references = []
     include_excerpts = registry.has_used_reference()
-    for identifier, record in registry.records.items():
-        if identifier not in registry.used:
+    for identifier in registry.used_ids():
+        record = registry.records[identifier]
+        private_label = _private_source_label(record, chinese)
+        if private_label:
+            references.append(f"- [{registry.numbers[identifier]}] {private_label}")
             continue
-        if _is_answer(record):
-            references.append(f"- [{registry.numbers[identifier]}] " + ("已确认的回答" if chinese else "Confirmed answer"))
-            continue
-        label = escape(record.get("label") or record.get("title") or identifier)
+        label = _escape(record.get("label") or record.get("title") or identifier)
         quoted_source = _is_attachment(record) or _is_conversation(record) or _is_knowledge(record)
         href = _source_url(record)
-        details = _source_details(record, chinese, locale)
+        details = _source_details(record, chinese, registry.locale)
         if details:
-            label += " · " + escape(details)
+            label += " · " + _escape(details)
         reference = f"- [{registry.numbers[identifier]}] {label}"
         if href:
             reference += f" — <{quote(href, safe='/:?&=#@!$%()*+,;[]')}>"
         retrieved_at = record.get("retrieved_at")
         if retrieved_at:
-            reference += f" · {escape(retrieved_at)}"
+            reference += f" · {_escape(retrieved_at)}"
         snippet = record.get("snippet")
         if (quoted_source or include_excerpts) and isinstance(snippet, str) and snippet.strip():
-            escape_line = _quoted_excerpt_line if quoted_source else escape
+            escape_line = _quoted_excerpt_line if quoted_source else _escape
             quotation = "\n".join(f"  > {escape_line(line)}" for line in snippet.splitlines())
             reference += "\n\n" + quotation + "\n"
         references.append(reference)
-    return result.rstrip() + f"\n\n## {heading}\n\n" + "\n".join(references) + "\n"
+    return "\n".join(references)
 
 
 def _quoted_excerpt_line(line: str) -> str:
@@ -246,11 +263,18 @@ def _quoted_excerpt_line(line: str) -> str:
     return re.sub(r"^[ \t]+|[ \t]+$", lambda m: "".join(f"&#{ord(c)};" for c in m[0]), text)
 
 
-def _is_answer(record: Mapping[str, Any]) -> bool:
+def _private_source_label(record: Mapping[str, Any], chinese: bool) -> str | None:
     metadata = record.get("metadata")
     locator = str(record.get("locator") or record.get("url") or "")
-    return (isinstance(metadata, Mapping) and metadata.get("kind") == "human_answer"
-            or locator.lower().startswith("answer:"))
+    kind = metadata.get("kind") if isinstance(metadata, Mapping) else None
+    # A damaged snapshot must never turn a quoted AI reply into a user
+    # confirmation, an exportable conversation excerpt, or a public URL.
+    if (record.get("source") == "answer_quote" or kind == "answer_quote"
+            or locator.lower().startswith("conversation://answer-quote/")):
+        return "回答时引用的 AI 回复" if chinese else "AI reply quoted with the answer"
+    if kind == "human_answer" or locator.lower().startswith("answer:"):
+        return "已确认的回答" if chinese else "Confirmed answer"
+    return None
 
 
 def _is_attachment(record: Mapping[str, Any]) -> bool:
@@ -284,7 +308,7 @@ def _is_knowledge(record: Mapping[str, Any]) -> bool:
 
 
 def _source_url(record: Mapping[str, Any]) -> str | None:
-    if _is_answer(record) or _is_attachment(record) or _is_conversation(record):
+    if _private_source_label(record, chinese=False) or _is_attachment(record) or _is_conversation(record):
         return None
     locator = record.get("locator") or record.get("url")
     if _is_knowledge(record):
@@ -458,8 +482,12 @@ def _hyperlink(
 
 
 class _Citations:
-    def __init__(self, records: Sequence[Mapping[str, Any]], locale: Locale | None = None) -> None:
+    def __init__(
+        self, records: Sequence[Mapping[str, Any]], locale: Locale | None = None,
+        *, report_numbers: Iterator[int] | None = None,
+    ) -> None:
         self.locale = locale
+        self.report_numbers = report_numbers
         self.records: dict[str, Mapping[str, Any]] = {}
         self.used: set[str] = set()
         self.ambiguous: set[str] = set()
@@ -489,6 +517,15 @@ class _Citations:
             key = _locator_key(locator)
             if key is not None:
                 self.locator_ids.setdefault(key, []).append(identifier)
+
+    def use(self, identifier: str) -> int:
+        if self.report_numbers is not None and identifier not in self.used:
+            self.numbers[identifier] = next(self.report_numbers)
+        self.used.add(identifier)
+        return self.numbers[identifier]
+
+    def used_ids(self) -> list[str]:
+        return sorted(self.used, key=self.numbers.__getitem__)
 
     def has_used_reference(self) -> bool:
         return any(
@@ -523,8 +560,7 @@ class _Citations:
         if identifier not in self.records:
             _add_text(paragraph, self.unresolved(identifier))
             return
-        self.used.add(identifier)
-        number = self.numbers[identifier]
+        number = self.use(identifier)
         link = OxmlElement("w:hyperlink")
         link.set(qn("w:anchor"), f"AlcuinSource_{number}")
         run = paragraph.add_run(f"[{number}]")
@@ -538,26 +574,25 @@ class _Citations:
             identifier = match.group(1)
             if identifier not in self.records:
                 return self.unresolved(identifier)
-            self.used.add(identifier)
-            return f"[{self.numbers[identifier]}]"
+            return f"[{self.use(identifier)}]"
 
         return _CITATION.sub(citation, text)
 
-    def append_sources(self, document: DocumentObject) -> None:
+    def append_sources(self, document: DocumentObject, *, heading: bool = True) -> None:
         if not self.used:
             return
         chinese = any(re.search(r"[\u4e00-\u9fff]", str(record.get("label", "")))
                       for record in self.records.values())
         if self.locale:
             chinese = self.locale == "zh"
-        document.add_heading("引用来源" if chinese else "Sources", level=1)
+        if heading:
+            document.add_heading("引用来源" if chinese else "Sources", level=1)
         include_excerpts = self.has_used_reference()
-        for identifier in self.records:
-            if identifier not in self.used:
-                continue
+        for identifier in self.used_ids():
             number = self.numbers[identifier]
             record = self.records[identifier]
-            label = str(
+            private_label = _private_source_label(record, chinese)
+            label = private_label or str(
                 record.get("label")
                 or record.get("title")
                 or record.get("source")
@@ -568,13 +603,11 @@ class _Citations:
             start.set(qn("w:id"), str(number))
             start.set(qn("w:name"), f"AlcuinSource_{number}")
             paragraph._p.append(start)
-            if _is_answer(record):
-                label = "已确认的回答" if chinese else "Confirmed answer"
             _add_text(paragraph, f"[{number}] {label}")
             end = OxmlElement("w:bookmarkEnd")
             end.set(qn("w:id"), str(number))
             paragraph._p.append(end)
-            if _is_answer(record):
+            if private_label:
                 continue
             quoted_source = _is_attachment(record) or _is_conversation(record) or _is_knowledge(record)
             details = _source_details(record, chinese, self.locale)
@@ -626,7 +659,15 @@ def _inline(
             paragraph.add_run().add_break()
         elif token.type == "image":
             # Preserve the description as editable text; never fetch remote media.
-            _add_text(paragraph, f"[Image: {token.content}]", italic=True)
+            src = token.attrGet("src") or ""
+            if src.lower().startswith((*_CITATION_LINKS, *_PRIVATE_LOCATORS)):
+                identifier = citations.link_id(src)
+                if identifier:
+                    citations.word_marker(paragraph, identifier)
+                else:
+                    _add_text(paragraph, citations.unresolved_locator(src))
+            else:
+                _add_text(paragraph, f"[Image: {token.content}]", italic=True)
         elif token.type in {"text", "code_inline", "html_inline"}:
             text = token.content
             if href is not None:
@@ -763,16 +804,20 @@ def _word_citation(state: StateInline, silent: bool) -> bool:
     return True
 
 
-def _markdown(
-    document: DocumentObject, content: str, citations: _Citations, *, title: str
-) -> None:
+def _markdown_tokens(content: str) -> list[Token]:
     parser = (
         MarkdownIt("commonmark", {"html": True})
         .enable("table")
         .enable("strikethrough")
     )
     parser.inline.ruler.before("link", "alcuin_citation", _word_citation)
-    tokens = parser.parse(content)
+    return parser.parse(content)
+
+
+def _markdown(
+    document: DocumentObject, content: str, citations: _Citations, *, title: str
+) -> None:
+    tokens = _markdown_tokens(content)
     if (
         len(tokens) >= 3
         and tokens[0].type == "heading_open"
@@ -784,6 +829,10 @@ def _markdown(
         tokens = tokens[3:]
     if len(tokens) > 50_000:
         raise DocumentExportError("Artifact has too many document blocks to export")
+    _render_blocks(document, tokens, citations)
+
+
+def _render_blocks(document: DocumentObject, tokens: Sequence[Token], citations: _Citations) -> None:
     paragraph: Paragraph | None = None
     lists: list[dict[str, Any]] = []
     quote_depth = 0

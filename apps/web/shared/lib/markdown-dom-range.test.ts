@@ -134,3 +134,24 @@ test("citation punctuation round-trips without exposing the preceding marker", (
   assert.equal(markdownSourceRange(block!, content,
     selected(lead!, punctuation!, 1, [lead!, firstLink!, firstLink!.childNodes[0]!, suffix!, lastLink!, punctuation!])), null);
 });
+
+test("whole-paragraph selections bridge only the exact resolved citation at the current source offset", () => {
+  const content = "阅览室上午十点开放。 [[cite:s1]] 请提前登记。";
+  const { blocks: [block] } = render(content);
+  const [first, , last] = Array.from(block.childNodes);
+  const attributes: Record<string, string> = {
+    "data-citation-id": "s1", "data-citation-href": "#alcuin-citation-s1", "data-citation-event": "evt_1",
+  };
+  const marker = { nodeType: 1, localName: "button", getAttribute: (key: string) => attributes[key] };
+  const paragraph = { ...block, childNodes: [first, marker, last] } as unknown as Element;
+  const all = { startContainer: paragraph, startOffset: 0, endContainer: paragraph, endOffset: 3,
+    intersectsNode: () => true } as unknown as Range;
+  assert.deepEqual(markdownSourceRange(paragraph, content, all), { start: 0, end: content.length });
+  const inner = { ...all, startContainer: first, startOffset: 3, endContainer: last, endOffset: 3 } as Range;
+  assert.deepEqual(markdownSourceRange(paragraph, content, inner), { start: 3, end: content.indexOf(" 请") + 3 });
+  const throughMarker = { ...all, endOffset: 2, intersectsNode: (node: Node) => node !== last } as Range;
+  assert.deepEqual(markdownSourceRange(paragraph, content, throughMarker), { start: 0, end: content.indexOf(" 请") });
+  assert.equal(markdownSourceRange(paragraph, content.replace("s1", "s2"), all), null);
+  attributes["data-citation-event"] = "";
+  assert.equal(markdownSourceRange(paragraph, content, all), null);
+});

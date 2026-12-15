@@ -1,0 +1,55 @@
+/* Preserve the form, its draft and the scroller while the earlier reply is open. */
+.reader ~ :global(.task-canvas-header),
+.reader ~ :global(.task-canvas-tabs),
+.reader ~ :global(.task-canvas-body),
+.reader ~ :global(.task-canvas-footer) { display: none; }
+.reader { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.toolbar {
+  display: flex; justify-content: space-between; gap: 4px; align-items: center; flex: none;
+  padding: 6px 10px; border-bottom: 1px solid var(--line-soft);
+}
+.toolbar div, .toolbar button, .link, .list button, .sources {
+  display: flex; align-items: center; min-width: 0;
+}
+.toolbar button, .link, .list button {
+  min-height: 40px; background: transparent; border: 0; border-radius: 8px;
+  cursor: pointer; text-align: left; font: 520 14px/1.5 var(--font-ui); color: var(--ink);
+}
+.toolbar button { padding: 6px 10px; gap: 7px; }
+.toolbar button:disabled { color: var(--faint); opacity: .5; cursor: default; }
+.toolbar span { min-width: 40px; text-align: center; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.page { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.page :global(.task-result) { margin: 18px 20px 28px; }
+.page :global(.task-result) > header h3:focus { outline: none; }
+.page > p, .list p { color: var(--muted); font-size: 14px; line-height: 1.6; }
+.page > p { margin: 16px; }
+.link { width: 100%; gap: 7px; padding: 5px 6px; margin-block: 4px; font-size: 13px; color: var(--ultramarine); }
+.link svg, .list svg { flex: none; }
+.link > span:first-of-type { flex: none; }
+.link > span + span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link > svg:last-child { margin-inline-start: auto; color: var(--muted); }
+.list { padding: 18px; }
+.list > h3 { margin: 0 0 8px; font: 540 16px/1.45 var(--font-ui); }
+.list p { margin: 0 0 12px; }
+.list ol { margin: 0; padding: 0; list-style: none; }
+.list li + li { border-top: 1px solid var(--line-soft); }
+.list button { width: 100%; min-height: 54px; padding: 8px 5px; gap: 9px; color: var(--muted); font-size: 13px; }
+.list span { flex: none; font-variant-numeric: tabular-nums; }
+.list strong { flex: 1; font-size: 15px; font-weight: 540; overflow-wrap: anywhere; color: var(--ink); }
+.sources { color: var(--ultramarine); gap: 4px; font-size: 12px; }
+:is(.link, .toolbar button, .list button):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+@media (hover: hover) {
+  :is(.link, .toolbar button, .list button):enabled:hover { background: var(--panel-hover); }
+}
+@media (pointer: coarse) {
+  .toolbar button, .link { min-height: 44px; }
+  .toolbar div button { min-width: 44px; justify-content: center; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toolbar button, .link, .list button { transition: background-color 140ms ease; }
+  .toolbar, .page, .list li { animation: enter 180ms var(--task-ease-out) both; }
+  .page :global(.task-result) { animation: none; }
+  svg:last-child:is(.link:hover > svg, .list button:hover > svg) { transform: translateX(2px); }
+  .link svg, .list svg { transition: transform 140ms ease-out; }
+  @keyframes enter { from { opacity: 0; transform: translateX(5px); } to { opacity: 1; transform: none; } }
+}

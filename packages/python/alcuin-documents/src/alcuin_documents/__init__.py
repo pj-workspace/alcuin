@@ -17,8 +17,12 @@ from .export import (
     export_artifact_markdown,
     without_citation_markers,
 )
+from .report import TaskReportReceipt, TaskReportSection, export_task_report
 
 __all__ = [
+    "TaskReportReceipt",
+    "TaskReportSection",
+    "export_task_report",
     "DOCX_MEDIA_TYPE",
     "DocumentExportError",
     "citation_markers_in_range",

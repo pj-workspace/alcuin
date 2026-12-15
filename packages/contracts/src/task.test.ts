@@ -60,6 +60,10 @@ const invalidWithdrawal: TaskCommand = { ...withdraw, message: "Replace" };
 const invalidSteer: TaskCommand = { ...steer, intervention_id: "tint_1" };
 void invalidWithdrawal;
 void invalidSteer;
+const scheduled = { ...steer, requested_step_id: "stp_3" } satisfies TaskCommand;
+// @ts-expect-error The instruction's recipient cannot be attached to a control command.
+const invalidTarget: TaskCommand = { ...scheduled, command: "pause" };
+void invalidTarget;
 
 const task = {
   id: "tsk_1",

@@ -33,3 +33,27 @@ downloads; JSON exports remain literal code, not interpreted citation-bearing te
 DOCX visual verification requires a renderer with CJK fonts installed. Font declarations
 in a DOCX do not embed font files. For local bundled LibreOffice QA, use a fontconfig
 configuration that can see an installed CJK face (for example Heiti SC on macOS).
+
+`export_task_report(title=..., sections=..., locale=..., output_format=...)` returns
+editable DOCX or UTF-8 Markdown bytes (`docx` or `md`, locale `zh` or `en`). Callers
+supply authorized, ordered `TaskReportSection(ordinal, title, content, citations)`
+snapshots with reply privacy filtering already applied. The original zero-based
+ordinal determines the displayed step number. Each step resolves citations only
+against its own Run. Numbers follow first use across the report, with a single
+localized list of cited sources and unique Word bookmarks.
+
+An optional `receipts` sequence on each section adds an **Answers and decisions**
+appendix before the sources. It groups records by original step number and keeps
+their order within each step. Empty sections are omitted from the appendix.
+With no records the appendix is absent. Callers must authorize and redact each
+`TaskReportReceipt(status, prompt, answer=None, at=None)` before export.
+Prompts and answers render as literal text without resolving citation markers.
+Only `answered` requires and accepts a nonempty answer. Other statuses are
+`skipped`, `denied`, `approved` (execution outcome unconfirmed), `succeeded`,
+and `failed`. Optional ISO timestamps with seconds and a UTC suffix (`Z` or
+`+00:00`) display to the second in UTC.
+
+Reports accept at most 128 records total and 32,000 characters per prompt or
+answer. Raw prompts, answers and timestamps share the 1,000,000-character
+budget with the step replies. Invalid or oversized records raise
+`DocumentExportError`.

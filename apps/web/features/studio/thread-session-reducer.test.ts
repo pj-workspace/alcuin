@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ArtifactReferenceMessagePart, AttachmentPassageMessagePart, ExecutionEvent, ThreadDetail } from "@alcuin/contracts";
-import { followupStopState } from "./followup-stop-state.ts";
+import { afterReplyState, followupStopState } from "./followup-stop-state.ts";
 import { stopRecoveryDelay } from "./stop-recovery.ts";
 import { toolDisplayStatus } from "./run-stop-display.ts";
 
@@ -106,6 +106,38 @@ test("public search receipts stay with their turn and a full replay replaces its
   assert.deepEqual(turnsFromThreadDetail(history, [full])[0]?.events, [full]);
 });
 
+test("history distinguishes direct tool, task and embedded inputs from ordinary chat", () => {
+  const history = structuredClone(detail);
+  const user = history.messages.find(message => message.role === "user")!;
+  assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, undefined);
+  for (const source of ["requested_tool", "embed"] as const) {
+    user.parts = [{ type: "text", text: "Hello", source }];
+    assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, source);
+  }
+  user.parts = [{ type: "task_instruction", text: "Hello", task_id: "task", step_id: "step" }];
+  assert.equal(turnsFromThreadDetail(history)[0].inputOrigin, "task_instruction");
+});
+
+test("a reply correction links only its matching saved assistant excerpt, including on refresh", () => {
+  const history = structuredClone(detail);
+  const user = history.messages.find(message => message.role === "user")!;
+  const origin = { type: "reply_correction" as const, run_id: "earlier" };
+  const quote = { type: "message_reference" as const, role: "assistant" as const, run_id: origin.run_id,
+    thread_id: user.thread_id, thread_title: "Schedule", start: 5, end: 9, excerpt: "2 pm", created_at: user.created_at };
+  const text = { type: "text" as const, text: "Move to 4 pm" };
+  user.parts = [text, origin, quote];
+  const turn = turnsFromThreadDetail(history)[0];
+  assert.equal(turn.replyCorrectionRunId, origin.run_id);
+  assert.equal(turn.questionRevision, undefined);
+  assert.deepEqual(turn.messageReferences, [quote]);
+  for (const parts of [[text, quote], [text, origin], [text, origin, origin, quote],
+    [text, origin, { ...quote, role: "user" as const }], [text, origin, { ...quote, thread_id: "other" }],
+    [text, origin, { ...quote, run_id: "different" }], [text, origin, quote, quote]]) {
+    user.parts = parts;
+    assert.equal(turnsFromThreadDetail(history)[0].replyCorrectionRunId, undefined);
+  }
+});
+
 test("a terminal snapshot enables revision after resuming and retains the canonical origin", () => {
   const history = structuredClone(detail);
   const user = history.messages.find(message => message.role === "user")!;
@@ -200,6 +232,61 @@ const detail: ThreadDetail = {
   ],
 };
 
+test("an action can quote only the verified user message from its own Run", () => {
+  const saved = detail.messages[1];
+  const input = (change: Partial<typeof saved>) => turnsFromThreadDetail({
+    ...detail, messages: [detail.messages[0], { ...saved, ...change }],
+  })[0].confirmedInput;
+  assert.equal(input({}), "Persisted input");
+  for (const change of [
+    { workspace_id: "other" }, { thread_id: "other" }, { run_id: "other" }, { id: "other" },
+    { status: "failed" as const }, { role: "assistant" as const }, { parts: [] },
+  ]) assert.equal(input(change), undefined);
+  const state = { ...initialThreadSessionState, thread: detail.thread, turns: [optimisticTurn("draft", "Hello", [])] };
+  const accepted = (change: Partial<typeof detail.runs[number]>) => threadSessionReducer(state, {
+    type: "run.created", optimisticId: "draft", run: { ...detail.runs[0], input: "Hello", ...change },
+  }).turns[0].confirmedInput;
+  assert.equal(accepted({}), "Hello");
+  assert.equal(accepted({ input: "Server changed this" }), undefined);
+  assert.equal(accepted({ thread_id: "other" }), undefined);
+  assert.equal(accepted({ workspace_id: "other" }), undefined);
+  assert.equal(accepted({ input_message_id: undefined }), undefined);
+});
+
+test("answer sources use saved input quotes, never unsynced draft references", () => {
+  const quote = {
+    type: "message_reference" as const, run_id: "earlier", thread_id: "thr_1", role: "assistant" as const,
+    start: 0, end: 2, excerpt: "检查", created_at: detail.messages[1].created_at, thread_title: "Planning",
+  };
+  const message = { ...detail.messages[1], parts: [quote] };
+  const restored = (change: Partial<typeof message>) =>
+    turnsFromThreadDetail({ ...detail, messages: [detail.messages[0], { ...message, ...change }] })[0];
+  assert.equal(restored({}).hasSavedMessageReferences, true);
+  assert.equal(restored({ id: "unrelated" }).hasSavedMessageReferences, undefined);
+  assert.equal(restored({ workspace_id: "other" }).hasSavedMessageReferences, undefined);
+  assert.equal(restored({ thread_id: "other" }).hasSavedMessageReferences, undefined);
+  const turn = { ...optimisticTurn("pending", "Check", [], [], undefined, [], [quote]), runId: "run_1" };
+  const state = threadSessionReducer({ ...initialThreadSessionState, thread: detail.thread, turns: [turn] },
+    { type: "run.settled", runId: "run_1", status: "completed" });
+  assert.equal(state.turns[0].hasSavedMessageReferences, undefined);
+  const action = { type: "references.hydrated" as const, threadId: "thr_1", runId: "run_1", message };
+  assert.equal(threadSessionReducer(state, { ...action, message: { ...message, workspace_id: "other" } }), state);
+  assert.equal(threadSessionReducer(state, action).turns[0].hasSavedMessageReferences, true);
+});
+
+test("only the same thread's completed output identifies the quoted task step", () => {
+  const origin = { task_id: "tsk", step_id: "step", ordinal: 1, title: "Review" };
+  const message = { ...detail.messages[0], task_step: origin };
+  const lookup = (change: Partial<typeof message>) =>
+    turnsFromThreadDetail({ ...detail, messages: [{ ...message, ...change }] })[0].taskStep;
+  assert.deepEqual(lookup({}), origin);
+  assert.equal(lookup({ id: "another-output" }), undefined);
+  assert.equal(lookup({ role: "user" }), undefined);
+  assert.equal(lookup({ workspace_id: "ws_other" }), undefined);
+  assert.equal(lookup({ thread_id: "thr_other" }), undefined);
+  assert.equal(lookup({ status: "failed" }), undefined);
+});
+
 test("stop waits for server confirmation, preserves partial content, and survives reload", () => {
   const run = { ...detail.runs[0], status: "running" as const };
   let state = threadSessionReducer(initialThreadSessionState, { type: "hydrate.completed", detail: { ...detail, runs: [run] }, latestRunId: run.id, latestRunStatus: "running" });
@@ -256,6 +343,31 @@ test("explicit follow-up waits for its own ready turn and rejects questions, app
     assert.equal(check({ ...terminal, activeRunId: "new" }), "blocked");
     assert.equal(check({ ...terminal, turns: [...terminal.turns, optimisticTurn("new", "Next", [])] }), "blocked");
     assert.equal(followupStopState(terminal, "different-thread", run.id), "blocked");
+  }
+});
+
+test("auto-send requires natural completion without a new human checkpoint, even within one SSE batch", () => {
+  const run = { ...detail.runs[0], status: "running" as const };
+  const streaming = threadSessionReducer(initialThreadSessionState, {
+    type: "hydrate.completed", detail: { ...detail, runs: [run] }, latestRunId: run.id, latestRunStatus: run.status,
+  });
+  const check = (next: typeof streaming, since = 6) => afterReplyState(next, detail.thread.id, run.id, since);
+  const settled = threadSessionReducer(streaming, { type: "run.settled", runId: run.id, status: "completed" });
+  assert.equal(check(streaming), "running");
+  assert.equal(check(settled), "ready");
+  assert.equal(afterReplyState(settled, "another", run.id, 6), "blocked");
+  assert.equal(afterReplyState(settled, detail.thread.id, "another", 6), "blocked");
+  for (const status of ["cancel_requested", "cancelled", "failed", "waiting_for_input", "waiting_for_approval"] as const) {
+    assert.equal(check(threadSessionReducer(streaming, { type: "run.settled", runId: run.id, status })), "blocked");
+  }
+  assert.equal(check(threadSessionReducer(streaming, { type: "stop.requested", runId: run.id })), "blocked");
+  for (const type of ["input.required", "approval.required", "run.cancel_requested"] as const) {
+    const event: ExecutionEvent = { id: "pause", run_id: run.id, sequence: 7, timestamp: run.created_at, type, payload: {} };
+    const batch = threadSessionReducer(streaming, { type: "events.appended", runId: run.id, events: [
+      event, { ...event, id: "done", type: "run.completed", sequence: 9 },
+    ] });
+    assert.equal(batch.phase, "idle");
+    assert.equal(check(batch), "blocked");
   }
 });
 
@@ -535,4 +647,40 @@ test("branch eligibility follows the saved run across hydration and final reconc
   assert.equal(turnsFromThreadDetail(history)[0]?.canBranch, undefined);
   history.messages = history.messages.filter(message => message.role === "user");
   assert.equal(turnsFromThreadDetail(history)[0]?.canBranch, undefined);
+});
+
+test("compact adjustment history restores old replies without replacing or duplicating full run events", () => {
+  const receipt: ExecutionEvent = { id: "ctx", type: "context.assembled", run_id: "run_1", sequence: 3,
+    timestamp: "2026-08-29T00:00:02Z", payload: { approval_corrections: [
+      { run_id: "earlier", approval_id: "a", event_id: "decision" },
+    ] } };
+  const history: ThreadDetail = { ...detail, correction_context_events: [
+    receipt, { ...receipt, run_id: "unknown" }, { ...receipt, type: "tool.completed", sequence: 4 },
+  ] };
+  const full = { ...receipt, payload: { ...receipt.payload, entries: [] } };
+  assert.deepEqual(turnsFromThreadDetail(history, [full])[0].events, [full]);
+  history.runs = [...history.runs, { ...history.runs[0], id: "later", created_at: "2026-08-29T00:00:10Z" }];
+  const restored = turnsFromThreadDetail(history);
+  assert.deepEqual(restored[0].events, [receipt]);
+  assert.deepEqual(restored[1].events, []);
+});
+
+test("a rejected answer stays out of the public transcript until accepted", () => {
+  const state = { ...initialThreadSessionState, thread: detail.thread, turns: turnsFromThreadDetail(detail) };
+  const pending = threadSessionReducer(state, { type: "answer.sending" });
+  assert.equal(pending.phase, "submitting");
+  assert.equal(pending.turns, state.turns);
+  assert.deepEqual(threadSessionReducer(pending, { type: "answer.rejected" }), state);
+});
+
+test("an answer update is restored only once alongside the accepted user text", () => {
+  const history = structuredClone(detail);
+  const message = history.messages.find(item => item.role === "user")!;
+  const update = { type: "answer_update" as const, run_id: "src", input_id: "q", event_id: "e", question: "Who?" };
+  message.parts = [{ type: "text", text: "The team" }, update];
+  const [turn] = turnsFromThreadDetail(history);
+  assert.deepEqual(turn.answerUpdate, update);
+  assert.equal(turn.confirmedInput, "The team");
+  message.parts.push(update);
+  assert.equal(turnsFromThreadDetail(history)[0].answerUpdate, undefined);
 });

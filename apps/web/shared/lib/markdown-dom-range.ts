@@ -31,15 +31,18 @@ export function markdownSourceRange(block: Element, content: string, chosen: Ran
     const raw = content.slice(run.start, run.end);
     if (node && (node.data === raw || (block.localName === "pre" && node.data === raw + "\n"))) literal.set(node, run);
   }
-  const first = literal.get(chosen.startContainer);
+  // Mobile selection handles can stop on a paragraph boundary rather than
+  // inside its text node. Do not use the block's raw Markdown bounds.
+  const fromBlock = chosen.startContainer === block;
+  const toBlock = chosen.endContainer === block;
+  const first = literal.get(fromBlock ? block.childNodes[chosen.startOffset] : chosen.startContainer);
   const last = literal.get(chosen.endContainer);
-  if (!first || !last || chosen.startOffset > first.end - first.start || chosen.endOffset > last.end - last.start) return null;
-  const start = first.start + chosen.startOffset;
-  const end = last.start + chosen.endOffset;
-  if (end <= start) return null;
+  if (!first || (!fromBlock && chosen.startOffset > first.end - first.start)) return null;
+  if (!toBlock && (!last || chosen.endOffset > last.end - last.start)) return null;
+  const start = first.start + (fromBlock ? 0 : chosen.startOffset);
 
-  // Only inline Markdown formatting may bridge two proven text runs. An entity,
-  // image, citation button, or another generated node makes the selection ambiguous.
+  // Only inline formatting and exact, resolved citation tokens may bridge
+  // proven text runs. Never search ahead for a matching label or source ID.
   let cursor = start;
   function verified(node: Node): boolean {
     if (!chosen.intersectsNode(node)) return true;
@@ -53,11 +56,22 @@ export function markdownSourceRange(block: Element, content: string, chosen: Ran
     }
     if (node.nodeType !== 1) return false;
     const element = node as Element;
+    if (element.localName === "button") {
+      const id = element.getAttribute?.("data-citation-id");
+      if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !element.getAttribute("data-citation-event") ||
+          element.getAttribute("data-citation-href") !== "#alcuin-citation-" + id) return false;
+      const token = "[[cite:" + id + "]]";
+      if (!content.startsWith(token, cursor)) return false;
+      cursor += token.length;
+      return true;
+    }
     const citationSuffix = element.localName === "span" && element.getAttribute("data-citation-suffix") !== null;
     if (!citationSuffix && !["strong", "em", "del", "code", "a"].includes(element.localName)) return false;
     return Array.from(node.childNodes).every(verified);
   }
-  return Array.from(block.childNodes).every(verified) ? { start, end } : null;
+  if (!Array.from(block.childNodes).every(verified)) return null;
+  const end = last ? last.start + chosen.endOffset : cursor;
+  return end > start && end <= cursor ? { start, end } : null;
 }
 
 export function markdownVisibleOverlap(block: Element, start: number, end: number) {

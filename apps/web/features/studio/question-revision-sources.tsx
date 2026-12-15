@@ -2,10 +2,12 @@
 
 import type { CitationReferencePointer, ExecutionEvent, MessageReferencePointer } from "@alcuin/contracts";
 import { Check, ChevronDown, Plus } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "@/shared/lib/i18n";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
+import { answerTitle, type AnswerHistory } from "./questions/answer-history";
 import { loadRunCitations } from "./citations/citation-access";
-import { collectCitationSources, isHumanAnswerCitation, isInternalCitationUrl } from "./citations/citation-model";
+import { collectCitationSources, isHumanAnswerCitation, isInternalCitationUrl, savedAnswer } from "./citations/citation-model";
 import { composerDrafts, messagePointer, messagePointerKey, sameCitation } from "./composer-draft-store";
 import type { ConversationTurn } from "./thread-session-reducer";
 import styles from "./question-revision-sources.module.css";
@@ -18,7 +20,8 @@ function keyFor(item: Candidate) {
   return item.kind === "message" ? messagePointerKey(item.pointer) : JSON.stringify([item.pointer.run_id, item.pointer.event_id]);
 }
 
-function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], fallback: string) {
+function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], threadId: string | null, zh: boolean, answers: AnswerHistory) {
+  const fallback = zh ? "来源" : "Source";
   const options = new Map<string, Candidate>();
   function add(item: Candidate) {
     const key = keyFor(item);
@@ -28,7 +31,13 @@ function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], fallba
     add({ kind: "message", pointer: messagePointer(part), title: part.thread_title, excerpt: part.excerpt });
   }
   for (const part of turn.citationReferences ?? []) {
-    if (isHumanAnswerCitation(part.metadata, part.locator)) continue;
+    // Only offer answers the user explicitly included in this question.
+    if (isHumanAnswerCitation(part.metadata, part.locator)) {
+      const answer = savedAnswer(part, threadId);
+      if (answer) add({ kind: "citation", pointer: { run_id: part.run_id, event_id: part.event_id },
+        title: answerTitle(answer, answers, zh) + " · " + answer.question, excerpt: part.snippet });
+      continue;
+    }
     const title = [part.metadata.filename, part.label, part.source].find((s): s is string => typeof s === "string" && !!s.trim() && !isInternalCitationUrl(s));
     add({ kind: "citation", pointer: { run_id: part.run_id, event_id: part.event_id }, title: title ?? fallback, excerpt: part.snippet });
   }
@@ -50,8 +59,8 @@ function sourceOptions(turn: ConversationTurn, history: ExecutionEvent[], fallba
   return [...options.values()];
 }
 
-export function QuestionRevisionSources({ turn, draftKey, disabled }: {
-  turn: ConversationTurn; draftKey: string; disabled: boolean;
+export function QuestionRevisionSources({ turn, threadId, draftKey, disabled }: {
+  turn: ConversationTurn; threadId: string | null; draftKey: string; disabled: boolean;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
@@ -71,7 +80,8 @@ export function QuestionRevisionSources({ turn, draftKey, disabled }: {
       () => { if (active) setHistoryFailed(true); });
     return () => { active = false; };
   }, [runId, needsHistory, attempt]);
-  const options = useMemo(() => sourceOptions(turn, history, zh ? "来源" : "Source"), [turn, history, zh]);
+  const answers = useContext(AnswerHistoryContext);
+  const options = useMemo(() => sourceOptions(turn, history, threadId, zh, answers), [turn, history, threadId, zh, answers]);
   const read = () => composerDrafts.read(draftKey);
   const draft = useSyncExternalStore(composerDrafts.subscribe, read, read);
   if ((!options.length && !historyFailed) || !runId || draft.questionRevision?.runId !== runId) return null;

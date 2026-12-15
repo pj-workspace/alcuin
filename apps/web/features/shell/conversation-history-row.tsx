@@ -6,6 +6,7 @@ import { Check, Pencil, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { composerDraftKey } from "@/features/studio/composer-draft-store";
+import { usePlanLabel } from "@/features/studio/tasks/use-plan-recovery";
 import { alcuinApi } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
 import { DraftThreadButton } from "./draft-thread-button";
@@ -26,6 +27,7 @@ export function ConversationHistoryRow({ thread, active, editing, chooseToRename
   const { locale, t } = useI18n();
   const zh = locale === "zh";
   const action = zh ? "重命名会话" : "Rename conversation";
+  const planLabel = usePlanLabel(thread);
   const saveLabel = zh ? "保存标题" : "Save title";
   const [draft, setDraft] = useState("");
   const [expected, setExpected] = useState("");
@@ -120,11 +122,11 @@ export function ConversationHistoryRow({ thread, active, editing, chooseToRename
         aria-keyshortcuts="F2" onKeyDown={event => {
           if (event.key === "F2") { event.preventDefault(); startEditing(true); }
         }}
-        draftScope={composerDraftKey(thread.workspace_id, thread.agent_id, thread.id)}>
-        <ThreadTitle thread={thread} id={titleId} />
+        hasPlan={planLabel !== null} draftScope={composerDraftKey(thread.workspace_id, thread.agent_id, thread.id)}>
+        <ThreadTitle thread={thread} id={titleId} planLabel={planLabel} />
       </DraftThreadButton>
       <button type="button" ref={trigger} className={styles.rename} aria-label={action} aria-describedby={titleId}
-        title={`${action} · ${threadTitleText(thread, locale)}`} data-saved={saved} onClick={() => startEditing()}>
+        title={`${action} · ${threadTitleText(thread, locale, planLabel)}`} data-saved={saved} onClick={() => startEditing()}>
         {saved ? <Check size={15} /> : <Pencil size={14} />}
       </button>
     </> : <form className={styles.editor} aria-busy={saving}

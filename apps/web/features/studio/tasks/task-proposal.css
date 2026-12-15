@@ -1,21 +1,312 @@
-.task-proposal { padding: 26px 24px; color: var(--ink); }
-.proposal-heading { display: flex; align-items: center; gap: 12px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }
+.task-proposal {
+  --proposal-pad: clamp(14px, 4.4%, 26px);
+  --proposal-secondary: color-mix(in srgb, var(--ink) 27%, var(--muted));
+  container-type: inline-size;
+  height: 100%;
+  min-width: 0;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.proposal-heading { padding: 16px var(--proposal-pad); display: flex; gap: 10px; align-items: center; border-bottom: 1px solid var(--line-soft); }
 .proposal-heading > div { flex: 1; }
-.proposal-heading small { font-size: 9px; letter-spacing: .12em; color: var(--muted); }
-.proposal-heading h2 { margin: 6px 0 0; font-size: 20px; font-weight: 500; letter-spacing: -.04em; }
-.proposal-symbol { display: grid; place-items: center; width: 38px; height: 42px; color: var(--ultramarine); background: var(--ultramarine-soft); border-radius: 9px; }
-.proposal-generating { padding: 38px 0 16px; }
-.proposal-generating h3, .proposal-error h3 { font-size: 16px; font-weight: 500; margin: 18px 0 8px; }
-.proposal-generating p, .proposal-error p, .proposal-note p { font-size: 12px; color: var(--muted); line-height: 1.7; }
-.proposal-generating blockquote { margin: 22px 0; border-left: 2px solid var(--ultramarine); padding-left: 14px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.proposal-heading h2 { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 600; letter-spacing: -.02em; }
+.proposal-heading small { display: block; margin-top: 3px; font-size: 12px; color: var(--proposal-secondary); }
+.proposal-symbol { display: flex; color: var(--ultramarine); }
+.task-proposal :is(.task-plan-editor, .proposal-refinement) { padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.proposal-scroll { min-height: 0; flex: 1; padding: 18px var(--proposal-pad) 28px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.proposal-generating h3, .proposal-error h3 { font-size: 16px; font-weight: 540; margin: 18px 0 8px; }
+.proposal-error p { font-size: 13px; color: var(--proposal-secondary); line-height: 1.7; }
+.proposal-generating blockquote { margin: 22px 0; border-left: 2px solid var(--ultramarine); padding-left: 14px; font-size: 14px; line-height: 1.7; }
 .proposal-skeleton { display: grid; gap: 10px; margin: 25px 0; }
-.proposal-skeleton i { display: block; height: 38px; border-radius: 6px; background: var(--panel-hover); opacity: .5; animation: proposal-breathe 1.6s ease-in-out infinite alternate; }
-.proposal-skeleton i:nth-child(2) { width: 90%; animation-delay: .15s; }.proposal-skeleton i:nth-child(3) { width: 76%; animation-delay: .3s; }
-.proposal-note { margin: 22px 0 12px; }.proposal-note > span { font-size: 12px; color: var(--ultramarine); }
-.task-proposal .task-plan-editor { padding: 0; }.task-proposal .task-plan-draft-row { animation: none; }
-.proposal-footnote { display: flex; gap: 7px; align-items: center; margin-top: 20px; font-size: 10px; color: var(--muted); }
-.proposal-error { padding: 16px 0; }.proposal-error details { margin: 14px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }.proposal-error > div { display: flex; gap: 8px; margin-top: 22px; flex-wrap: wrap; }
+.proposal-skeleton i { display: block; height: 38px; border-radius: 6px; background: var(--panel-hover); opacity: .5; }
+.proposal-skeleton i:nth-child(2) { width: 90%; animation-delay: .15s; }
+.proposal-skeleton i:nth-child(3) { width: 76%; animation-delay: .3s; }
+.proposal-error details { margin: 14px 0; font-size: 13px; color: var(--muted); }
+.proposal-error > div { display: flex; gap: 8px; margin-top: 22px; flex-wrap: wrap; }
+.proposal-actions, .task-proposal .task-plan-editor > footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.task-proposal :is(.task-plan-editor, .proposal-refinement) > footer {
+  padding: 12px var(--proposal-pad) max(12px, env(safe-area-inset-bottom));
+  margin: 0;
+  border-top: 1px solid var(--line-soft);
+}
+.task-proposal :is(.proposal-refine, .task-add-step, footer button, .proposal-refinement button, .proposal-applied button) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  height: auto;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--proposal-secondary);
+  background: transparent;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+.task-proposal :is(.proposal-refine, .proposal-applied button) { color: var(--ultramarine); }
+.task-proposal .proposal-refine { background: var(--ultramarine-soft); }
+.task-proposal button:not(:disabled):hover { background: var(--panel-hover); }
+.task-proposal button:disabled { cursor: default; opacity: .48; }
+.task-proposal :is(button.task-editor-save, .proposal-actions button.proposal-primary) {
+  background: var(--ink); color: var(--surface-strong); padding-inline: 14px;
+}
+.task-proposal :is(.task-editor-save, .proposal-primary):not(:disabled):hover { background: color-mix(in srgb, var(--ink) 82%, var(--muted)); }
+
+.task-proposal .task-plan-goal { margin-bottom: 10px; gap: 2px; }
+.task-proposal :is(.task-plan-goal > span, .proposal-refinement h3) { font-size: 12px; font-weight: 540; color: var(--proposal-secondary); }
+.task-proposal .task-plan-draft-list, .proposal-review-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.task-proposal .task-plan-draft-row, .proposal-review-list > li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 12px 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  animation: none;
+}
+.task-proposal .task-plan-draft-fields { gap: 0; }
+.task-proposal .task-plan-draft-number, .proposal-index {
+  width: 23px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--proposal-secondary);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font: 500 11px/1 var(--font-ui);
+  margin-top: 4px;
+}
+.task-proposal .task-plan-draft-actions { display: flex; gap: 0; }
+.task-proposal .task-plan-draft-actions button { width: 28px; height: 31px; color: var(--muted); }
+.task-proposal .task-plan-draft-actions svg { width: 14px; height: 14px; }
+.task-proposal :is(.task-plan-goal, .task-plan-draft-fields) textarea {
+  field-sizing: content;
+  resize: none;
+  padding: 4px 6px;
+  max-height: 32vh;
+  min-height: 30px;
+  line-height: 1.55;
+  font-size: 13px;
+  color: var(--proposal-secondary);
+  border-color: transparent;
+  background: transparent;
+}
+.task-proposal .task-plan-draft-fields textarea.task-plan-title, .task-proposal .task-plan-goal textarea {
+  font-size: 14px; font-weight: 590; color: var(--ink);
+}
+.task-proposal .task-plan-goal textarea { margin-inline: -7px; width: calc(100% + 14px); font-size: 15px; }
+.task-proposal .task-plan-editor textarea:hover { background: var(--panel); }
+.task-proposal .task-plan-editor textarea:focus { border-color: var(--ultramarine); background: var(--surface-strong); }
+.task-proposal button.task-add-step { width: auto; padding-left: 5px; }
+.proposal-applied, .proposal-request { display: flex; align-items: flex-start; gap: 10px; border-radius: 10px; background: var(--panel); margin-bottom: 16px; padding: 6px 8px 6px 14px; font-size: 13px; }
+.proposal-applied details, .proposal-request p { flex: 1; min-width: 0; }
+.proposal-applied { position: relative; }
+.proposal-applied button { position: absolute; top: 6px; right: 8px; }
+.proposal-applied summary { margin-right: 76px; }
+.proposal-applied summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; gap: 5px; list-style: none; }
+.proposal-applied summary::-webkit-details-marker { display: none; }
+.proposal-applied summary svg { transition: transform 160ms var(--ease-out); }
+.proposal-applied details[open] summary svg { transform: rotate(90deg); }
+.proposal-request p, .proposal-applied p { margin: 7px 0; line-height: 1.65; white-space: pre-wrap; }
+.proposal-request-input { padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-strong); }
+.proposal-request-input:focus-within { border-color: color-mix(in srgb, var(--ultramarine) 60%, var(--line)); box-shadow: 0 0 0 3px var(--ultramarine-soft); }
+.proposal-request-input label span { font-size: 13px; font-weight: 590; }
+.proposal-request-input textarea { display: block; margin: 8px 0; field-sizing: content; width: 100%; padding: 0; font-size: 14px; line-height: 1.6; resize: none; min-height: 64px; max-height: 28vh; color: inherit; border: 0; outline: none; background: transparent; }
+.proposal-request-input p { color: var(--proposal-secondary); margin: 8px 0; font-size: 13px; line-height: 1.55; }
+.proposal-request-input [role="alert"] { color: var(--danger); }
+.proposal-working { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin-right: auto; }
+.proposal-refinement h3 { margin: 22px 0 10px; outline: none; }
+.proposal-current-goal { margin: 0 0 14px; font-size: 14px; font-weight: 550; line-height: 1.55; }
+.proposal-review-list > li { grid-template-columns: 24px minmax(0, 1fr); gap: 13px; font-size: 13px; line-height: 1.65; }
+.proposal-review-list .proposal-index { margin-top: 0; }
+.proposal-review-list :is(strong, del, p) { display: block; white-space: pre-wrap; }
+.proposal-review-list strong { font-size: 14px; font-weight: 590; }
+.proposal-review-list :is(p, del) { margin: 4px 0 0; color: var(--proposal-secondary); }
+.proposal-kind { float: right; margin-left: 10px; color: var(--ultramarine); font-size: 12px; font-weight: 560; }
+.proposal-review-list [data-change="added"] :is(.proposal-kind, .proposal-index) { color: color-mix(in srgb, var(--success) 80%, var(--ink)); }
+.proposal-review-list [data-change="removed"] :is(.proposal-kind, .proposal-index) { color: var(--danger); }
+.proposal-review-list [data-change="removed"] :is(strong, p) { text-decoration: line-through; color: var(--muted); }
+
+@media (hover: hover) and (pointer: fine) {
+  .task-proposal .task-plan-draft-actions { transition: opacity 140ms ease; }
+  .task-proposal .task-plan-draft-row:not(:hover, :focus-within) .task-plan-draft-actions { opacity: 0; }
+}
+@container (max-width: 400px) {
+  .proposal-symbol { display: none; }
+  .proposal-heading { gap: 4px; }
+  .task-proposal .task-plan-draft-actions { flex-direction: column; }
+  .task-proposal .task-plan-draft-row { gap: 5px; }
+  .task-proposal .proposal-actions { gap: 4px; }
+}
+@media (pointer: coarse) {
+  .task-proposal :is(.proposal-refine, footer button, .proposal-refinement button, .proposal-applied button, .task-add-step) { min-height: 44px; }
+  .task-proposal .task-plan-draft-actions button { width: 36px; height: 36px; }
+  .task-proposal textarea:focus { font-size: 16px !important; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .proposal-skeleton i { animation-name: proposal-breathe; animation-duration: 1.6s; animation-iteration-count: infinite; animation-direction: alternate; }
+  .proposal-request-input, .proposal-review, .proposal-applied, .proposal-review-list > li { animation: proposal-in 180ms var(--ease-out) both; }
+  .proposal-review-list > li:nth-child(2) { animation-delay: 24ms; }
+  .proposal-review-list > li:nth-child(n+3) { animation-delay: 44ms; }
+  .task-proposal button:active:not(:disabled) { transform: scale(.97); }
+}
+@keyframes proposal-in { from { opacity: 0; transform: translateY(5px); } }
 @keyframes proposal-breathe { to { opacity: .85; } }
-@media (prefers-reduced-motion: reduce) { .proposal-skeleton i { animation: none; } }
-@media (max-width: 640px) { .task-proposal { padding: 20px 16px; } }
 .composer-hint { margin: 10px 4px 0; text-align: center; color: var(--faint); font-size: 10px; line-height: 1.5; }
+
+.proposal-summary { width: min(100%, 520px); padding: 8px 0 24px; overflow-wrap: anywhere; }
+.proposal-summary button, .proposal-composer button:not(.send-button) {
+  display: inline-flex; gap: 6px; align-items: center; padding: 0;
+  color: var(--muted); border: none; background: transparent; font: inherit;
+}
+.proposal-summary button { color: var(--ink); min-height: 38px; gap: 9px; font-size: 15px; font-weight: 580; }
+.proposal-summary button:hover, .proposal-composer button:not(.send-button):hover { color: var(--ultramarine); }
+.proposal-summary ol { list-style: none; margin: 10px 0 14px 2px; padding: 0; }
+.proposal-summary li { position: relative; display: flex; gap: 13px; padding-bottom: 15px; font-size: 14px; line-height: 22px; }
+.proposal-summary li:last-child { padding-bottom: 0; }
+.proposal-summary li:not(:last-child)::after { position: absolute; top: 24px; bottom: 2px; left: 10px; content: ""; width: 1px; background: var(--line); }
+.proposal-summary li span { width: 21px; height: 21px; flex: none; display: grid; place-items: center; border: 1px solid var(--line); font-size: 11px; color: var(--muted); line-height: 1; border-radius: 50%; }
+.proposal-summary small { display: block; font-size: 13px; margin-left: 36px; color: var(--muted); }
+.proposal-summary blockquote { margin: 16px 0 14px 36px; padding-left: 12px; border-left: 2px solid var(--line); font-size: 13px; line-height: 1.65; }
+.proposal-composer { color: var(--ink); padding: 11px 12px 9px; }
+.proposal-composer:focus-within { border-color: color-mix(in srgb, var(--ultramarine) 55%, var(--line)); }
+.proposal-composer > textarea {
+  padding: 6px; display: block; color: inherit; width: 100%; min-height: 42px; max-height: 24vh;
+  background: transparent; resize: none; outline: none; border: none; font-size: 15px; line-height: 1.6; field-sizing: content;
+}
+.proposal-composer > div { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 13px; }
+.proposal-composer button:not(.send-button) { min-height: 36px; padding: 0 5px; white-space: nowrap; }
+.proposal-composer button.proposal-model { margin-left: auto; color: var(--ink); min-width: 0; }
+.proposal-composer .proposal-model span { text-overflow: ellipsis; overflow: hidden; }
+.proposal-composer em { color: var(--ultramarine); font-style: normal; }
+.proposal-composer .send-button { flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--ultramarine); }
+.proposal-composer button.proposal-review-link { font-size: 14px; color: var(--ultramarine); }
+@media (pointer: coarse) {
+  .proposal-composer .send-button { width: 44px; height: 44px; }
+  .proposal-composer > textarea { font-size: 16px; }
+  .proposal-composer > div { gap: 4px; }
+  .proposal-composer button:not(.send-button) { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .proposal-summary, .proposal-composer, .proposal-summary blockquote { animation: proposal-in 180ms var(--ease-out); }
+}
+
+.proposal-storage, .plan-return, .plan-return button, .plan-resume,
+.proposal-storage button, .proposal-storage span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.proposal-storage {
+  justify-content: space-between;
+  padding: 3px var(--proposal-pad) 0;
+  font-size: 12px;
+  color: var(--proposal-secondary);
+}
+.proposal-storage + :is(.proposal-refinement, .task-plan-editor) .proposal-scroll { padding-top: 8px; }
+.proposal-storage button, .plan-return button {
+  min-height: 36px;
+  flex: none;
+  padding: 0 8px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  border-radius: 9px;
+  font: inherit;
+}
+.proposal-storage button { margin-right: -8px; font-size: 13px; }
+.proposal-storage svg, .plan-return svg { flex: none; }
+.proposal-storage [data-storage="session"] svg, .plan-resume { color: var(--ultramarine); }
+.plan-return {
+  margin: 0 auto 8px;
+  width: 100%;
+  padding: 4px;
+  border-radius: 15px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-strong) 65%, transparent);
+  color: var(--muted);
+  font-size: 13px;
+}
+.plan-return .plan-return-main { flex: 1; padding: 6px 9px; gap: 10px; text-align: start; }
+.plan-return-main > span:first-of-type, .plan-return > span { min-width: 0; flex: 1; }
+.plan-return strong, .plan-return small { display: block; font-weight: 500; color: var(--ink); line-height: 1.5; }
+.plan-return small { font-size: 12px; font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-return > span { padding-inline-start: 9px; color: var(--ink); }
+.plan-return button:last-child { min-width: 38px; justify-content: center; }
+.plan-return .plan-delete { color: var(--ink); background: var(--panel-hover); }
+.plan-resume { gap: 2px; flex: none; font-weight: 540; }
+.plan-return button:disabled { opacity: .6; }
+.plan-return button:enabled:hover { background: var(--panel-hover); }
+@media (pointer: coarse) {
+  .plan-return button, .proposal-storage button { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-return { animation: proposal-in 180ms var(--ease-out); }
+  .plan-return button, .proposal-storage button { transition: background-color 150ms ease; }
+  .plan-resume svg { transition: translate 160ms ease; }
+  .plan-return-main:enabled:hover .plan-resume svg { translate: 2px 0; }
+}
+
+.plan-landing {
+  margin: clamp(12px, 14dvh, 160px) auto 12px;
+  width: min(100%, 560px);
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.plan-landing-label { color: var(--ultramarine); font-size: 13px; display: flex; align-items: center; gap: 7px; }
+.plan-landing-label small { color: var(--muted); font-size: 12px; }
+.plan-landing-body h2 {
+  font: 400 clamp(24px, 3vw, 34px)/1.35 var(--font-instrument-serif), Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+  margin: 12px 0 20px;
+  letter-spacing: -.02em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.plan-landing-body p { font-size: 14px; color: var(--muted); }
+.plan-landing-body ol { display: grid; gap: 12px; margin: 0; padding: 0; }
+.plan-landing-body li { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 15px; line-height: 24px; }
+.plan-landing-body li span {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 12px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.plan-landing .plan-return { background: transparent; border: 0; margin-top: 24px; padding: 0; gap: 10px; }
+.plan-landing .plan-continue { padding-inline: 17px; min-height: 40px; background: var(--ink); color: var(--surface-strong); border-radius: 24px; gap: 9px; font-size: 14px; }
+.plan-landing .plan-continue:enabled:hover { background: color-mix(in srgb, var(--ink) 82%, var(--muted)); }
+@media (max-width: 600px), (max-height: 660px) {
+  .plan-landing { margin-top: 4dvh; padding-inline: 8px; }
+  .plan-landing .plan-continue { min-height: 44px; }
+  .plan-landing-body li { font-size: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-landing-body, .plan-landing-body li { animation: proposal-in 180ms var(--ease-out) backwards; }
+  .plan-landing-body li:nth-child(2) { animation-delay: 35ms; }
+  .plan-landing-body li:nth-child(n+3) { animation-delay: 65ms; }
+  .plan-continue svg { transition: translate 160ms var(--ease-out); }
+  .plan-continue:enabled:hover svg { translate: 3px 0; }
+}

@@ -14,6 +14,8 @@
 .task-result-step[data-expanded="true"] > button svg { transform: rotate(180deg); }
 .task-result-step-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--task-motion-base) var(--task-ease-out), opacity var(--task-motion-fast) ease-out; }
 .task-result-step-body > div { min-height: 0; overflow: hidden; }
+/* Give a jumped-to reply its final height before measuring the scroll target. */
+.task-result-step[data-from-decision] > .task-result-step-body { transition: none; }
 :is(.task-result-step, .task-result-notes)[data-expanded="true"] > .task-result-step-body { grid-template-rows: 1fr; opacity: 1; }
 .task-result-step-body > div > :last-child { margin-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) {
@@ -26,6 +28,10 @@
 .task-result > header h3 { font-family: var(--font-serif); font-weight: 430; margin: 3px 0 0; font-size: 22px; line-height: 1.22; overflow-wrap: anywhere; }
 .task-result-reply { overflow-wrap: anywhere; }
 .task-result-reply:focus { outline: none; }
+[data-guidance-reader] .task-result-reply > h3 {
+  margin: 4px 0 16px; font: 430 22px/1.3 var(--font-serif); overflow-wrap: anywhere;
+}
+[data-guidance-reader] .task-result-notes { padding-bottom: 6px; border-bottom: 1px solid var(--line-soft); }
 .task-result .markdown-artifact { font-size: 15px; line-height: 1.72; color: var(--ink); }
 .task-result .markdown-artifact :is(h1,h2,h3,h4) {
   font-size: 1.08em; line-height: 1.4; font-weight: 620; text-transform: none; letter-spacing: 0;
@@ -65,4 +71,17 @@
   .task-result-notes button svg:last-child { transition: transform var(--task-motion-base) var(--task-ease-out); }
   .task-result :is(.assistant-actions,.task-result-notes,.task-reply-loading) button { transition: background-color 150ms, color 150ms; }
   .task-result .assistant-actions { animation: task-result-enter 180ms var(--task-ease-out) both; }
+}
+
+[data-task-quote-reader] .task-result .assistant-actions {
+  position: sticky; bottom: 0; z-index: 1; padding-block: 6px;
+  background: var(--surface-strong); border-top: 1px solid var(--line-soft);
+}
+[data-task-quote-reader] .assistant-actions button[data-reply-quote-trigger] {
+  margin-inline-start: auto; background: var(--ultramarine-soft);
+}
+.task-result-quote-status:empty { display: none; }
+.task-result-quote-status:not(:empty) {
+  margin-block: 10px; padding: 8px 12px; border-inline-start: 2px solid var(--ultramarine);
+  color: var(--muted); background: var(--panel-hover); font-size: 14px; line-height: 1.6;
 }

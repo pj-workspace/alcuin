@@ -24,20 +24,30 @@ import type {
   MessageSearchHit,
   MessageReferenceContext,
   MessageReferencePart,
+  MessageCorrections,
   MessageReferencePointer,
+  ReplyCorrectionInput,
   PendingRequestIndex,
+  PendingRequestItem,
+  PendingRequestPreview,
   PluginInspection,
   PluginInstallResult,
   Rule,
   Run,
+  SavedPassage,
+  SavedPassagePage,
   Skill,
   Task,
+  TaskActivityPage,
+  TaskActivityScope,
   TaskCommand,
   TaskCreate,
   TaskEvent,
   TaskPlanUpdate,
   TaskPlanProposal,
   TaskPlanProposalRequest,
+  TaskReportReceipt,
+  TaskReportRequest,
   Thread,
   ThreadBranchMessage,
   ThreadBranchRequest,
@@ -63,6 +73,7 @@ export class AlcuinApiError extends Error {
 }
 
 export type { MessageSearchHit } from "@alcuin/contracts";
+export { SseHttpError } from "@alcuin/sse-client";
 
 export interface AlcuinClientOptions {
   baseUrl: string;
@@ -105,7 +116,13 @@ export interface CreateRunOptions {
   webQuery?: string;
   /** Send only if this is still the thread's most recent, settled reply. */
   followupToRunId?: string;
+  /** Require a successful predecessor. Submit only after the reply has finished. */
+  followupDelivery?: "after_reply";
   revisesRunId?: string;
+  /** Correct selected assistant wording in a separate turn. Input contains the user's instruction. */
+  correctsReply?: ReplyCorrectionInput;
+  /** Replace the answer to a recorded clarification for future context in this thread. */
+  updatesAnswer?: CitationReferencePointer;
   artifactReferences?: ArtifactReferenceInput[];
   passageReference?: AttachmentPassagePointer;
   citationReferences?: CitationReferencePointer[];
@@ -131,6 +148,8 @@ function messagePointer({ thread_id, run_id, role, start, end }: MessageReferenc
   return { thread_id, run_id, role, start, end };
 }
 
+type AnswerQuote = MessageReferencePointer & { excerpt: string };
+
 function citationPointer({ run_id, event_id }: CitationReferencePointer): CitationReferencePointer {
   return { run_id, event_id };
 }
@@ -149,8 +168,8 @@ async function responseError(response: Response): Promise<Error> {
   );
 }
 
-function replyDownloadName(disposition: string | null, format: "docx" | "md", locale: "en" | "zh") {
-  const fallback = `${locale === "zh" ? "Alcuin 回复" : "Alcuin reply"}.${format}`;
+function documentName(disposition: string | null, format: "docx" | "md", defaultTitle: string) {
+  const fallback = `${defaultTitle}.${format}`;
   const encoded = /(?:^|;)\s*filename\*=UTF-8'[^']*'([^;\s]+)/i.exec(disposition ?? "")?.[1];
   const quoted = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition ?? "")?.[1];
   let name = quoted;
@@ -182,7 +201,7 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
   if (!workspaceId) throw new Error("Alcuin workspaceId is required");
   const headers = { "Content-Type": "application/json", "X-Alcuin-Workspace": workspaceId };
 
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  async function send(path: string, init?: RequestInit) {
     const response = await fetchImpl(`${baseUrl}${path}`, {
       ...init,
       headers: { ...headers, ...init?.headers },
@@ -190,7 +209,18 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     if (!response.ok) {
       throw await responseError(response);
     }
-    return response.json();
+    return response;
+  }
+
+  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+    return (await send(path, init)).json();
+  }
+
+  async function submitTask(threadId: string, payload: TaskCreate) {
+    const response = await send(`/v1/threads/${resourceId(threadId)}/tasks`, {
+      method: "POST", body: JSON.stringify(payload),
+    });
+    return { task: await response.json() as Task, created: response.status === 201 };
   }
 
   return {
@@ -200,14 +230,65 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     request<MessageReferenceContext>("/v1/search/messages/context", {
       method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
     }),
+  listMessageCorrections: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
+    request<MessageCorrections>("/v1/search/messages/corrections", {
+      method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
+    }),
   previewMessageReference: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
     request<MessageReferencePart>("/v1/search/messages/preview", {
       method: "POST", body: JSON.stringify(messagePointer(pointer)), cache: "no-store", signal,
     }),
   searchMessages: (query: string, signal?: AbortSignal, options: { quotableOnly?: boolean; threadId?: string } = {}) =>
     request<MessageSearchHit[]>("/v1/search/messages", { method: "POST", body: JSON.stringify({ query, thread_id: options.threadId, quotable_only: options.quotableOnly || undefined }), signal, cache: "no-store" }),
-  listPendingRequests: (signal?: AbortSignal) =>
-    request<PendingRequestIndex>("/v1/pending-requests", { signal, cache: "no-store" }),
+  savePassage: (pointer: MessageReferencePointer, signal?: AbortSignal) =>
+    request<SavedPassage>("/v1/saved-passages", {
+      method: "POST", body: JSON.stringify(messagePointer(pointer)), signal, cache: "no-store",
+    }),
+  searchSavedPassages: (query = "", signal?: AbortSignal, before?: string) =>
+    request<SavedPassagePage>("/v1/saved-passages/search", {
+      method: "POST", body: JSON.stringify({ query, before }), signal, cache: "no-store",
+    }),
+  async removeSavedPassage(id: string, signal?: AbortSignal): Promise<void> {
+    if (!id || id === "." || id === "..") throw new TypeError("Invalid saved passage ID");
+    await send(`/v1/saved-passages/${resourceId(id)}`, { method: "DELETE", signal, cache: "no-store" });
+  },
+  listPendingRequests: async (signal?: AbortSignal, options?: {
+    limit?: number;
+    after?: Pick<PendingRequestItem, "requested_at" | "request_id">;
+  }) => {
+    const { limit, after } = options ?? {};
+    const params = new URLSearchParams();
+    if (limit !== undefined) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+        throw new RangeError("limit must be an integer between 1 and 50");
+      }
+      params.set("limit", String(limit));
+    }
+    if (after) {
+      params.set("after_at", after.requested_at);
+      params.set("after_id", after.request_id);
+    }
+    const path = "/v1/pending-requests";
+    return request<PendingRequestIndex>(params.size ? `${path}?${params}` : path, { signal, cache: "no-store" });
+  },
+  async previewPendingRequest(item: PendingRequestItem, signal?: AbortSignal) {
+    const query = new URLSearchParams({ kind: item.kind });
+    const preview = await request<PendingRequestPreview>(
+      `/v1/runs/${resourceId(item.run_id)}/pending-requests/${resourceId(item.request_id)}?${query}`,
+      { signal, cache: "no-store" },
+    );
+    if (preview.run_id !== item.run_id || preview.request_id !== item.request_id || preview.kind !== item.kind
+      || preview.thread_id !== item.thread_id || preview.task_id !== item.task_id) {
+      throw new Error("Preview does not match the selected request");
+    }
+    return preview;
+  },
+  listTaskActivity: (options: { scope?: TaskActivityScope; limit?: number; cursor?: string; signal?: AbortSignal } = {}) => {
+    const { scope = "all", limit = 20, cursor, signal } = options;
+    const query = new URLSearchParams({ scope, limit: String(limit) });
+    if (cursor !== undefined) query.set("cursor", cursor);
+    return request<TaskActivityPage>(`/v1/task-activity?${query}`, { signal, cache: "no-store" });
+  },
   listRuns: (signal?: AbortSignal, options?: { needsAttention?: boolean; before?: string }) => {
     const params = new URLSearchParams();
     if (options?.needsAttention) params.set("needs_attention", "true");
@@ -261,19 +342,45 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
     request<{ artifact_id: string; applied_version: number } | null>(`/v1/runs/${resourceId(runId)}/rewrite-receipt`, { cache: "no-store", signal }),
   applyRewrite: (runId: string, signal?: AbortSignal) => request<{ artifact_id: string; applied_version: number }>(
     `/v1/runs/${resourceId(runId)}/apply-rewrite`, { method: "POST", signal }),
-  getTask: (taskId: string) => request<Task>(`/v1/tasks/${resourceId(taskId)}`),
-  listTasks: (options: { threadId?: string; statuses?: Task["status"][]; limit?: number } = {}) => {
+  getTask: (taskId: string, signal?: AbortSignal) => request<Task>(`/v1/tasks/${resourceId(taskId)}`, { signal }),
+  getTaskReportReceipts: (taskId: string, planId: string, signal?: AbortSignal, locale?: "zh" | "en") => {
+    const query = new URLSearchParams({ plan_id: planId });
+    if (locale) query.set("locale", locale);
+    return request<TaskReportReceipt[]>(`/v1/tasks/${resourceId(taskId)}/result/receipts?${query}`, { cache: "no-store", signal });
+  },
+  downloadTaskReport: async (taskId: string, report: TaskReportRequest, signal?: AbortSignal) => {
+    const { plan_id, title, format, locale, steps, receipt_keys } = report;
+    const response = await fetchImpl(`${baseUrl}/v1/tasks/${resourceId(taskId)}/result/download`, {
+      method: "POST", cache: "no-store", signal,
+      headers: { "X-Alcuin-Workspace": workspaceId, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        plan_id, title, format, locale, steps: steps.map(({ step_id, run_id }) => ({ step_id, run_id })),
+        ...(receipt_keys?.length ? { receipt_keys } : {}),
+      }),
+    });
+    if (!response.ok) throw await responseError(response);
+    const blob = await response.blob();
+    const type = format === "md" ? "text/markdown" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    if (!blob.size || blob.type.split(";")[0] !== type) throw new Error("Invalid task document");
+    return { blob, filename: documentName(response.headers.get("Content-Disposition"), format,
+      locale === "zh" ? "任务结果" : "Task results") };
+  },
+  listTasks: (options: {
+    threadId?: string; statuses?: Task["status"][]; limit?: number; currentFirst?: boolean; signal?: AbortSignal;
+  } = {}) => {
     const search = new URLSearchParams();
     if (options.threadId) search.set("thread_id", options.threadId);
     for (const status of options.statuses ?? []) search.append("status", status);
+    if (options.currentFirst) search.set("current_first", "true");
     if (options.limit !== undefined) search.set("limit", String(options.limit));
     const query = search.toString();
-    return request<Task[]>(`/v1/tasks${query ? `?${query}` : ""}`);
+    return request<Task[]>(`/v1/tasks${query ? `?${query}` : ""}`, { signal: options.signal, cache: "no-store" });
   },
-  createTask: (threadId: string, payload: TaskCreate) =>
-    request<Task>(`/v1/threads/${resourceId(threadId)}/tasks`, {
-      method: "POST",
-      body: JSON.stringify(payload),
+  createTask: async (threadId: string, payload: TaskCreate) => (await submitTask(threadId, payload)).task,
+  submitTask,
+  checkTaskSubmission: (threadId: string, submissionId: string, signal?: AbortSignal) =>
+    request<{ task_id: string | null }>(`/v1/threads/${resourceId(threadId)}/task-submissions/${resourceId(submissionId)}`, {
+      cache: "no-store", signal,
     }),
   proposeTaskPlan: (threadId: string, payload: TaskPlanProposalRequest, signal?: AbortSignal) =>
     request<TaskPlanProposal>(`/v1/threads/${resourceId(threadId)}/task-plan-proposals`, {
@@ -346,7 +453,12 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         attachment_ids: attachmentIds,
         ...(runOptions.webQuery === undefined ? {} : { web_query: runOptions.webQuery }),
         ...(runOptions.revisesRunId === undefined ? {} : { revises_run_id: runOptions.revisesRunId }),
+        ...(runOptions.correctsReply && { corrects_reply: {
+          ...messagePointer(runOptions.correctsReply), excerpt: runOptions.correctsReply.excerpt,
+        } }),
+        ...(runOptions.updatesAnswer === undefined ? {} : { updates_answer: citationPointer(runOptions.updatesAnswer) }),
         ...(runOptions.followupToRunId === undefined ? {} : { followup_to_run_id: runOptions.followupToRunId }),
+        ...(runOptions.followupDelivery === undefined ? {} : { followup_delivery: runOptions.followupDelivery }),
         ...(runOptions.artifactReferences === undefined ? {} : {
           artifact_references: runOptions.artifactReferences.map(({ artifact_id, expected_version, selection }) => ({
             artifact_id, expected_version,
@@ -456,7 +568,8 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
       headers: { "X-Alcuin-Workspace": workspaceId }, cache: "no-store", signal,
     });
     if (!response.ok) throw await responseError(response);
-    return { blob: await response.blob(), filename: replyDownloadName(response.headers.get("Content-Disposition"), format, locale) };
+    return { blob: await response.blob(), filename: documentName(response.headers.get("Content-Disposition"), format,
+      locale === "zh" ? "Alcuin 回复" : "Alcuin reply") };
   },
   downloadArtifact: async (artifactId: string, format: "docx" | "html" | "md") => {
     const query = new URLSearchParams({ format });
@@ -497,15 +610,33 @@ export function createAlcuinClient(options: AlcuinClientOptions) {
         },
       }),
     }),
-  answerInput: (runId: string, inputId: string, answer: string, skip = false) =>
-    request(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}`, {
-      method: "POST", body: JSON.stringify({ answer, skip }),
+  getAnswerReplyReference: (runId: string, inputId: string, signal?: AbortSignal) =>
+    request<MessageReferencePart>(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}/reply-reference`, {
+      cache: "no-store", signal,
     }),
-  decideApproval: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) =>
-    request(`/v1/runs/${runId}/approvals/${approvalId}`, {
+  // A bare selection retains the original Task step contract.
+  answerInput: (runId: string, inputId: string, answer: string, skip = false,
+    selection?: AnswerQuote | { reply: AnswerQuote }) => {
+    const chat = selection && "reply" in selection;
+    const reference = chat ? selection.reply : selection;
+    if (reference && (skip || !answer.trim() || reference.role !== "assistant")) {
+      throw new Error("Only an answer can include an earlier assistant reply.");
+    }
+    return request(`/v1/runs/${resourceId(runId)}/inputs/${resourceId(inputId)}`, {
+      method: "POST", body: JSON.stringify({ answer, skip,
+        [chat ? "reply_reference" : "step_reference"]: reference && { ...messagePointer(reference), excerpt: reference.excerpt },
+      }),
+    });
+  },
+  decideApproval: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => {
+    if (correction !== undefined && (decision !== "denied" || !correction.trim())) {
+      throw new Error("A change request requires a denial and a non-empty instruction.");
+    }
+    return request(`/v1/runs/${resourceId(runId)}/approvals/${resourceId(approvalId)}`, {
       method: "POST",
-      body: JSON.stringify({ decision, ...(note?.trim() ? { note: note.trim() } : {}) }),
-    }),
+      body: JSON.stringify({ decision, ...(note?.trim() ? { note: note.trim() } : {}), correction: correction?.trim() }),
+    });
+  },
   createAgentVersion: (agentId: string, definition: Agent["definition"]) =>
     request<Agent>(`/v1/agents/${resourceId(agentId)}/versions`, {
       method: "POST",

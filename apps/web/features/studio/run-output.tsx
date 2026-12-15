@@ -13,6 +13,7 @@ import type { ConversationAttachment } from "./thread-session-reducer";
 import { DocumentQuoteActions } from "./artifacts/document-quote-actions";
 import { failureDescription } from "./run-failure-description";
 import { ReplyMoreActions } from "./reply-more-actions";
+import { CorrectionHistory } from "./correction-history";
 import { ThinkingMarkdown } from "@/shared/components/thinking-markdown";
 import { useI18n } from "@/shared/lib/i18n";
 import { activeRunDuration } from "@/features/studio/run-duration";
@@ -49,6 +50,7 @@ export function RunOutput({
   onCopy,
   runId,
   quoteThreadId,
+  pairedRevision,
   canBranch,
   comparison,
   saveKind,
@@ -67,6 +69,7 @@ export function RunOutput({
   onCopy: (text: string) => void | Promise<void>;
   runId?: string | null;
   quoteThreadId?: string | null;
+  pairedRevision?: string;
   canBranch?: boolean;
   comparison?: ReactNode;
   saveKind?: "complete" | "incomplete";
@@ -216,9 +219,11 @@ export function RunOutput({
     {(failed || assistantText || documentLinks || events.some((event) => event.type === "citation.created")) && (
       <div className={clsx("assistant-output", running && "streaming")}>
         <DocumentQuoteActions passageReference={passageReference} reference={documentReference} attachments={attachments}>
-          <CitationResponse afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
+          <CitationResponse allowReplySources pairedRevision={pairedRevision} afterContent={failureReceipt ? <>{documentLinks}{failureReceipt}</> : documentLinks} content={assistantText} events={events} runId={runId ?? startedEvent?.run_id} running={running} onCopy={onCopy}
             withSourcePositions={quoteAvailable}
-            extraAction={runId && (status === "completed" || saveKind) && <>{comparison}<ReplyMoreActions key={runId}
+            extraAction={runId && (status === "completed" || saveKind) && <>{comparison}
+              {status === "completed" && quoteThreadId && <CorrectionHistory runId={runId}/>}
+              <ReplyMoreActions key={runId}
               events={events} receiptThreadId={quoteThreadId}
               branchable={canBranch === true && status === "completed"}
               runId={runId} threadId={quoteAvailable ? quoteThreadId : null} saveThreadId={saveKind ? quoteThreadId : null} incomplete={saveKind === "incomplete"}

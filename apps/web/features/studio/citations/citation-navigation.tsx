@@ -1,7 +1,7 @@
 "use client";
 
 import type { CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { captureCanvasPosition, type CanvasCitationPosition } from "./canvas-citation-position";
 import { CitationOriginButton } from "./citation-origin";
 
@@ -14,6 +14,8 @@ type Position = {
   top: number;
   canvas: CanvasCitationPosition | null;
   fromTask: boolean;
+  activityRun?: string;
+  focusReply: boolean;
 };
 type Navigation = {
   threadId: string;
@@ -45,30 +47,37 @@ function findTurn(container: HTMLElement | null, runId: string) {
 
 export function useCitationNavigation(scope: string, threadId: string | null,
   scroll: RefObject<HTMLDivElement | null>, readingOriginRef: RefObject<boolean>, setSurface: (surface: Surface) => void,
-  returnToCanvas: (position: CanvasCitationPosition, anchor: HTMLElement) => boolean, returnToTask: () => void) {
+  returnToCanvas: (position: CanvasCitationPosition, anchor: HTMLElement) => boolean, returnToTask: () => void,
+  returnToActivity: (runId: string) => void) {
   const [position, setPosition] = useState<Position | null>(null);
   const frame = useRef<number>(0);
   const current = position?.scope === scope ? position : null;
-  const navigation = useMemo<Navigation | null>(() => threadId ? {
-    threadId,
-    canTravel: reference => Boolean(findTurn(scroll.current, reference.run_id)),
-    travel(reference, anchor) {
+  const visit = useMemo(() => {
+    function travelTo(runId: string, anchor: HTMLElement, focusReply: boolean) {
       const container = scroll.current;
-      if (!container || !anchor.isConnected || !findTurn(container, reference.run_id)) return;
+      if (!threadId || container?.dataset.threadId !== threadId || !anchor.isConnected || !findTurn(container, runId)) return;
+      cancelAnimationFrame(frame.current);
       readingOriginRef.current = true;
       // Preserve where the reader started even if they follow a second source before going back.
       const departure = {
         scope, anchor, canvas: captureCanvasPosition(anchor), top: container.scrollTop,
         fromTask: Boolean(anchor.closest("#canvas-panel-task")),
+        activityRun: anchor.closest<HTMLElement>("[data-activity-run]")?.dataset.activityRun,
         offset: container.contains(anchor) ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top : null,
       };
       setPosition(previous => ({
-        ...(previous?.scope === scope ? previous : departure),
-        targetRun: reference.run_id,
+        ...(previous?.scope === scope && !departure.activityRun ? previous : departure),
+        targetRun: runId, focusReply,
       }));
       setSurface("conversation");
-    },
-  } : null, [scope, threadId, scroll, readingOriginRef, setSurface]);
+    }
+    const navigation: Navigation | null = threadId ? {
+      threadId,
+      canTravel: reference => Boolean(findTurn(scroll.current, reference.run_id)),
+      travel: (reference, anchor) => travelTo(reference.run_id, anchor, false),
+    } : null;
+    return { navigation, showReply: (runId: string, anchor: HTMLElement) => travelTo(runId, anchor, true) };
+  }, [scope, threadId, scroll, readingOriginRef, setSurface]);
 
   useLayoutEffect(() => () => {
     cancelAnimationFrame(frame.current);
@@ -83,9 +92,12 @@ export function useCitationNavigation(scope: string, threadId: string | null,
     const target = findTurn(container, current.targetRun);
     if (!container || !target) return;
     // Read after the mobile conversation panel is visible and the target has its natural height.
-    const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+    const landing = current.focusReply ? target.querySelector<HTMLElement>(".agent-turn") ?? target : target;
+    if (current.focusReply) target.dataset.activityTarget = "true";
+    const top = landing.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
     container.scrollTo({ top: top - 16, behavior: "instant" });
-    target.focus({ preventScroll: true });
+    landing.focus({ preventScroll: true });
+    return () => { delete target.dataset.activityTarget; };
   }, [current, scroll]);
 
   function goBack() {
@@ -98,8 +110,10 @@ export function useCitationNavigation(scope: string, threadId: string | null,
       return;
     }
     const restoreTask = current.fromTask && current.anchor.isConnected;
-    if (restoreTask) returnToTask();
-    else setSurface("conversation");
+    const restoreQuote = current.anchor.isConnected && current.anchor.closest("[data-task-quote-reader]");
+    if (current.activityRun) returnToActivity(current.activityRun);
+    else if (restoreTask) returnToTask();
+    else setSurface(restoreQuote ? "canvas" : "conversation");
     setPosition(null);
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
@@ -112,9 +126,16 @@ export function useCitationNavigation(scope: string, threadId: string | null,
         ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - offset
         : current.top;
       container.scrollTo({ top, behavior: "instant" });
-      if (restoreTask) anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
-      (anchor.isConnected ? anchor : container).focus({ preventScroll: true });
+      if (restoreTask || restoreQuote) anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
+      const fallback = current.activityRun ? document.getElementById("canvas-tab-trace") : null;
+      (anchor.isConnected ? anchor : fallback ?? container).focus({ preventScroll: true });
     });
   }
-  return { navigation, targetRun: current?.targetRun, goBack };
+  const clearActivityVisit = useCallback(() => {
+    if (!current?.activityRun) return;
+    readingOriginRef.current = false;
+    setPosition(null);
+  }, [current, readingOriginRef]);
+  return { ...visit, targetRun: current?.targetRun, focusReply: current?.focusReply, fromActivity: !!current?.activityRun,
+    clearActivityVisit, goBack };
 }

@@ -1,44 +1,117 @@
 .panel { display: grid; grid-template-rows: 0fr; opacity: 0; }
 .panel[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
-.clip { min-height: 0; overflow: hidden; }
+.clip { min-height: 0; overflow: hidden; container-type: inline-size; }
+
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 10px 6px;
-  padding: 2px 5px 2px 12px;
-  border-radius: 10px;
+  margin: 8px 8px 4px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 14px;
   background: var(--panel);
   color: var(--ink);
 }
 
+.row[data-queued="true"] { background: color-mix(in srgb, var(--ultramarine) 7%, var(--surface-strong)); }
 .copy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   min-width: 0;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 74%, var(--ink));
   font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.copy strong { display: block; font-weight: 600; color: var(--ink); }
+.copy svg { flex: none; color: var(--ultramarine); border-radius: 50%; }
+.actions { display: flex; gap: 6px; flex: none; }
+.action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-strong);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
-
-.action {
-  flex: none;
-  min-height: 44px;
-  padding: 4px 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
+.action svg { flex: none; }
+.action:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+.action[data-primary="true"] {
+  border-color: transparent;
+  background: var(--ultramarine);
+  color: var(--surface-strong);
+  font-weight: 600;
 }
 
 .action:disabled { color: var(--muted); cursor: default; }
-.action:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+@media (hover: hover) {
+  .action:enabled:hover { border-color: var(--muted); }
+  .action[data-primary="true"]:enabled:hover {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--ultramarine) 86%, var(--ink));
+  }
+}
+
+@media (max-width: 700px), (any-pointer: coarse) {
+  .action { min-height: 44px; }
+}
+
+@container (max-width: 500px) {
+  .row { padding: 4px; gap: 4px; }
+  .row[data-queued="false"] .actions { width: 100%; }
+  .row[data-queued="false"] .copy,
+  .row[data-queued="true"] .action span {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .action { flex: 1 1 auto; min-height: 44px; padding-inline: 5px; }
+  .action[data-primary="true"] {
+    color: var(--ultramarine);
+    background: var(--surface-strong);
+    border-color: var(--line);
+  }
+  .action[data-primary="true"]:enabled:hover { background: var(--surface-strong); border-color: var(--ultramarine); }
+  .row[data-queued="true"] { padding-inline-start: 10px; }
+  .row[data-queued="true"] .action { width: 44px; border-radius: 50%; }
+  .row[data-queued="true"] .action svg { width: 18px; height: 18px; }
+  .action:not([data-primary="true"]) { background: transparent; border-color: transparent; }
+}
+
+@container (max-width: 330px) {
+  .action { font-size: 12px; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .panel { transition: grid-template-rows 160ms ease-out, opacity 140ms ease; }
-  .action { transition: background-color 150ms ease, transform 140ms ease; }
+  .panel { transition: grid-template-rows 160ms var(--ease-out), opacity 140ms ease; }
+  .row { transition: background-color 180ms ease; }
+  .row[data-queued="true"] .copy { animation: reveal 180ms var(--ease-out); }
+  .action { transition: background-color 150ms ease, border-color 150ms ease, transform 140ms ease; }
   .action:active:enabled { transform: translateY(1px); }
+  .copy svg { animation: pulse 2.6s ease-in-out infinite; }
+}
+
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 2px transparent; }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--ultramarine) 12%, transparent); }
 }

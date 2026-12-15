@@ -53,8 +53,14 @@ class PlanningRepository:
         return []
 
 
-def client_for(handler, *, key="test-key", openai_key="", scope=None):
-    settings = Settings(_env_file=None, deepseek_api_key=key, openai_api_key=openai_key, provider_mode="chat_completions")
+def client_for(handler, *, key="test-key", openai_key="", scope=None, **overrides):
+    settings = Settings(
+        _env_file=None,
+        deepseek_api_key=key,
+        openai_api_key=openai_key,
+        provider_mode="chat_completions",
+        **overrides,
+    )
     repository = PlanningRepository()
     planner = TaskPlanner(repository, settings, transport=httpx.MockTransport(handler))
     service = TaskService(repository, settings=settings, planner=planner)
@@ -82,6 +88,13 @@ PLAN = {
         {"title": "核对资料", "description": "整理证据与缺失项"},
         {"title": "撰写总结", "description": "形成可检查的交付内容"},
     ]
+}
+REFINEMENT = {
+    "instruction": "将第二步改成撰写总结",
+    "steps": [
+        PLAN["steps"][0],
+        {"title": "手改草稿", "description": '记录 "待办"\n不要执行'},
+    ],
 }
 
 
@@ -119,6 +132,62 @@ def test_proposal_reuses_profile_and_returns_only_editable_steps():
         "reasoning_effort": "low",
     }
     assert len(requests) == 1
+    assert requests[0]["messages"][1:] == [{"role": "user", "content": "总结资料"}]
+
+
+def test_refinement_sends_one_complete_draft_as_user_data_without_tools():
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return stream_response(json.dumps(PLAN))
+
+    with client_for(handler) as client:
+        response = client.post(
+            URL,
+            json={
+                "goal": " 总结资料 ",
+                "refinement": {
+                    **REFINEMENT,
+                    "instruction": f" {REFINEMENT['instruction']}\n",
+                },
+                "model_override": "deepseek-v4-flash",
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["goal"] == "总结资料"
+    assert response.json()["steps"] == PLAN["steps"]
+    assert "refinement" not in response.json()
+    (body,) = requests
+    assert "tools" not in body
+    assert body["model"] == "deepseek-v4-flash"
+    system, user = body["messages"]
+    assert "Refine the existing draft" in system["content"]
+    assert "手改草稿" not in system["content"]
+    assert user["role"] == "user"
+    assert json.loads(user["content"]) == {"goal": "总结资料", "refinement": REFINEMENT}
+
+
+def test_refinement_rejects_model_goal_changes():
+    output = json.dumps({**PLAN, "goal": "replacement"})
+    with client_for(lambda _: stream_response(output)) as client:
+        response = client.post(URL, json={"goal": "总结资料", "refinement": REFINEMENT})
+    assert response.status_code == 502
+    assert "replacement" not in response.text
+
+
+def test_over_budget_refinement_is_rejected_before_sending_any_draft():
+    def handler(_):
+        pytest.fail("Sent an over-budget draft")
+
+    refinement = {
+        "instruction": "精简",
+        "steps": [{"title": "整理", "description": "证" * 2_000}] * 8,
+    }
+    with client_for(handler, context_window_tokens=8_192) as client:
+        response = client.post(URL, json={"goal": "总结资料", "refinement": refinement})
+    assert response.status_code == 422
+    assert "input budget" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -173,12 +242,13 @@ def test_unrequested_tool_call_is_rejected_without_execution():
         (RequestScope("ws_one", allowed_actions=frozenset({"run:read"})), 403),
     ],
 )
-def test_scope_checked_before_model_access(scope, status):
+@pytest.mark.parametrize("extra", [{}, {"refinement": REFINEMENT}])
+def test_scope_checked_before_model_access(scope, status, extra):
     def handler(_):
         pytest.fail("Unauthorized provider access")
 
     with client_for(handler, scope=scope) as client:
-        response = client.post(URL, json={"goal": "Make a plan"})
+        response = client.post(URL, json={"goal": "Make a plan", **extra})
     assert response.status_code == status
 
 
@@ -199,6 +269,8 @@ def test_preview_cannot_manufacture_a_plan():
         {"goal": "x", "model_override": "unknown"},
         {"goal": "x", "reasoning_effort": "ultra"},
         {"goal": "x", "steps": [{"title": "injected"}]},
+        {"goal": "x", "refinement": {"instruction": "Split"}},
+        {"goal": "x", "refinement": PLAN},
     ],
 )
 def test_invalid_request_does_not_call_provider(body):

@@ -86,6 +86,14 @@
 
 .interaction-card .agent-question-options:disabled input { cursor: default; }
 
+.question-answer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.question-answer-tools:empty { display: none; }
+
 .question-edit-answer {
   display: inline-flex;
   align-items: center;
@@ -101,6 +109,24 @@
 }
 
 .question-edit-answer:hover { color: var(--ink); }
+
+.question-quote-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--muted);
+  font: 400 13px/1.5 var(--font-ui);
+}
+.question-quote-status button {
+  border: 0;
+  padding: 4px;
+  min-height: 44px;
+  background: none;
+  color: var(--ultramarine);
+  font: inherit;
+  cursor: pointer;
+}
 
 .interaction-choice-mark {
   display: grid;
@@ -164,6 +190,7 @@
   outline: 2px solid var(--ultramarine);
   outline-offset: 2px;
 }
+.interaction-card textarea[data-response-field] { scroll-margin-block: 16px; }
 
 @media (max-width: 640px) {
   .interaction-card .agent-question-options label,
@@ -194,4 +221,35 @@
   .interaction-card .action-details-motion,
   .interaction-card .action-details-toggle svg,
   .interaction-card .agent-question-options label { transition: none; }
+}
+
+.action-confirmation-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.interaction-card .action-confirmation-top strong { margin: 0; }
+.interaction-card .action-confirmation-top + .action-confirmation-title { margin-block: 5px 2px; }
+.interaction-card .action-confirmation-heading > div > time {
+  display: block;
+  padding: 0;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.interaction-card .action-fields :is(dt, dd) { overflow-wrap: anywhere; }
+.interaction-card .change-request-toggle {
+  color: var(--ultramarine);
+  font-weight: 500;
+}
+.interaction-card .unsent-change { flex-basis: 100%; margin-top: 0; }
+.interaction-card .action-correction { border-color: var(--ultramarine); }
+.interaction-card .action-confirmation-actions { flex-wrap: wrap; }
+.interaction-card .action-confirmation-actions .button { max-width: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .interaction-card .task-reason-toggle { transition: color 160ms ease; }
+}
+@media (hover: hover) {
+  .interaction-card .task-reason-toggle:hover { color: var(--ink); }
 }

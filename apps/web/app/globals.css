@@ -467,7 +467,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color
 
 .context-canvas { width: auto; height: 100%; min-width: 0; min-height: 0; max-width: 520px; flex: 0 0 40%; display: flex; flex-direction: column; overflow: hidden; opacity: 1; transform: translateX(0); background: var(--surface); transition: flex-basis var(--motion-slow) var(--ease-spring), max-width var(--motion-slow) var(--ease-spring), opacity var(--motion-base) ease, transform var(--motion-slow) var(--ease-spring); }
 .canvas-closed .context-canvas { max-width: 0; flex-basis: 0; opacity: 0; transform: translateX(18px); pointer-events: none; }
-.canvas-header { height: 60px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 15px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(14px); }
+.canvas-header { container: canvas-header / inline-size; height: 60px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 15px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(14px); }
 .canvas-header > div { display: flex; align-items: center; }
 .canvas-actions { gap: 2px; }
 .canvas-tabs { min-width: 0; gap: 2px; align-self: stretch; overflow-x: auto; scrollbar-width: none; }
@@ -476,7 +476,22 @@ kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color
 .canvas-tabs button:active { transform: scale(.97); }
 .canvas-tabs button.active { color: var(--ink); font-weight: 650; }
 .canvas-tabs button.active::after { content: ""; position: absolute; left: 9px; right: 9px; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ultramarine); }
-.canvas-tabs button span { margin-left: 3px; padding: 1px 4px; border-radius: 4px; background: var(--panel-hover); font-size: 8px; }
+.canvas-tabs button span:not(.canvas-tab-label) { margin-left: 3px; padding: 1px 4px; border-radius: 4px; background: var(--panel-hover); font-size: 8px; }
+.canvas-tabs button { white-space: nowrap; }
+.canvas-tabs button > svg { display: none; }
+@media (max-width: 820px) {
+  .context-canvas .canvas-header { height: 48px; padding-inline: 5px; }
+  .canvas-header .canvas-close { width: 44px; height: 44px; }
+  .canvas-header .canvas-tabs button { height: 47px; min-width: 44px; font-size: 12px; }
+}
+@container canvas-header (max-width: 394px) {
+  .canvas-header .canvas-tabs { gap: 0; flex: 1; }
+  .canvas-header .canvas-tabs button { flex: 1 0 44px; display: grid; place-items: center; padding-inline: 3px; }
+  .canvas-header .canvas-tabs button.active { flex-basis: max-content; font-size: 13px; }
+  .canvas-tabs button:not(.active) > svg { display: block; }
+  .canvas-tabs button:not(.active) .canvas-tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .canvas-tabs button span:not(.canvas-tab-label) { display: none; }
+}
 .canvas-content { position: relative; flex: 1; min-height: 0; overflow: clip; }
 .canvas-panel { position: absolute; inset: 0; overflow: hidden auto; padding: 28px; opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(5px); transition: opacity 180ms ease, transform 220ms var(--ease-out), visibility 0s linear 220ms; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .canvas-panel.active { z-index: 1; opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0); transition-property: opacity, transform; transition-delay: 0s; }
@@ -778,7 +793,17 @@ pre.artifact-plain-content { padding: 14px; overflow: auto; border: 1px solid va
 .embed-events { display: flex; align-items: center; gap: 8px; margin: 0 clamp(25px, 3.5vw, 52px) 40px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }.embed-events > div { margin-right: auto; }.embed-events h2 { margin: 0; font-size: 10px; }.embed-events p { margin: 2px 0 0; color: var(--muted); font-size: 8px; }.embed-events code { padding: 5px 7px; border: 1px solid var(--line-soft); border-radius: 6px; color: var(--ultramarine); background: var(--surface-strong); font-size: 7.5px; }
 
 .toast { position: fixed; z-index: 120; right: 22px; bottom: max(22px, env(safe-area-inset-bottom)); max-width: min(28rem, calc(100vw - 44px)); padding: 10px 13px; border: 1px solid var(--line); border-radius: 9px; color: var(--surface-strong); background: var(--ink); box-shadow: var(--shadow); font-size: 13px; line-height: 1.5; animation: toast-in 180ms ease-out; }.toast-error { background: var(--danger); }
-@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+.studio-layout > .toast {
+  inset: max(8px, env(safe-area-inset-top)) auto auto 50%;
+  translate: -50% 0;
+  pointer-events: none;
+  width: max-content;
+  padding: 8px 14px;
+  border-radius: 12px;
+  animation-name: studio-toast-in;
+}
+@keyframes studio-toast-in { from { opacity: 0; transform: translateY(-5px); } }
+@media (prefers-reduced-motion: reduce) { .toast, .studio-layout > .toast { animation: none; } }
 .panel-empty { display: grid; justify-items: center; place-content: center; text-align: center; }.panel-empty h3 { margin: 10px 0 4px; font-family: var(--font-serif); font-size: 22px; font-weight: 400; }.panel-empty p { margin: 0; color: var(--muted); }
 
 /* Agent foundation: declarative Skills, Rules, preferences, and per-thread context. */

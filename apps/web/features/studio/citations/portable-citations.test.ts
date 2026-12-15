@@ -4,7 +4,9 @@ import type { ExecutionEvent } from "@alcuin/contracts";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { collectCitationSources } from "./citation-model.ts";
-import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, resolvePortableCitationMarkdown } from "./portable-citations.ts";
+import { reviewMarkers, reviewSelection } from "./citation-selection.ts";
+import { correctionPassage } from "../reply-correction-preview.ts";
+import { hasUnresolvedPortableCitations, portableCitationMarkdown, replyExcerptPreview, replyPickerSource, resolvePortableCitationMarkdown, stepReportPreview } from "./portable-citations.ts";
 
 function event(sequence: number, payload: Record<string, unknown>): ExecutionEvent {
   return { id: `citation-${sequence}`, type: "citation.created", run_id: "run-copy", sequence, timestamp: "2026-09-08T08:00:00Z", payload } as ExecutionEvent;
@@ -14,6 +16,58 @@ const webSources = collectCitationSources([
   event(1, { citation_id: "s1", locator: "https://example.com/reports/annual_(2026)#summary", label: "Annual report" }),
   event(2, { citation_id: "s2", locator: "https://example.com/second", label: "Second source" }),
 ]);
+
+test("a correction keeps the chosen occurrence through CRLF, emoji and citation label replacement", () => {
+  const before = "📚 周六两点 [[cite:s1]]\r\n周日";
+  const assistantText = before + "两点。";
+  const turn = {
+    id: "t", runId: "run-copy", hasSavedReply: true, status: "completed" as const, optimistic: false,
+    assistantText, input: "开场时间", attachments: [], createdAt: "2026-09-08T08:00:00Z",
+    events: [event(1, { citation_id: "s1", locator: "https://example.com/", label: "Schedule" })],
+  };
+  const start = [...before].length;
+  const selection = { start, end: start + 2, excerpt: "两点" };
+  assert.deepEqual(correctionPassage(turn, selection, true), {
+    before: "📚 周六两点 [1]\n周日", excerpt: "两点", after: "。",
+  });
+  const clipped = [..."📚 周六两点 [["].length;
+  assert.equal(correctionPassage(turn, { start: clipped, end: clipped + 4, excerpt: "cite" }, true), undefined);
+  assert.equal(correctionPassage(turn, { ...selection, excerpt: "四点" }, true), undefined);
+  assert.equal(correctionPassage({ ...turn, status: "cancelled" }, selection, true), undefined);
+  assert.equal(correctionPassage({ ...turn, inputOrigin: "task_instruction" }, selection, true), undefined);
+});
+
+test("step report previews show only cited titles in reading order, never private excerpts", () => {
+  const sources = [...webSources, { ...webSources[0], key: "answer", kind: "human_answer" as const, ids: ["s3"],
+    title: "Private prompt", snippet: "User answer", locator: "answer://private", url: null }];
+  const { markdown, cited } = stepReportPreview("**A** [[cite:s2]] [[cite:s3]] [[cite:s2]] `[[cite:s1]]` [[cite:missing]]", sources, true);
+  assert.deepEqual(cited, [
+    { title: "Second source", detail: "example.com", url: "https://example.com/second" },
+    { title: "已确认的回答", detail: "", url: null },
+  ]);
+  assert.equal(markdown, "**A** \\[1\\] \\[2\\] \\[1\\] `[[cite:s1]]` （来源无法核对）");
+});
+
+test("quote selection maps whole citation numbers to saved Unicode offsets across repeated text", () => {
+  const raw = "原🌙文\r\n甲[[cite:s2]]甲[[cite:s1]][[cite:s2]]";
+  const { text, offsets } = replyPickerSource(raw, webSources, true);
+  assert.equal(text, "原🌙文\n甲[2]甲[1][2]");
+  assert.equal(offsets.length, text.length + 1);
+  const first = text.indexOf("[2]");
+  const second = text.indexOf("甲", first);
+  assert.deepEqual(offsets.slice(first + 1, second), [-1, -1]);
+  assert.equal([...raw].slice(offsets[first], offsets[second]).join(""), "[[cite:s2]]");
+  assert.equal([...raw].slice(offsets[second], offsets[text.length]).join(""), "甲[[cite:s1]][[cite:s2]]");
+  assert.equal(offsets[2], -1);
+});
+
+test("the picker never numbers an unresolved reference or converts literal code samples", () => {
+  const literal = "`[[cite:s1]]` and \\[[cite:s1]]\n\n~~~\n[[cite:s2]]\n~~~";
+  const raw = "[[cite:missing]]\n\n" + literal;
+  assert.equal(replyPickerSource(raw, webSources, true).text, "[引用]\n\n" + literal);
+  assert.equal(replyPickerSource(raw, [], false).text, "[Citation]\n\n" + literal);
+  assert.equal(replyPickerSource(raw, [], false).offsets.at(-1), [...raw].length);
+});
 
 test("native markers become portable links without rewriting headings, lists, tables or surrounding formatting", () => {
   const input = "# Findings\n\n- **First** [[cite:s1]]\n- Second [[cite:s2]]\n\n| Item | Evidence |\n| --- | --- |\n| A | [[cite:s1]] |";
@@ -230,4 +284,68 @@ test("confirmed answers copy only the original number and a neutral source note"
 test("reply previews show readable prose without rebinding the old run’s source numbers", () => {
   assert.equal(replyExcerptPreview("**交接**\n\n确认时间。 [[cite:s1]]"), "交接 确认时间。");
   assert.equal(replyExcerptPreview("Show `[[cite:s1]]` in code."), "Show [[cite:s1]] in code.");
+});
+
+test("draft review maps citations on both sides of a quote without interpreting a clipped example", () => {
+  const before = "[[cite:s1]]\r\n```\n🌒见[[cite:s2]]\n";
+  const excerpt = "开放时间[[cite:s1]]";
+  const after = "参阅[[cite:s2]]。";
+  const start = [...before].length;
+  const end = start + [...excerpt].length;
+  const reference = { type: "message_reference" as const, thread_id: "t", thread_title: "Review", run_id: "run-copy",
+    role: "assistant" as const, created_at: "", start: start + 81, end: end + 81, excerpt };
+  const markers = [
+    { start: start - 12, end: start - 1, citation_id: "s2" },
+    { start: start + 4, end, citation_id: "s1" },
+    { start: end + 2, end: end + 13, citation_id: "s2" },
+  ];
+  const context = { before, after, reference, has_earlier: true, has_later: false, context_markers: markers,
+    citation_markers: [{ start: 4, end: 15, citation_id: "s1" }] };
+  assert.deepEqual(reviewMarkers(reference, context), markers);
+  assert.deepEqual(reviewMarkers(reference, { ...context, context_markers: undefined }), [markers[1]]);
+  assert.equal(reviewMarkers({ ...reference, excerpt: "错误时间[[cite:s1]]" }, context), null);
+  assert.equal(reviewMarkers(reference, { ...context, context_markers: [...markers].reverse() }), null);
+  const user = { ...reference, role: "user" as const };
+  assert.deepEqual(reviewMarkers(user, { ...context, reference: user }), []);
+  const sources = [
+    { ...event(0, { citation_id: "s1", locator: "https://other.example/" }), run_id: "another-reply" },
+    event(1, { citation_id: "s1", locator: "https://example.com/" }),
+    event(2, { citation_id: "s2", locator: "https://example.com/second" }),
+  ];
+  const selection = reviewSelection(context, markers, sources, true);
+  const { text, initialStart, initialEnd, offsets } = selection;
+  assert.equal(text, "[[cite:s1]]\n```\n🌒见[2]\n开放时间[1]参阅[2]。");
+  assert.equal(text.slice(initialStart, initialEnd), "开放时间[1]");
+  assert.deepEqual([offsets[initialStart], offsets[initialEnd]], [start, end]);
+  assert.equal(offsets[initialEnd - 1], -1);
+  assert.equal(selection.markers[1]?.source?.runId, "run-copy");
+  assert.ok(reviewSelection(context, markers, [], true).text.endsWith("开放时间[引用]参阅[引用]。"));
+});
+
+test("a partial legacy marker cannot silently widen a selection in the review editor", () => {
+  const text = "ab[[cite:s1]]ef";
+  for (const [start, end, visible] of [[0, 5, "ab"], [6, 14, "e"], [4, 7, ""]] as const) {
+    const reference = { type: "message_reference" as const, thread_id: "t", thread_title: "Review", run_id: "run-copy",
+      role: "assistant" as const, created_at: "", start, end, excerpt: text.slice(start, end) };
+    const context = { reference, before: text.slice(0, start), after: text.slice(end), has_earlier: false, has_later: false };
+    const result = reviewSelection(context, [{ start: 2, end: 13, citation_id: "s1" }], [], false);
+    assert.equal(result.splitMarker, true);
+    assert.equal(result.text.slice(result.initialStart, result.initialEnd), visible);
+  }
+});
+
+test("a quoted AI reply copies and previews as a private attribution even with conflicting source fields", () => {
+  const locator = "conversation://answer-quote/private%2Fthread/private-run/private-input";
+  const sources = [{ ...webSources[0], kind: "answer_quote" as const, locator,
+    title: "private title", publisher: "private publisher", snippet: "private excerpt",
+    url: "https://private.example", pageNumber: 7, retrievedAt: "private time", reused: true }];
+  const content = `[[cite:s1]] [private label](${locator}) [private label](alcuin-citation:s1)`;
+  assert.equal(portableCitationMarkdown(content, sources),
+    "(source 1) (source 1) (source 1)\n\n---\n\nSources\n\nSource 1: AI reply quoted with the answer");
+  assert.deepEqual(stepReportPreview(content, sources, true), {
+    markdown: "\\[1\\] \\[1\\] \\[1\\]",
+    cited: [{ title: "回答时引用的 AI 回复", detail: "", url: null }],
+  });
+  assert.equal(portableCitationMarkdown(`[private label](${locator}) ![private image](${locator})`, []),
+    "(unverified source) (unverified source)");
 });

@@ -9,6 +9,28 @@ import {
   taskEventFromCanonicalFrame,
 } from "./index.ts";
 
+test("checking a lost task receipt is read-only and replay is distinct from creation", async () => {
+  const submission_id = "acf3c793-803e-4024-b7e3-f9c7570d0684";
+  const payload = { goal: "Plan", submission_id };
+  let writes = 0;
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      if (init?.method === "POST") {
+        assert.deepEqual(JSON.parse(String(init.body)), payload);
+        return Response.json({ id: "task" }, { status: ++writes === 1 ? 201 : 200 });
+      }
+      assert.equal(String(url), `https://agents.example.test/v1/threads/thr%2Ftest/task-submissions/${submission_id}`);
+      assert.equal(init?.cache, "no-store");
+      return Response.json({ task_id: "task" });
+    },
+  });
+  assert.equal((await client.submitTask("thr/test", payload)).created, true);
+  assert.equal((await client.checkTaskSubmission("thr/test", submission_id)).task_id, "task");
+  assert.equal(writes, 1);
+  assert.deepEqual(await client.submitTask("thr/test", payload), { created: false, task: { id: "task" } });
+});
+
 test("ordinary chat sends a predecessor only for an explicit follow-up", async () => {
   const bodies: Record<string, unknown>[] = [];
   const client = createAlcuinClient({
@@ -21,10 +43,49 @@ test("ordinary chat sends a predecessor only for an explicit follow-up", async (
   await client.createRun("thread", "First question");
   await client.createRun("thread", "New direction", [], { followupToRunId: "previous" });
   await client.createRun("thread", "Revised question", [], { revisesRunId: "origin" });
+  await client.createRun("thread", "Compare those two", [], {
+    followupToRunId: "completed", followupDelivery: "after_reply",
+  });
   assert.equal("revises_run_id" in bodies[0]!, false);
   assert.deepEqual(bodies[2], { input: "Revised question", attachment_ids: [], revises_run_id: "origin" });
   assert.equal("followup_to_run_id" in bodies[0]!, false);
   assert.equal(bodies[1]!.followup_to_run_id, "previous");
+  assert.equal("followup_delivery" in bodies[0]!, false);
+  assert.equal("followup_delivery" in bodies[1]!, false);
+  assert.deepEqual(bodies[3], {
+    input: "Compare those two", attachment_ids: [], followup_to_run_id: "completed", followup_delivery: "after_reply",
+  });
+});
+
+test("reply corrections send the exact assistant range without copying unrelated source data", async () => {
+  const pointer = { thread_id: "thread", run_id: "r1", role: "assistant" as const, start: 6, end: 10, excerpt: "2 pm" };
+  const selection = { ...pointer, thread_title: "not for this request", type: "message_reference", citation_markers: [] };
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        input: "Sunday starts at 4 pm", attachment_ids: [], corrects_reply: pointer, model_override: "custom",
+      });
+      return Response.json({ id: "accepted" }, { status: 202 });
+    },
+  });
+  await client.createRun("thread", "Sunday starts at 4 pm", [], { correctsReply: selection, modelOverride: "custom" });
+});
+
+test("answer updates send just the original receipt pointer and the new answer", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "workspace",
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "accepted" }, { status: 202 });
+    },
+  });
+  const receipt = { run_id: "origin", event_id: "e1", input_id: "answer", question: "Private question" };
+  await client.createRun("thread", "Team leads", [], { updatesAnswer: receipt });
+  await client.createRun("thread", "What changed?");
+  assert.deepEqual(bodies[0], { input: "Team leads", attachment_ids: [], updates_answer: { run_id: "origin", event_id: "e1" } });
+  assert.equal("updates_answer" in bodies[1]!, false);
 });
 
 test("branching sends a reply boundary and stable request ID and reads scoped transcript pages", async () => {
@@ -68,19 +129,110 @@ test("getRun reads events after the supplied sequence and rejects invalid cursor
 
 test("listPendingRequests reads the current workspace index without caching", async () => {
   const { signal } = new AbortController();
+  const signals: RequestInit["signal"][] = [];
   const index = { total: 1, items: [{ thread_id: "thread_1", run_id: "run_1", kind: "question",
     request_id: "inp_1", requested_at: "2026-12-03T00:00:00Z" }] };
   const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_review",
     fetch: async (url, init) => {
       assert.equal(String(url), "https://agents.example.test/v1/pending-requests");
       assert.equal(init?.method ?? "GET", "GET");
-      assert.equal(init?.signal, signal);
+      signals.push(init?.signal);
       assert.equal(init?.cache, "no-store");
       assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
       return Response.json(index);
     },
   });
+  assert.deepEqual(await client.listPendingRequests(), index);
   assert.deepEqual(await client.listPendingRequests(signal), index);
+  assert.equal(signals[0], undefined);
+  assert.equal(signals[1], signal);
+});
+
+test("listPendingRequests encodes both cursor fields and preserves the workspace total", async () => {
+  const { signal } = new AbortController();
+  const after = { requested_at: "2026-12-03T08:00:00.123456+08:00", request_id: "inp/a+b&c=#" };
+  const urls: string[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test/", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
+      return Response.json({ total: 72, items: [] });
+    },
+  });
+  await client.listPendingRequests(signal, { limit: 1 });
+  await client.listPendingRequests(signal, { after });
+  assert.equal((await client.listPendingRequests(signal, { limit: 50, after })).total, 72);
+  for (const limit of [0, 51, 1.5, NaN]) {
+    await assert.rejects(client.listPendingRequests(signal, { limit }), RangeError);
+  }
+  const url = "https://agents.example.test/v1/pending-requests?";
+  const cursor = "after_at=2026-12-03T08%3A00%3A00.123456%2B08%3A00&after_id=inp%2Fa%2Bb%26c%3D%23";
+  assert.deepEqual(urls, [url + "limit=1", url + cursor, url + "limit=50&" + cursor]);
+});
+
+test("previewPendingRequest only reads the selected request and rejects a mismatched owner", async () => {
+  const { signal } = new AbortController();
+  const item = { thread_id: "thread_a", run_id: "run/1", kind: "question" as const, task_id: "task_1",
+    request_id: "inp?a#1", requested_at: "2026-12-03T00:00:00Z" };
+  const preview = { ...item, question: "Who will read this?" };
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test/", workspaceId: "ws_review",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/runs/run%2F1/pending-requests/inp%3Fa%231?kind=question");
+      assert.equal(init?.method ?? "GET", "GET");
+      assert.equal(init?.body, undefined);
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_review");
+      return Response.json(preview);
+    },
+  });
+  assert.deepEqual(await client.previewPendingRequest(item, signal), preview);
+  for (const other of [{ thread_id: "thread_b" }, { task_id: undefined }, { task_id: "task_b" }]) {
+    await assert.rejects(client.previewPendingRequest({ ...item, ...other }, signal), /does not match/);
+  }
+});
+
+test("listTaskActivity keeps the workspace, filter and opaque position on a fresh, cancellable read", async () => {
+  const { signal } = new AbortController();
+  const page = { open_count: 2, items: [], next_cursor: null };
+  const urls: string[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test/", workspaceId: "ws_plans",
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.method ?? "GET", "GET");
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_plans");
+      return Response.json(page);
+    },
+  });
+  assert.deepEqual(await client.listTaskActivity({ signal }), page);
+  await client.listTaskActivity({ scope: "finished", limit: 10, cursor: "a+b/==", signal });
+  assert.deepEqual(urls, [
+    "https://agents.example.test/v1/task-activity?scope=all&limit=20",
+    "https://agents.example.test/v1/task-activity?scope=finished&limit=10&cursor=a%2Bb%2F%3D%3D",
+  ]);
+});
+
+test("listTasks can request the current plan without fetching the thread's full history", async () => {
+  const { signal } = new AbortController();
+  const urls: string[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_plans",
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.signal, signal);
+      assert.equal(init?.cache, "no-store");
+      return Response.json([]);
+    },
+  });
+  await client.listTasks({ threadId: "thr_1", currentFirst: true, limit: 1, signal });
+  await client.listTasks({ threadId: "thr_1", signal });
+  assert.deepEqual(urls, [
+    "https://agents.example.test/v1/tasks?thread_id=thr_1&current_first=true&limit=1",
+    "https://agents.example.test/v1/tasks?thread_id=thr_1",
+  ]);
 });
 
 test("listRuns reads workspace records and forwards cancellation", async () => {
@@ -207,9 +359,32 @@ test("question answers preserve workspace scope and both compact question frames
   assert.equal(calls[0].url, "https://agents.example.test/v1/runs/run%2F1/inputs/input%2F1");
   assert.equal(new Headers(calls[0].init?.headers).get("X-Alcuin-Workspace"), "ws_review");
   assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { answer: "Engineering", skip: false });
+  const pointer = { thread_id: "visit", run_id: "hours", role: "assistant" as const, start: 2, end: 7, excerpt: "10 am" };
+  const snapshot = { ...pointer, thread_title: "Private draft", citation_markers: [], created_at: "yesterday" };
+  await client.answerInput("run/1", "input/1", "Registered members", false, snapshot);
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), {
+    answer: "Registered members", skip: false, step_reference: pointer,
+  });
+  assert.throws(() => client.answerInput("run/1", "input/1", "", true, pointer));
+  assert.throws(() => client.answerInput("run/1", "input/1", "Yes", false, { ...pointer, role: "user" }));
+  assert.equal(calls.length, 2);
+  await client.answerInput("run/1", "input/1", "Guests", false, { reply: snapshot });
+  assert.deepEqual(JSON.parse(String(calls[2].init?.body)), {
+    answer: "Guests", skip: false, reply_reference: pointer,
+  });
+  assert.throws(() => client.answerInput("run/1", "input/1", "", true, { reply: snapshot }));
+  assert.throws(() => client.answerInput("run/1", "input/1", " ", false, { reply: snapshot }));
+  assert.throws(() => client.answerInput("run/1", "input/1", "Yes", false, { reply: { ...pointer, role: "user" } }));
+  const controller = new AbortController();
+  await client.getAnswerReplyReference("run/1", "input/1", controller.signal);
+  assert.equal(calls[3].url, calls[0].url + "/reply-reference");
+  assert.equal(calls[3].init?.cache, "no-store");
+  assert.equal(calls[3].init?.signal, controller.signal);
+  assert.equal(new Headers(calls[3].init?.headers).get("X-Alcuin-Workspace"), "ws_review");
   const common = { eventId: "e1", runId: "r1", sequence: 2, timestamp: "2026-09-22T00:00:00Z", input_id: "inp1" };
   const question = executionEventFromChatFrame({ ...common, type: "input-required", question: "Audience?", options: ["Engineering"] });
-  const answer = executionEventFromChatFrame({ ...common, type: "input-answered", answer: "Engineering", skip: false });
+  const answer = executionEventFromChatFrame({ ...common, type: "input-answered", answer: "Engineering", skip: false, has_reply_reference: true });
+  assert.equal(answer?.payload.has_reply_reference, true);
   assert.equal(question?.type, "input.required");
   assert.equal(answer?.type, "input.answered");
   assert.equal(answer?.payload.input_id, "inp1");
@@ -225,6 +400,10 @@ test("approval notes and compact decision/receipt frames preserve exact call ide
   } });
   await client.decideApproval("run1", "apr1", "denied", "  Wrong target  ");
   assert.deepEqual(sent, { decision: "denied", note: "Wrong target" });
+  await client.decideApproval("run1", "apr1", "denied", " Wrong target ", "  Use the second item.  ");
+  assert.deepEqual(sent, { decision: "denied", note: "Wrong target", correction: "Use the second item." });
+  assert.throws(() => client.decideApproval("run1", "apr1", "approved", undefined, "Try again"));
+  assert.throws(() => client.decideApproval("run1", "apr1", "denied", undefined, "  "));
   const common = { eventId: "evt1", runId: "run1", sequence: 4, timestamp: "2026-09-22T00:00:00Z" };
   const decision = executionEventFromChatFrame({ ...common, type: "approval-decided", approval_id: "apr1", call_id: "call1", decision: "denied", note: "Wrong target" });
   assert.equal(decision?.type, "approval.decided");
@@ -1178,6 +1357,57 @@ test("message search sends literal text in a private workspace-scoped request", 
   await client.searchMessages(query, signal, { threadId: "" });
 });
 
+test("saved passages send just the pointer, keep filters private and remove only the bookmark", async () => {
+  const signal = new AbortController().signal;
+  const pointer = { thread_id: "thread", run_id: "run", role: "assistant" as const, start: 5, end: 7 };
+  const passage = { ...pointer, id: "id/x", excerpt: "🌱叶", thread_title: "Plants",
+    created_at: "2026-12-01T08:30:00Z", saved_at: "2026-12-02T08:30:00Z" };
+  const calls: unknown[] = [];
+  const client = createAlcuinClient({
+    baseUrl: "https://agents.example.test", workspaceId: "ws_saved",
+    fetch: async (url, init) => {
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws_saved");
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.signal, signal);
+      const path = String(url).slice("https://agents.example.test".length);
+      calls.push([init.method, path, init.body && JSON.parse(String(init.body))]);
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json(path.endsWith("/search") ? { items: [passage], next_cursor: null } : passage);
+    },
+  });
+  assert.deepEqual(await client.savePassage(passage, signal), passage);
+  assert.deepEqual((await client.searchSavedPassages("", signal)).items, [passage]);
+  await client.searchSavedPassages("🌱叶", signal, "before+opaque");
+  await client.removeSavedPassage(passage.id, signal);
+  await assert.rejects(client.removeSavedPassage("..", signal), TypeError);
+  assert.deepEqual(calls, [
+    ["POST", "/v1/saved-passages", pointer],
+    ["POST", "/v1/saved-passages/search", { query: "" }],
+    ["POST", "/v1/saved-passages/search", { query: "🌱叶", before: "before+opaque" }],
+    ["DELETE", "/v1/saved-passages/id%2Fx", undefined],
+  ]);
+});
+
+test("checking for corrections sends only the original passage pointer", async () => {
+  const pointer = { thread_id: "a", run_id: "b", role: "assistant" as const, start: 7, end: 10 };
+  const reference = { ...pointer, type: "message_reference", excerpt: "🚀选中", thread_title: "Archive", created_at: "2026-12-02T05:00:00Z" };
+  const lookup = { reference, corrections: [{ run_id: "c", start: 8, end: 10, created_at: "2026-12-02T05:03:00Z", instruction: "调整" }] };
+  const signal = new AbortController().signal;
+  const client = createAlcuinClient({ baseUrl: "https://agents.example.test", workspaceId: "ws_quote",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://agents.example.test/v1/search/messages/corrections");
+      assert.equal(init?.method, "POST");
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init?.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "ws_quote");
+      assert.deepEqual(JSON.parse(String(init.body)), pointer);
+      return Response.json(lookup);
+    },
+  });
+  const draft = { ...reference, workspace_id: "other", corrections: lookup.corrections };
+  assert.deepEqual(await client.listMessageCorrections(draft, signal), lookup);
+});
+
 test("message preview and createRun send only ordered source pointers", async () => {
   const pointer = { thread_id: "thr/source", run_id: "run-one", role: "assistant" as const, start: 7, end: 10 };
   const second = { ...pointer, run_id: "run-two", role: "user" as const };
@@ -1263,6 +1493,20 @@ test("compact chat reconstructs the bounded operator web lookup receipt", () => 
   assert.deepEqual(ordinary?.payload, { tool: "web.search", status: "succeeded", result_summary: "summary" });
 });
 
+test("historical task reads use the current workspace and can be cancelled on return", async () => {
+  const { signal } = new AbortController();
+  const client = createAlcuinClient({
+    baseUrl: "https://alcuin.test", workspaceId: "ws1",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/tasks/task%2F1");
+      assert.equal(new Headers(init?.headers).get("X-Alcuin-Workspace"), "ws1");
+      assert.equal(init?.signal, signal);
+      return Response.json({ id: "task/1" });
+    },
+  });
+  assert.equal((await client.getTask("task/1", signal)).id, "task/1");
+});
+
 test("a complete step reply loads only its saved output and preserves exact Unicode text", async () => {
   const signal = new AbortController().signal;
   const reply = { thread_id: "thread/1", run_id: "r#1", message_id: "msg", text: "  🌍\r\n**原文**  " };
@@ -1299,6 +1543,62 @@ test("reply downloads preserve bytes and handle UTF-8 filenames without acceptin
   for (header of ["", "attachment; filename*=UTF-8''..%2Ffoo.md", 'attachment; filename="script.html"', "attachment; filename*=UTF-8''bad%ZZ.md"]) {
     assert.equal((await download()).filename, "Alcuin 回复.md");
   }
+});
+
+test("task downloads send only selected identities and ignore unsafe download names", async () => {
+  const { signal } = new AbortController();
+  const request = { title: "开放时间", plan_id: "plan1", locale: "zh" as const, format: "md" as const,
+    steps: [{ step_id: "s3", run_id: "r3" }, { step_id: "s5", run_id: "r5" }] };
+  let content = new Response("原文", { headers: { "Content-Type": "text/markdown; charset=utf-8",
+    "Content-Disposition": "attachment; filename*=UTF-8''..%2Fhidden.md" } });
+  const client = createAlcuinClient({ baseUrl: "https://alcuin.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://alcuin.test/v1/tasks/task%2F%231/result/download");
+      assert.equal(init?.method, "POST");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "workspace");
+      assert.deepEqual(JSON.parse(String(init.body)), request);
+      return content;
+    },
+  });
+  const draft = { ...request, goal: "private goal", steps: request.steps.map(step => ({ ...step, answer: "private" })) };
+  const save = () => client.downloadTaskReport("task/#1", draft, signal);
+  const { blob, filename } = await save();
+  assert.equal(filename, "任务结果.md");
+  assert.equal(await blob.text(), "原文");
+  content = Response.json({ detail: "Step unavailable" }, { status: 409 });
+  await assert.rejects(save(), e => e instanceof AlcuinApiError && e.status === 409);
+  content = new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
+  await assert.rejects(save(), /Invalid task document/);
+});
+
+test("a report previews decisions on demand and sends only the selected receipt keys", async () => {
+  const { signal } = new AbortController();
+  const receipt = { key: "a".repeat(64), step_id: "step", run_id: "run", status: "answered",
+    prompt: "Which date?", answer: "Friday", at: null };
+  const request = { title: "Schedule", plan_id: "plan/#", locale: "en" as const, format: "md" as const,
+    steps: [{ step_id: "step", run_id: "run" }] };
+  const bodies: unknown[] = [];
+  const client = createAlcuinClient({ baseUrl: "https://alcuin.test", workspaceId: "workspace",
+    fetch: async (url, init) => {
+      assert.equal(init?.cache, "no-store");
+      assert.equal(init.signal, signal);
+      assert.equal(new Headers(init.headers).get("X-Alcuin-Workspace"), "workspace");
+      if (init.method === "POST") {
+        assert.equal(String(url), "https://alcuin.test/v1/tasks/t%2F1/result/download");
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response("Schedule", { headers: { "Content-Type": "text/markdown" } });
+      }
+      assert.equal(String(url), "https://alcuin.test/v1/tasks/t%2F1/result/receipts?plan_id=plan%2F%23");
+      return Response.json([receipt]);
+    },
+  });
+  assert.deepEqual(await client.getTaskReportReceipts("t/1", "plan/#", signal), [receipt]);
+  const draft = { ...request, receipts: [receipt], receipt_keys: [receipt.key] };
+  await client.downloadTaskReport("t/1", draft, signal);
+  await client.downloadTaskReport("t/1", { ...draft, receipt_keys: [] }, signal);
+  assert.deepEqual(bodies, [{ ...request, receipt_keys: [receipt.key] }, request]);
 });
 
 test("unavailable saved replies surface the API error without offering an error document", async () => {

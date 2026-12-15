@@ -1,5 +1,5 @@
 .dialog {
-  position: fixed; inset: 0; width: min(580px, calc(100vw - 28px)); max-width: none;
+  position: fixed; inset: 0; width: min(580px, calc(100vw - 28px)); max-width: none; max-height: none; overflow: clip;
   margin: min(14dvh, 110px) auto auto; padding: 0; color: var(--ink);
   background: var(--surface-strong); border: 1px solid var(--line); border-radius: 15px;
   box-shadow: 0 22px 75px rgb(0 0 0 / 22%);
@@ -56,7 +56,57 @@
 .selection strong, .result { user-select: none; }
 @media (pointer: coarse) { .result > span { font-size: 14px; } }
 
-.scopes { display: flex; gap: 4px; padding: 6px 13px; border-bottom: 1px solid var(--line-soft); }
-.scopes button { padding: 5px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
-.scopes button[aria-pressed="true"] { background: var(--panel); color: var(--ink); font-weight: 600; }
-@media (pointer: coarse) { .scopes button { min-height: 44px; } }
+.controls { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; justify-content: space-between; padding: 5px 10px; border-bottom: 1px solid var(--line-soft); }
+.controls .retry { margin-inline-start: auto; background: transparent; border-color: transparent; color: var(--ultramarine); }
+.scopes { display: flex; gap: 3px; align-items: center; flex-wrap: wrap; }
+.scopes button, .controls .retry { min-height: 32px; padding: 4px 9px; border: 0; border-radius: 8px; font: 500 13px/1.35 var(--font-ui); }
+.scopes button { display: inline-flex; gap: 5px; align-items: center; background: transparent; color: var(--muted); }
+.scopes button[aria-pressed="true"] { background: var(--panel); color: var(--ink); }
+.scopes button[aria-pressed="true"] svg { fill: currentColor; color: var(--ultramarine); }
+.savedRow { position: relative; }
+.savedRow .result { padding-block: 12px; align-items: flex-start; }
+.savedRow .result:has(+ .remove) { padding-inline: 14px 46px; }
+.savedRow .result > svg { margin-top: 1px; }
+.savedRow .result > span { gap: 5px; font-size: 14px; }
+.savedRow .result small { font-size: 12px; line-height: 1.5; }
+.savedRow .result > span > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.savedRow .result[aria-selected="true"] > svg { color: var(--ultramarine); }
+.remove, .more, .undo button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; background: transparent; border: 0; border-radius: 8px; color: var(--ultramarine); font: 500 13px/1.4 var(--font-ui); }
+.remove { position: absolute; inset: 50% 6px auto auto; transform: translateY(-50%); width: 34px; height: 34px; color: var(--muted); }
+.remove:disabled, .more:disabled { opacity: .6; }
+.more { width: 100%; margin-top: 6px; }
+.undo { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 6px 16px; color: var(--ink); background: var(--surface); border-top: 1px solid var(--line-soft); font-size: 13px; }
+.undo button { padding: 4px 9px; }
+@media (hover: hover) {
+  .scopes button:hover, .controls .retry:hover, .undo button:hover, .more:hover { background: var(--panel-hover); }
+  .remove:hover { color: var(--ink); background: var(--line-soft); }
+}
+@media (pointer: coarse) {
+  .scopes button, .controls .retry, .remove, .more, .undo button { min-height: 44px; }
+  .remove { width: 44px; right: 0; }
+}
+@media (max-width: 470px) {
+  .controls { gap: 0 4px; padding: 2px 7px; }
+  .scopes { gap: 0; }
+  .scopes button, .controls .retry { font-size: 12px; padding-inline: 6px; }
+  .field { padding-block: 3px; }
+  .selection { padding: 5px 13px; gap: 3px; }
+  .selection small { font-size: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .controls button, .remove, .more, .undo button { transition: background-color 160ms, color 160ms, opacity 160ms; }
+  .scopes button svg { transition: color 160ms, fill 160ms; }
+  .savedRow, .selection, .undo { animation: saved-in 170ms var(--ease-out); }
+  .spin { animation: saved-spin 900ms linear infinite; }
+  @keyframes saved-in { from { opacity: 0; transform: translateY(4px); } }
+  @keyframes saved-spin { to { transform: rotate(1turn); } }
+}
+.savedRow .result[aria-selected="true"]:not(:has(+ .remove)) > span > span { display: block; white-space: pre-line; }
+.savedRow .result small > span:first-child { margin-inline-end: auto; }
+.savedRow .result .cited { flex: none; color: var(--secondary-text); }
+.scroll[data-loading-saved] { height: min(135px, 22dvh); }
+.dialog[data-short] .panel { max-height: calc(var(--search-viewport) - 24px); overflow-y: auto; }
+.dialog[data-short] { margin-top: 10px; }
+.dialog[data-short] .scroll { flex: 0 0 auto; }
+.dialog[data-short] .field { position: sticky; top: 0; z-index: 1; background: var(--surface-strong); }
+.dialog[data-short] footer { display: none; }

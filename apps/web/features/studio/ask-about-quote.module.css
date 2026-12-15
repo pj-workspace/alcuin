@@ -1,0 +1,22 @@
+button.ask {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 34px; padding-inline: 10px; border: 0; border-radius: 9px;
+  background: var(--ultramarine-soft); color: var(--ultramarine); font: inherit;
+  font-size: 13px; font-weight: 530; white-space: nowrap; cursor: pointer;
+}
+button.ask[aria-busy="true"] { cursor: progress; }
+button.ask[data-added] { background: transparent; color: var(--muted); }
+button.ask:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.error { order: 1; flex-basis: 100%; color: var(--warning); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  button.ask:hover { background: color-mix(in srgb, var(--ultramarine) 15%, transparent); }
+}
+@media (pointer: coarse), (max-width: 820px) {
+  button.ask { min-height: 44px; font-size: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  button.ask { transition: background-color 160ms ease, color 160ms ease, transform 160ms var(--ease-out); }
+  button.ask:active { transform: scale(.97); }
+  button.ask[aria-busy="true"] svg { animation: verifying .85s linear infinite; }
+  @keyframes verifying { to { transform: rotate(360deg); } }
+}

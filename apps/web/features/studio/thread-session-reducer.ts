@@ -1,4 +1,5 @@
 import type {
+  AnswerUpdateMessagePart,
   ArtifactReferenceMessagePart,
   AttachmentPassageMessagePart,
   MessageReferencePart,
@@ -30,17 +31,25 @@ export type ConversationTurn = {
   id: string;
   runId: string | null;
   followupToRunId?: string;
+  followupDelivery?: "after_reply";
   canReviseQuestion?: boolean;
   canBranch?: boolean;
   questionRevision?: { runId: string; excerpt?: string };
+  replyCorrectionRunId?: string;
+  answerUpdate?: AnswerUpdateMessagePart;
   webQuery?: string;
   input: string;
+  /** The exact sent text, verified against the accepted Run or its saved user message. */
+  confirmedInput?: string;
   attachments: ConversationAttachment[];
   artifactReferences?: ArtifactReferenceMessagePart[];
   passageReference?: AttachmentPassageMessagePart;
   messageReferences?: MessageReferencePart[];
+  hasSavedMessageReferences?: boolean;
+  taskStep?: ThreadMessage["task_step"];
   citationReferences?: CitationReferenceMessagePart[];
   hasSavedReply?: boolean;
+  inputOrigin?: "requested_tool" | "embed" | "task_instruction";
   assistantText: string;
   events: ExecutionEvent[];
   status: RunStatus | "submitting";
@@ -74,6 +83,7 @@ export type ThreadSessionAction =
   | { type: "hydrate.completed"; detail: ThreadDetailShape; latestRunEvents?: ExecutionEvent[]; latestRunStatus?: RunStatus; latestRunId?: string }
   | { type: "hydrate.failed"; message: string }
   | { type: "turn.submitted"; turn: ConversationTurn }
+  | { type: "answer.sending" | "answer.rejected" }
   | { type: "thread.created"; thread: Thread }
   | { type: "run.created"; optimisticId: string; run: Run }
   | { type: "references.hydrated"; threadId: string; runId: string; message: ThreadMessage }
@@ -141,6 +151,10 @@ export function threadSessionReducer(
     }
     case "hydrate.failed":
       return { ...state, phase: state.activeRunId ? state.phase : "error", error: action.message };
+    case "answer.sending":
+      return { ...state, phase: "submitting" };
+    case "answer.rejected":
+      return { ...state, phase: state.error ? "error" : "idle" };
     case "turn.submitted":
       return {
         ...state,
@@ -154,9 +168,12 @@ export function threadSessionReducer(
       return { ...state, thread: action.thread };
     case "references.hydrated": {
       if (state.thread?.id !== action.threadId || action.message.thread_id !== action.threadId
+        || action.message.workspace_id !== state.thread.workspace_id
         || action.message.run_id !== action.runId || action.message.role !== "user") return state;
+      const references = referencesFromMessage(action.message);
       return { ...state, turns: state.turns.map((turn) => turn.runId === action.runId
-        ? { ...turn, ...referencesFromMessage(action.message) } : turn) };
+        ? { ...turn, ...references, hasSavedMessageReferences: action.message.status === "completed" &&
+          references.messageReferences.length > 0 } : turn) };
     }
     case "run.created":
       return {
@@ -165,6 +182,9 @@ export function threadSessionReducer(
           ...turn,
           id: action.run.id,
           runId: action.run.id,
+          confirmedInput: state.thread && action.run.thread_id === state.thread.id
+            && action.run.workspace_id === state.thread.workspace_id && action.run.input_message_id
+            && action.run.input === turn.input && turn.input.trim() ? turn.input : undefined,
           status: action.run.status,
         } : turn),
         phase: "streaming",
@@ -306,6 +326,12 @@ export function turnsFromThreadDetail(
     citations.push(event);
     citationsByRun.set(event.run_id, citations);
   }
+  for (const event of detail.correction_context_events ?? []) {
+    if (event.type !== "context.assembled" || !knownRunIds.has(event.run_id)) continue;
+    const records = citationsByRun.get(event.run_id) ?? [];
+    records.push(event);
+    citationsByRun.set(event.run_id, records);
+  }
   for (const event of detail.approval_events ?? []) {
     if (!["approval.required", "approval.decided", "tool.completed"].includes(event.type) || !knownRunIds.has(event.run_id)) continue;
     const records = citationsByRun.get(event.run_id) ?? [];
@@ -338,12 +364,31 @@ export function turnsFromThreadDetail(
       ?? [...runMessages].reverse().find((message) => message.role === "assistant");
     const failure = run.status === "failed" ? failureByRun.get(run.id) : undefined;
     const receipts = citationsByRun.get(run.id) ?? [];
-    return turnFromMessages(
+    const turn = turnFromMessages(
       run,
       userMessage,
       assistantMessage,
       mergeRunEvents(run.id, failure ? [...receipts, failure] : receipts, run.id === latestRunId ? latestRunEvents : []),
     );
+    // Settling a Run does not prove that a local draft matches its persisted input.
+    if (userMessage?.role === "user" && userMessage.status === "completed"
+      && userMessage.id === inputMessageId && userMessage.run_id === run.id
+      && userMessage.workspace_id === detail.thread.workspace_id && run.workspace_id === detail.thread.workspace_id
+      && userMessage.thread_id === detail.thread.id && run.thread_id === detail.thread.id) {
+      if (turn.messageReferences?.length) turn.hasSavedMessageReferences = true;
+      const text = textFromMessage(userMessage);
+      if (text.trim()) turn.confirmedInput = text;
+    }
+    // A task origin belongs to the canonical assistant output, never to its input
+    // or to a citation from another conversation.
+    if (assistantMessage?.task_step && assistantMessage.role === "assistant" &&
+        assistantMessage.status === "completed" && run.status === "completed" &&
+        assistantMessage.run_id === run.id && assistantMessage.id === outputMessageId &&
+        assistantMessage.workspace_id === detail.thread.workspace_id && run.workspace_id === detail.thread.workspace_id &&
+        assistantMessage.thread_id === detail.thread.id && run.thread_id === detail.thread.id) {
+      turn.taskStep = assistantMessage.task_step;
+    }
+    return turn;
   });
 
   for (const [runId, runMessages] of messagesByRun) {
@@ -431,12 +476,25 @@ function referencesFromMessage(message: ThreadMessageShape | undefined) {
     .map((part) => ({ ...part }));
   const passage = parts.find((part) => part.type === "attachment_passage");
   const revision = parts.find(part => part.type === "question_revision");
+  const updates = parts.filter(part => part.type === "answer_update");
+  const corrections = parts.filter(part => part.type === "reply_correction");
+  const messages = parts.filter(part => part.type === "message_reference");
+  const [selection] = messages;
+  const followup = parts.find(part => part.type === "followup");
+  const origin = parts.find(part => part.type === "task_instruction" || (part.type === "text" && part.source));
   return {
+    inputOrigin: origin?.type === "text" ? origin.source : origin?.type === "task_instruction" ? origin.type : undefined,
+    answerUpdate: updates.length === 1 ? updates[0] : undefined,
     questionRevision: revision && { runId: revision.run_id, excerpt: revision.excerpt },
     webQuery: parts.find(part => part.type === "web_query")?.query,
-    followupToRunId: parts.find(part => part.type === "followup")?.run_id,
+    followupToRunId: followup?.run_id,
+    followupDelivery: followup?.delivery,
     artifactReferences,
-    messageReferences: parts.filter(part => part.type === "message_reference"),
+    messageReferences: messages,
+    replyCorrectionRunId: !origin && !revision && !followup && !updates.length &&
+      corrections.length === 1 && messages.length === 1 && selection.role === "assistant" &&
+      selection.thread_id === message?.thread_id && selection.run_id !== message.run_id &&
+      corrections[0].run_id === selection.run_id ? selection.run_id : undefined,
     passageReference: passage && { ...passage },
     citationReferences: parts.filter(part => part.type === "citation_reference"),
   };

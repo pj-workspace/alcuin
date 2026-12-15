@@ -1,27 +1,38 @@
 "use client";
 
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
-import { ArrowRight, FilePenLine, ListChecks, RotateCcw, X } from "lucide-react";
+import { Bookmark, Check, FilePenLine, ListChecks, RotateCcw, Sparkles, X } from "lucide-react";
 
 import { useI18n } from "@/shared/lib/i18n";
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
 import { TaskPlanEditor } from "./task-plan-editor";
+import { AppliedRequest, PlanRefinement } from "./plan-refinement";
 import type { TaskProposalController } from "./use-task-proposal";
 import "./task-proposal.css";
 
 gsap.registerPlugin(useGSAP);
 
-export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onConfirm }: {
+export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onConfirm, onClose, onPark }: {
   proposal: TaskProposalController;
   confirming: boolean;
   confirmDisabled: boolean;
   onConfirm: () => void;
+  onClose: () => void;
+  onPark: () => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const root = useRef<HTMLElement>(null);
+  const refine = useRef<HTMLButtonElement>(null);
+  const refining = Boolean(proposal.refinement);
+  const { persistence } = proposal.recovery;
+  const previous = useRef(refining);
+  useLayoutEffect(() => {
+    if (previous.current && !refining) refine.current?.focus({ preventScroll: true });
+    previous.current = refining;
+  }, [refining]);
   useGSAP(() => {
     const media = gsap.matchMedia();
     media.add("(prefers-reduced-motion: no-preference)", () => {
@@ -34,31 +45,49 @@ export function TaskProposalPanel({ proposal, confirming, confirmDisabled, onCon
     <section className="task-proposal" ref={root} aria-label={zh ? "任务计划预览" : "Task plan preview"}>
       <header className="proposal-heading">
         <span className="proposal-symbol"><ListChecks size={18} /></span>
-        <div><small>{zh ? "从目标到行动" : "FROM INTENT TO ACTION"}</small><h2>{zh ? "先把计划想清楚" : "A plan before action"}</h2></div>
-        <button className="icon-button quiet" disabled={confirming} onClick={proposal.cancel} aria-label={zh ? "关闭计划" : "Close plan"}><X size={16} /></button>
+        <div>
+          <h2>{zh ? "任务计划" : "Task plan"}</h2>
+          <small>{zh ? "确认后才会执行" : "Starts only after confirmation"}</small>
+        </div>
+        {proposal.draft && !refining && (
+          <button className="proposal-refine" ref={refine} disabled={confirming || !proposal.canRefine} onClick={() => proposal.editRequest()}>
+            <Sparkles size={15} />{zh ? "请 AI 调整" : "Refine plan"}
+          </button>
+        )}
+        <button className="icon-button quiet" disabled={confirming} onClick={onClose} aria-label={zh ? "关闭计划" : "Close plan"}><X size={16} /></button>
       </header>
+      {proposal.draft && <div className="proposal-storage">
+        <span data-storage={persistence}>
+          {persistence === "session" ? <><Check size={14} />{zh ? "草稿已存至此标签页" : "Draft saved in this tab"}</>
+            : persistence === "memory" ? (zh ? "仅本页保留，刷新会丢失" : "Kept in memory until reload")
+            : (zh ? "正在保存…" : "Saving…")}
+        </span>
+        <button type="button" onClick={onPark} disabled={confirming || !proposal.recovery.key}>
+          <Bookmark size={14} />{zh ? "稍后继续" : "Save for later"}
+        </button>
+      </div>}
       {proposal.phase === "generating" ? (
-        <div className="proposal-generating" role="status">
+        <div className="proposal-generating proposal-scroll" role="status">
           <AgentPresenceOrb state="breathing" active size={38} />
           <h3>{zh ? "正在拆解你的目标…" : "Working out the steps…"}</h3>
-          <p>{zh ? "结合当前 Agent 的能力，准备可调整的执行计划。" : "Preparing an editable plan around this Agent’s capabilities."}</p>
           <blockquote>{proposal.goal}</blockquote>
           <div className="proposal-skeleton" aria-hidden="true"><i /><i /><i /></div>
-          <button className="button secondary" onClick={proposal.cancel}>{zh ? "取消生成" : "Cancel generation"}</button>
+          <button className="button secondary" onClick={onClose}>{zh ? "取消生成" : "Cancel generation"}</button>
         </div>
       ) : proposal.phase === "error" ? (
-        <div className="proposal-error" role="alert">
+        <div className="proposal-error proposal-scroll" role="alert">
           <h3>{zh ? "这次没能生成计划" : "Couldn’t prepare this plan"}</h3>
           <p>{zh ? "可以重试，或自行写下步骤后执行。" : "Try again, or write the steps yourself."}</p>
           <details><summary>{zh ? "查看原因" : "Details"}</summary><p>{proposal.error}</p></details>
           <div><button className="button secondary" onClick={() => void proposal.generate(proposal.goal, proposal.profile)}><RotateCcw size={14} />{zh ? "重试" : "Retry"}</button><button className="button secondary" onClick={proposal.writeManually}><FilePenLine size={14} />{zh ? "手动写计划" : "Write a plan"}</button></div>
         </div>
-      ) : proposal.draft ? (
-        <>
-          <div className="proposal-note"><span>{zh ? "尚未执行 · 确认后逐步开始" : "Not started · Runs after your confirmation"}</span><p>{zh ? "可以修改步骤、调整顺序，或删去不需要的部分。" : "Edit, reorder, or remove steps to make the plan yours."}</p></div>
-          <TaskPlanEditor proposal draft={proposal.draft} maxSteps={8} busy={confirming} submitDisabled={confirmDisabled} onChange={proposal.changeDraft} onSave={onConfirm} onCancel={proposal.cancel} submitLabel={zh ? "确认并执行" : "Confirm & run"} />
-          <footer className="proposal-footnote"><ArrowRight size={12} /><span>{proposal.model ? (zh ? "AI 生成草案，执行沿用此次模型设置" : "AI draft · Uses the same model settings to execute") : (zh ? "手动计划" : "Manual plan")}</span></footer>
-        </>
+      ) : refining ? <PlanRefinement proposal={proposal} /> : proposal.draft ? (
+        <TaskPlanEditor proposal draft={proposal.draft} maxSteps={8} busy={confirming}
+          returningFromReview={Boolean(proposal.undo)}
+          toolbar={<AppliedRequest proposal={proposal} confirming={confirming} />}
+          onPreview={proposal.requestText?.trim() ? proposal.previewChanges : undefined}
+          submitDisabled={confirmDisabled} onChange={proposal.changeDraft} onSave={onConfirm}
+          onCancel={() => { proposal.recovery.clear(); onClose(); }} submitLabel={zh ? "确认并执行" : "Confirm & run"} />
       ) : null}
     </section>
   );

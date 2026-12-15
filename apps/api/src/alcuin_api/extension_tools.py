@@ -75,6 +75,7 @@ class ExtensionToolService:
             for tool in manifest.contributions.tools:
                 raw_name = str(tool.get("name") or "").strip()
                 input_schema = tool.get("input_schema")
+                labels = tool.get("approval_labels")
                 if not raw_name or not isinstance(input_schema, dict):
                     continue
                 definitions.append(
@@ -90,6 +91,7 @@ class ExtensionToolService:
                         input_schema=input_schema,
                         handler=self._handler(extension["id"], manifest.id, raw_name),
                         mutating=bool(tool.get("mutating")),
+                        approval_labels=labels if isinstance(labels, dict) else None,
                         timeout_seconds=self._bounded_number(
                             tool.get("timeout_seconds"),
                             default=15.0,

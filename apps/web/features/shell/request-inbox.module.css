@@ -1,0 +1,108 @@
+.inbox {
+  --inset: 20px;
+  display: flex;
+  flex-direction: column;
+  height: min(565px, 82dvh);
+  padding-bottom: max(9px, env(safe-area-inset-bottom));
+  font: 400 14px/1.45 var(--font-ui);
+}
+.inbox header, .search, .filters, .draft, .notice, .inbox button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inbox header { flex: none; padding: 12px 12px 9px var(--inset); }
+.inbox h2 { margin: 0; font: 570 17px/1.45 var(--font-ui); letter-spacing: -.018em; }
+.inbox header span, .row time { color: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
+.inbox button {
+  font: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 9px;
+  justify-content: center;
+  color: var(--quiet);
+  cursor: pointer;
+  min-height: 34px;
+}
+.inbox :is(header, .search) button { flex: none; margin-left: auto; width: 34px; }
+.inbox svg { flex: none; }
+.search {
+  flex: none;
+  margin-inline: var(--inset);
+  padding-inline: 12px 4px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  color: var(--quiet);
+}
+.search:focus-within { border-color: var(--ultramarine); box-shadow: 0 0 0 3px var(--ultramarine-soft); }
+.search input[type=search] {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  height: 38px;
+  color: var(--ink);
+  font: inherit;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: none;
+  border: 0;
+  appearance: none;
+}
+.search input::-webkit-search-cancel-button { display: none; }
+.filters { gap: 3px; flex: none; padding: 8px calc(var(--inset) - 5px); border-bottom: 1px solid var(--line-soft); }
+.filters button { padding: 0 11px; font-size: 13px; font-weight: 500; gap: 5px; }
+.filters button[aria-pressed=true] { color: var(--ink); background: var(--panel-hover); }
+.filters span { width: 5px; height: 5px; border-radius: 50%; background: var(--ultramarine); }
+.list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px 9px; scrollbar-width: thin; overscroll-behavior: contain; }
+.inbox .row {
+  width: 100%;
+  text-align: start;
+  justify-content: flex-start;
+  min-height: 61px;
+  padding: 9px calc(var(--inset) - 9px);
+  gap: 12px;
+  scroll-margin-block: 5px;
+}
+.row svg[data-kind=question], .draft, .notice button { color: var(--ultramarine); }
+.row svg[data-kind=approval] { color: var(--warning); }
+.row > svg:last-child { opacity: .65; }
+.label { min-width: 0; flex: 1; }
+.label bdi, .label small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.label bdi { font-weight: 520; color: var(--ink); }
+.label small { margin-top: 2px; font-size: 12px; }
+.draft { gap: 5px; font-size: 12px; font-weight: 500; }
+.notice, .empty { font-size: 13px; color: var(--quiet); justify-content: center; }
+.notice { min-height: 36px; }
+.empty { margin: 0; min-height: 65%; display: grid; place-items: center; }
+@media (hover: hover) {
+  .inbox button:hover { background: var(--panel-hover); color: var(--ink); }
+  .row:hover > svg:last-child { transform: translateX(2px); opacity: 1; }
+}
+@media (pointer: coarse), (max-width: 820px) {
+  .inbox { --inset: 17px; font-size: 15px; }
+  .inbox :is(header, .search) button { min-height: 44px; width: 44px; }
+  .inbox header { padding: 7px 6px 7px var(--inset); }
+  .search input[type=search] { height: 44px; font-size: 16px; }
+  .filters { padding-block: 4px; justify-content: space-between; }
+  .filters button { min-height: 44px; padding-inline: 7px; font-size: 14px; flex: 1; }
+  .label small { font-size: 13px; }
+  .inbox .row { gap: 9px; }
+  .row time { max-width: 90px; text-align: end; text-wrap: balance; }
+}
+@media (max-width: 370px) {
+  .inbox { --inset: 13px; }
+  .inbox .row { gap: 7px; }
+  .filters button { font-size: 13px; padding: 0 4px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .inbox { animation: list-in 170ms var(--ease-out); }
+  .row { animation: show-row 160ms var(--ease-out); }
+  .row > svg:last-child { transition: transform 150ms var(--ease-out), opacity 150ms ease; }
+  .search { transition: border-color 160ms ease, box-shadow 180ms ease; }
+  .notice > svg { animation: spin 1s linear infinite; }
+}
+@keyframes list-in { from { opacity: .3; transform: translateX(-5px); } }
+@keyframes show-row { from { opacity: 0; transform: translateY(3px); } }
+@keyframes spin { to { transform: rotate(360deg); } }

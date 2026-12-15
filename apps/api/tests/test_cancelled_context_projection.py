@@ -75,8 +75,9 @@ async def test_cancelled_context_counts_notice_and_keeps_status_outside_summary(
         assert trace.estimated_tokens > original[1]["estimated_tokens"] + 4
 
 
-def test_followup_provenance_stays_out_of_model_input():
-    parts = [{"type": "text", "text": "Change direction"}, {"type": "followup", "run_id": "run_private"}]
+@pytest.mark.parametrize("metadata", [{}, {"delivery": "after_reply"}])
+def test_followup_provenance_stays_out_of_model_input(metadata):
+    parts = [{"type": "text", "text": "Change direction"}, {"type": "followup", "run_id": "run_private", **metadata}]
     assert composition.message_content({"role": "user", "parts": parts}) == "Change direction"
 
 

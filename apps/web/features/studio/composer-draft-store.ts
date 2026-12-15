@@ -1,5 +1,7 @@
-import type { MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
+import type { MessageCorrectionHit, MessageCorrections, MessageReferencePart, MessageReferencePointer, ArtifactReferenceMessagePart, ArtifactSelection, AttachmentPassageMessagePart, AttachmentPassagePointer, CitationReferenceMessagePart, CitationReferencePointer } from "@alcuin/contracts";
 import type { ReasoningEffort } from "@alcuin/sdk";
+import { verifiedCorrectionQuote } from "./cross-chat-correction.ts";
+import { savedAnswer } from "./citations/citation-model.ts";
 import { toggleVoiceHighlight, type ParkedVoiceTranscript, type VoiceCallReview } from "./media/voice-excerpt.ts";
 
 export type SavedPassage = AttachmentPassagePointer & { name: string };
@@ -11,7 +13,7 @@ export interface DraftMessageReference {
   rowId: number;
   pointer: MessageReferencePointer;
   snapshot: MessageReferencePart | null;
-  failed: boolean;
+  failure: "temporary" | "unavailable" | null;
 }
 
 export function messagePointer({ thread_id, run_id, role, start, end }: MessageReferencePointer): MessageReferencePointer {
@@ -30,7 +32,7 @@ function restoredMessages(value: unknown): DraftMessageReference[] {
         !["user", "assistant"].includes(p.role) || !Number.isSafeInteger(p.start) ||
         !Number.isSafeInteger(p.end) || p.start < 0 || p.end <= p.start || p.end - p.start > 1200) continue;
     if (!items.some(item => messagePointerKey(item.pointer) === messagePointerKey(p))) {
-      items.push({ rowId: ++nextExcerptRowId, pointer: messagePointer(p), snapshot: null, failed: false });
+      items.push({ rowId: ++nextExcerptRowId, pointer: messagePointer(p), snapshot: null, failure: null });
     }
   }
   return items;
@@ -85,6 +87,19 @@ function restoreWebSource(value: unknown): WebSourceDraft | null {
   return value.query || value.editing !== null ? { query: value.query, editing: value.editing } : null;
 }
 
+export type GuidanceTarget = { taskId: string; stepId: string };
+
+function restoredGuidanceTarget(value: unknown): GuidanceTarget | null {
+  if (value == null) return null;
+  // An incomplete destination must remain unresolved until the user clears or replaces it.
+  // Returning null would silently route the instruction as an untargeted message.
+  const target = typeof value === "object" ? value as Partial<GuidanceTarget> : {};
+  return {
+    taskId: typeof target.taskId === "string" && target.taskId.trim() ? target.taskId : "",
+    stepId: typeof target.stepId === "string" && target.stepId.trim() ? target.stepId : "",
+  };
+}
+
 export type QuestionRevision = { runId: string; originalText: string };
 
 function questionSource(value: unknown): QuestionRevision | null {
@@ -109,8 +124,11 @@ function restoredEffort(value: unknown): ReasoningEffort | null {
 }
 
 export interface ComposerDraft {
+  /** In-memory only. Creating a Run may outlive a visit to its conversation. */
+  pendingFollowup?: number;
   modelSelection: ModelSelection | null;
   reasoningEffort: ReasoningEffort | null;
+  guidanceTarget: GuidanceTarget | null;
   questionRevision: QuestionRevision | null;
   webSource: WebSourceDraft | null;
   citations: DraftCitation[];
@@ -137,12 +155,22 @@ function legacyDraftKey(key: string) {
   return key.startsWith(composerPrefix) ? legacyPrefix + key.slice(composerPrefix.length) : null;
 }
 
+export type DraftSelection = { start: number; end: number; direction: "forward" | "backward" | "none"; length: number };
+
 export function composerDraftKey(workspaceId: string, agentId: string, threadId: string | null): string {
   return composerPrefix + JSON.stringify([workspaceId, agentId, threadId]);
 }
 
+export function draftThreadId(key: string): string | null {
+  if (!key.startsWith(composerPrefix)) return null;
+  try {
+    const parts = JSON.parse(key.slice(composerPrefix.length));
+    return Array.isArray(parts) && typeof parts[2] === "string" ? parts[2] : null;
+  } catch { return null; }
+}
+
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
-  modelSelection: null, reasoningEffort: null,
+  modelSelection: null, reasoningEffort: null, guidanceTarget: null,
   questionRevision: null, webSource: null, passagePointer: null, passage: null, text: "", revision: 0, mode: "chat", voice: null, voiceTranscribed: false, reference: null,
   citations: [], messages: [], voiceReviews: [], missingPointers: [], missingSources: [], attachmentNames: [], memoryOnly: false,
 };
@@ -230,7 +258,8 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
           && Array.isArray(data.sources)) {
           const pointers: (SourcePointer | null)[] = data.sources.map(readPointer);
           if (pointers.some((source) => source === null)) throw new Error("Invalid saved source");
-          draft = { ...EMPTY_COMPOSER_DRAFT, modelSelection: restoredModelSelection(data.modelSelection), reasoningEffort: restoredEffort(data.reasoningEffort), webSource: data.mode === "chat" ? restoreWebSource(data.webSource) : null, citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text, mode: data.mode, missingOrder: pointers.map((_, index) => index), ...missing(pointers.filter((source) => source !== null)) };
+          draft = { ...EMPTY_COMPOSER_DRAFT, guidanceTarget: restoredGuidanceTarget(data.guidanceTarget),
+            modelSelection: restoredModelSelection(data.modelSelection), reasoningEffort: restoredEffort(data.reasoningEffort), webSource: data.mode === "chat" ? restoreWebSource(data.webSource) : null, citations: restoredCitations(data.citations), messages: restoredMessages(data.messages), passagePointer: savedPassage(data.passage), revision: ++revision, text: data.text, mode: data.mode, missingOrder: pointers.map((_, index) => index), ...missing(pointers.filter((source) => source !== null)) };
           const source = questionSource(data.questionRevision);
           if (source && data.mode === "chat" && typeof data.parkedQuestionDraft === "string") {
             const controls = data.parkedModelControls;
@@ -250,7 +279,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     return draft;
   }
 
-  function save(key: string, draft: Entry) {
+  function save(key: string, draft: Entry, requireStorage = false) {
     const slots = draft.missingPointers.map((pointer, i) => ({ pointer, order: draft.missingOrder?.[i] }));
     for (const active of draft.activeFiles ?? []) slots.push({ pointer: filePointer(active.file), order: active.order });
     if (draft.reference) slots.push({ pointer: { kind: "artifact", name: draft.reference.title,
@@ -260,34 +289,44 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
     slots.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
     const sources = slots.map((slot) => slot.pointer);
     let memoryOnly = false;
+    let persisted = false;
     try {
       const storage = getStorage();
       if (!storage) throw new Error("Storage unavailable");
       const legacy = legacyDraftKey(key);
-      if (!draft.modelSelection && !draft.reasoningEffort && !draft.text && !draft.questionRevision && !draft.webSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length && !sources.length && draft.mode === "chat") {
+      if (!draft.modelSelection && !draft.reasoningEffort && !draft.text && !draft.guidanceTarget && !draft.questionRevision && !draft.webSource && !draft.passagePointer && !draft.citations.length && !draft.messages.length && !sources.length && draft.mode === "chat") {
         // Delete the fallback first so clearing the current key cannot uncover an older draft.
         if (legacy) storage.removeItem(legacy);
         storage.removeItem(key);
       } else {
-        storage.setItem(key, JSON.stringify({ text: draft.text, modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, parkedModelControls: draft.parkedModelControls, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
+        storage.setItem(key, JSON.stringify({ text: draft.text, guidanceTarget: draft.guidanceTarget ?? undefined,
+          modelSelection: draft.modelSelection ?? undefined, reasoningEffort: draft.reasoningEffort ?? undefined, questionRevision: draft.questionRevision ?? undefined, parkedQuestionDraft: draft.parkedQuestionDraft, parkedModelControls: draft.parkedModelControls, webSource: draft.webSource ?? undefined, mode: draft.mode, sources, messages: draft.messages.length ? draft.messages.map(item => item.pointer) : undefined, passage: draft.passagePointer ?? undefined,
           citations: draft.citations.length ? draft.citations.map(({ pointer: { run_id, event_id } }) => ({ run_id, event_id })) : undefined }));
+        persisted = true;
         if (legacy) storage.removeItem(legacy);
       }
-    } catch { memoryOnly = true; }
+    } catch (error) {
+      // A failed legacy cleanup cannot roll back a successful setItem.
+      if (requireStorage && !persisted) throw error;
+      memoryOnly = !requireStorage;
+    }
     const saved = draft.memoryOnly === memoryOnly ? draft : { ...draft, memoryOnly };
     entries.set(key, saved);
     return saved;
   }
 
   function publish() { listeners.forEach((listener) => listener()); }
-  function update(key: string, patch: Partial<Entry>, kind: "edit" | "memory" | "resolution" = "edit") {
+  function update(key: string, patch: Partial<Entry>, kind: "edit" | "memory" | "resolution" | "correction" = "edit") {
     const current = read(key);
     const next = { ...current, ...patch };
     // Any source edits during a revision invalidate the submitted snapshot as well.
     if (kind !== "resolution" && current.questionRevision && patch.revision === undefined) next.revision = ++revision;
     if (kind === "memory") entries.set(key, next);
-    else save(key, next);
+    else if (kind === "correction") {
+      try { save(key, next, true); } catch { return false; }
+    } else save(key, next);
     publish();
+    return true;
   }
 
   function setAttachments(key: string, files: AttachmentIdentity[]) {
@@ -350,7 +389,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
         messages.push({ ...row, snapshot });
       } else {
         if (messages[index]!.snapshot?.excerpt === snapshot.excerpt) continue;
-        messages[index] = { ...messages[index]!, snapshot, failed: false };
+        messages[index] = { ...messages[index]!, snapshot, failure: null };
       }
       changed = true;
     }
@@ -363,7 +402,7 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       ...(current.questionRevision ? { citations: [], messages: [] } : {}),
       ...current.parkedModelControls, parkedModelControls: undefined,
       text: current.parkedQuestionDraft ?? "", parkedQuestionDraft: undefined,
-      questionRevision: null, revision: ++revision,
+      questionRevision: null, guidanceTarget: null, revision: ++revision,
     });
   }
 
@@ -373,9 +412,19 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    setGuidanceTarget(key: string, target: GuidanceTarget | null) {
+      const current = read(key);
+      if (target && current.questionRevision) return false;
+      const guidanceTarget = restoredGuidanceTarget(target);
+      if (current.guidanceTarget?.taskId !== guidanceTarget?.taskId ||
+        current.guidanceTarget?.stepId !== guidanceTarget?.stepId) {
+        update(key, { guidanceTarget, revision: ++revision });
+      }
+      return true;
+    },
     beginQuestionRevision(key: string, source: QuestionRevision, controls?: ModelControls) {
       const current = read(key);
-      if (current.questionRevision || current.mode !== "chat" || current.webSource || current.passagePointer ||
+      if (current.questionRevision || current.guidanceTarget || current.mode !== "chat" || current.webSource || current.passagePointer ||
         current.citations.length || current.messages.length || current.voice || current.voiceReviews.length ||
         current.reference || current.missingPointers.length || current.attachmentNames.length) return false;
       const preview = questionSource(source);
@@ -419,26 +468,40 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       return stageVerifiedMessages(key, [snapshot]);
     },
     stageVerifiedMessages,
-    resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null) {
+    resolveMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart | null, failure: NonNullable<DraftMessageReference["failure"]> = "unavailable") {
       const current = read(key).messages;
       if (!current.includes(expected)) return;
-      if (snapshot && messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)) snapshot = null;
-      update(key, { messages: current.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) }, "resolution");
+      if (snapshot && (snapshot.type !== "message_reference" || messagePointerKey(snapshot) !== messagePointerKey(expected.pointer)
+        || typeof snapshot.excerpt !== "string" || !snapshot.excerpt.trim()
+        || Array.from(snapshot.excerpt).length !== expected.pointer.end - expected.pointer.start
+        || typeof snapshot.thread_title !== "string" || !Number.isFinite(Date.parse(snapshot.created_at)))) snapshot = null;
+      update(key, { messages: current.map(item => item === expected
+        ? { ...item, snapshot, failure: snapshot ? null : failure } : item) }, "resolution");
     },
-    replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart) {
+    replaceMessage(key: string, expected: DraftMessageReference, snapshot: MessageReferencePart,
+      intent: "range" | "correction" | { lookup: MessageCorrections; hit: MessageCorrectionHit } = "range") {
       const current = read(key).messages;
       const pointer = messagePointer(snapshot);
       if (!current.includes(expected) || pointer.thread_id !== expected.pointer.thread_id ||
-          pointer.run_id !== expected.pointer.run_id || pointer.role !== expected.pointer.role) return false;
+          pointer.role !== expected.pointer.role) return false;
+      if (intent !== "range") {
+        if (!expected.snapshot || pointer.role !== "assistant" ||
+            !pointer.run_id?.trim() || pointer.run_id === expected.pointer.run_id ||
+            snapshot.type !== "message_reference" || typeof snapshot.excerpt !== "string" ||
+            typeof snapshot.thread_title !== "string" || !Number.isFinite(Date.parse(snapshot.created_at))) return false;
+        if (intent === "correction") {
+          if (draftThreadId(key) !== pointer.thread_id) return false;
+        } else if (!verifiedCorrectionQuote(expected.snapshot, intent.lookup, intent.hit, snapshot)) return false;
+      } else if (pointer.run_id !== expected.pointer.run_id) return false;
       const [replacement] = restoredMessages([pointer]);
       if (!replacement || !snapshot.excerpt.trim() || Array.from(snapshot.excerpt).length !== pointer.end - pointer.start) return false;
       const nextKey = messagePointerKey(pointer);
       if (current.some(item => item !== expected && messagePointerKey(item.pointer) === nextKey)) return false;
-      update(key, { messages: current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failed: false } : item) });
-      return true;
+      const messages = current.map(item => item === expected ? { ...item, pointer: replacement.pointer, snapshot, failure: null } : item);
+      return update(key, { messages }, intent === "range" ? "edit" : "correction");
     },
     retryMessage(key: string, expected: DraftMessageReference) {
-      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failed: false } : item) }, "resolution");
+      update(key, { messages: read(key).messages.map(item => item === expected ? { ...item, failure: null } : item) }, "resolution");
     },
     removeMessages(key: string, expected: DraftMessageReference[]) {
       update(key, { messages: read(key).messages.filter(item => !expected.includes(item)) });
@@ -450,11 +513,50 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       update(key, { citations: [...citations, { pointer, snapshot: null, failed: false }] });
       return true;
     },
+    addAnswerSnapshots(key: string, snapshots: readonly CitationReferenceMessagePart[]): boolean {
+      if (!snapshots.length || snapshots.length > 4) return false;
+      const threadId = draftThreadId(key);
+      const { citations } = read(key);
+      if (!threadId || citations.length + snapshots.length > 4 ||
+          citations.some(item => item.failed || !item.snapshot)) return false;
+      const next = citations.slice();
+      for (const snapshot of snapshots) {
+        if (snapshot?.type !== "citation_reference" || typeof snapshot.run_id !== "string" || !snapshot.run_id.trim() ||
+            typeof snapshot.event_id !== "string" || !snapshot.event_id.trim() ||
+            typeof snapshot.snippet !== "string" || typeof snapshot.locator !== "string" ||
+            !Number.isFinite(Date.parse(snapshot.retrieved_at)) || !snapshot.metadata ||
+            !savedAnswer(snapshot, threadId) || next.some(item =>
+              sameCitation(item.pointer, snapshot) || item.snapshot?.locator === snapshot.locator)) return false;
+        const { run_id, event_id } = snapshot;
+        next.push({ pointer: { run_id, event_id }, snapshot, failed: false });
+      }
+      update(key, { citations: next });
+      return true;
+    },
+    replaceCitation(key: string, expected: DraftCitation, snapshot: CitationReferenceMessagePart): boolean {
+      const { citations } = read(key);
+      const index = citations.indexOf(expected);
+      if (index < 0 || citations.some(item =>
+        sameCitation(item.pointer, snapshot) || item.snapshot?.locator === snapshot.locator)) return false;
+      const { run_id, event_id } = snapshot;
+      const next = citations.slice();
+      next[index] = { pointer: { run_id, event_id }, snapshot, failed: false };
+      update(key, { citations: next });
+      return true;
+    },
     resolveCitation(key: string, expected: DraftCitation, snapshot: CitationReferenceMessagePart | null) {
       const { citations } = read(key);
       if (!citations.includes(expected)) return;
       if (snapshot && !sameCitation(expected.pointer, snapshot)) snapshot = null;
-      update(key, { citations: citations.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item) }, "resolution");
+      // The original receipt and a later reply can resolve to the same answer.
+      // Keep the first selection even when the previews arrive out of order.
+      let next = citations.map(item => item === expected ? { ...item, snapshot, failed: !snapshot } : item);
+      if (snapshot?.metadata.kind === "human_answer") {
+        const { locator } = snapshot;
+        const first = next.find(item => item.snapshot?.locator === locator);
+        next = next.filter(item => item === first || item.snapshot?.locator !== locator);
+      }
+      update(key, { citations: next }, "resolution");
     },
     retryCitation(key: string, pointer: CitationReferencePointer) {
       const { citations } = read(key);
@@ -607,6 +709,16 @@ export function createComposerDraftStore(getStorage: () => DraftStorage | null =
       if (moved.memoryOnly) entries.set(from, empty);
       else save(from, empty);
       publish();
+    },
+    beginFollowup(key: string, expectedRevision: number) {
+      const current = read(key);
+      if (current.revision !== expectedRevision || current.pendingFollowup === expectedRevision) return null;
+      update(key, { pendingFollowup: expectedRevision }, "memory");
+      return () => {
+        if (read(key).pendingFollowup === expectedRevision) {
+          update(key, { pendingFollowup: undefined }, "memory");
+        }
+      };
     },
     acceptText(key: string, expectedRevision: number) {
       const current = read(key);

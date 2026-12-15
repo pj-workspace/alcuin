@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -150,6 +150,22 @@ class MessageReferenceInput(StrictModel):
         return self
 
 
+class ReplySelection(MessageReferenceInput):
+    role: Literal["assistant"]
+    excerpt: str = Field(min_length=1, max_length=1200, strict=True)
+
+    @model_validator(mode="after")
+    def validate_excerpt(self) -> "ReplySelection":
+        if len(self.excerpt) != self.end - self.start or not self.excerpt.strip():
+            raise ValueError("Excerpt does not match the selected range")
+        return self
+
+
+class ReplyCorrection(StrictModel):
+    type: Literal["reply_correction"] = "reply_correction"
+    run_id: str = Field(min_length=1, max_length=200, strict=True)
+
+
 class MessageReference(MessageReferenceInput):
     type: Literal["message_reference"]
     thread_title: str = Field(max_length=300, strict=True)
@@ -180,7 +196,7 @@ class QuestionRevision(StrictModel):
 
 
 class MessageCitationMarker(StrictModel):
-    """Half-open Unicode code point offsets relative to the selected excerpt."""
+    """Half-open Unicode code point offsets relative to the containing excerpt or reading window."""
 
     start: int = Field(ge=0, strict=True)
     end: int = Field(gt=0, strict=True)
@@ -214,6 +230,9 @@ class MessageReferenceContext(StrictModel):
     has_earlier: bool
     has_later: bool
     citation_markers: list[MessageCitationMarker] = Field(default_factory=list)
+    context_markers: list[MessageCitationMarker] = Field(
+        default_factory=list, description="Unicode code point spans within before + reference.excerpt + after.",
+    )
 
 
 class MessageSearchResult(StrictModel):
@@ -356,6 +375,17 @@ def attachment_passage_locator(part: Mapping[str, Any]) -> str:
     return f"attachment://{part['attachment_id']}/passage/{part['start']}-{part['end']}"
 
 
+def human_answer_locator(thread_id: str, run_id: str, input_id: str) -> str:
+    path = "/".join(quote(value, safe="") for value in (thread_id, run_id, input_id))
+    return f"answer://{path}"
+
+
+def answer_quote_locator(thread_id: str, run_id: str, input_id: str) -> str:
+    """Identify a clarification's quote without disclosing its source selection."""
+    path = "/".join(quote(value, safe="") for value in (thread_id, run_id, input_id))
+    return f"conversation://answer-quote/{path}"
+
+
 def citation_locator_kind(locator: str) -> str | None:
     """Classify a recorded locator without connecting to it or resolving DNS."""
     if len(locator) > 4096 or "\\" in locator or any(
@@ -409,6 +439,14 @@ class CitationReferenceInput(StrictModel):
     event_id: str = Field(min_length=1, max_length=200, pattern=r"^\S+$", strict=True)
 
 
+class AnswerUpdate(CitationReferenceInput):
+    """Server-resolved target. The new answer lives in the accompanying text part."""
+
+    type: Literal["answer_update"] = "answer_update"
+    input_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,200}$", strict=True)
+    question: str = Field(min_length=1, max_length=500, strict=True)
+
+
 class CitationReference(CitationReferenceInput):
     type: Literal["citation_reference"]
     citation_id: str | None = Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+$", strict=True)
@@ -421,6 +459,33 @@ class CitationReference(CitationReferenceInput):
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> "CitationReference":
+        if self.metadata.get("kind") == "human_answer":
+            # Private receipts are valid only as structured snapshots. They
+            # must never become generally accepted source URLs.
+            fields = {"kind", "thread_id", "run_id", "input_id", "question", "answered_at"}
+            updated = "original_run_id" in self.metadata
+            if updated:
+                fields.update({"original_run_id", "original_event_id"})
+            if (self.metadata.keys() - {"truncated"} != fields
+                    or self.metadata.get("truncated", True) is not True
+                    or any(not isinstance(self.metadata[key], str) for key in fields)):
+                raise ValueError("Invalid human answer metadata")
+            ids = [self.metadata[key] for key in ("thread_id", "run_id", "input_id")]
+            if updated:
+                if self.metadata["original_run_id"] == self.metadata["run_id"]:
+                    raise ValueError("An answer update must reference a different run")
+                ids.extend([self.metadata["original_run_id"], self.metadata["original_event_id"]])
+            question = self.metadata["question"]
+            if (any(not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value) for value in ids)
+                    or self.locator != human_answer_locator(*ids[:3])
+                    or self.source != "human_answer" or not re.fullmatch(r"s[1-9][0-9]*", self.citation_id or "")
+                    or self.retrieved_at != self.metadata["answered_at"]
+                    or datetime.fromisoformat(self.retrieved_at).tzinfo is None
+                    or not question.strip() or len(question) > 500 or self.label != question[:300]
+                    or question.lstrip().casefold().startswith("data:") or not self.snippet.strip()
+                    or ("truncated" in self.metadata and len(self.snippet) != 1200)):
+                raise ValueError("Invalid human answer snapshot")
+            return self
         kind = citation_locator_kind(self.locator)
         if not kind or not self.snippet.strip() or self.metadata.get("kind", kind) != kind:
             raise ValueError("Invalid citation locator, kind or excerpt")
@@ -512,8 +577,11 @@ class AttachmentPassage(PassageReferenceInput):
 
 
 class RunCreate(StrictModel):
+    corrects_reply: ReplySelection | None = None
+    updates_answer: CitationReferenceInput | None = None
     revises_run_id: str | None = Field(default=None, min_length=1, max_length=200, strict=True)
     followup_to_run_id: str | None = Field(default=None, min_length=1, max_length=200)
+    followup_delivery: Literal["after_reply"] | None = None
     message_references: list[MessageReferenceInput] = Field(default_factory=list, max_length=4)
     citation_references: list[CitationReferenceInput] = Field(default_factory=list, max_length=4)
     passage_reference: PassageReferenceInput | None = None
@@ -534,10 +602,31 @@ class RunCreate(StrictModel):
 
     @model_validator(mode="after")
     def validate_content(self) -> "RunCreate":
+        if self.corrects_reply is not None:
+            self.input = self.input.strip()
+            if (not 1 <= len(self.input) <= 2_000 or "\x00" in self.input
+                    or self.input.casefold().startswith("data:")
+                    or self.updates_answer or self.revises_run_id or self.followup_to_run_id
+                    or self.requested_tool or self.web_query or self.attachment_ids
+                    or self.message_references or self.citation_references
+                    or self.passage_reference or self.artifact_references):
+                raise ValueError("Reply corrections require only 1 to 2000 characters of plain text")
+        if self.updates_answer is not None:
+            self.input = self.input.strip()
+            if "\x00" in self.updates_answer.run_id or "\x00" in self.updates_answer.event_id:
+                raise ValueError("Invalid answer pointer")
+            if (not 1 <= len(self.input) <= 4_000 or "\x00" in self.input
+                    or self.input.casefold().startswith("data:")
+                    or self.revises_run_id or self.followup_to_run_id or self.requested_tool or self.web_query
+                    or self.attachment_ids or self.message_references or self.citation_references
+                    or self.passage_reference or self.artifact_references):
+                raise ValueError("Answer updates require only 1 to 4000 characters of plain text")
         if self.revises_run_id is not None and (not self.input.strip() or self.requested_tool or self.followup_to_run_id):
             raise ValueError("question revisions require explicit text in a regular run")
         if self.web_query is not None and (not self.web_query.strip() or not self.input.strip() or self.requested_tool):
             raise ValueError("web_query requires a standalone query and a regular text message")
+        if self.followup_delivery is not None and self.followup_to_run_id is None:
+            raise ValueError("followup_delivery requires followup_to_run_id")
         if self.followup_to_run_id is not None and (not self.input.strip() or self.requested_tool):
             raise ValueError("follow-ups require explicit text in a regular run")
         if self.message_references:
@@ -595,6 +684,20 @@ class KnowledgeDocumentCreate(StrictModel):
 class ApprovalDecision(StrictModel):
     decision: Literal["approved", "denied"]
     note: str | None = Field(default=None, max_length=500)
+    correction: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @field_validator("correction", mode="before")
+    @classmethod
+    def trim_correction(cls, value: Any) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("Provide text when requesting a correction")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def validate_correction(self) -> "ApprovalDecision":
+        if self.correction is not None and self.decision != "denied":
+            raise ValueError("Only a denial can include a correction")
+        return self
 
 
 class ExecutionEvent(StrictModel):
@@ -621,6 +724,7 @@ class ThreadDetail(StrictModel):
     runs: list[dict[str, Any]]
     citation_events: list[ExecutionEvent] = Field(default_factory=list, max_length=6_400)
     approval_events: list[ExecutionEvent] = Field(default_factory=list, max_length=6_400)
+    correction_context_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
     input_events: list[ExecutionEvent] = Field(default_factory=list, max_length=400)
     failure_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
     web_lookup_events: list[ExecutionEvent] = Field(default_factory=list, max_length=50)
@@ -639,6 +743,23 @@ class ThreadDetail(StrictModel):
             for event in self.approval_events
         ):
             raise ValueError("Thread decisions must contain only this Thread's approval records")
+        for event in self.correction_context_events:
+            if (event.type != EventType.CONTEXT_ASSEMBLED or event.run_id not in run_ids
+                    or not event.payload or event.payload.keys() - {"approval_corrections", "answer_updates"}):
+                raise ValueError("Invalid Thread adjustment event")
+            for name, refs in event.payload.items():
+                updates = name == "answer_updates"
+                keys = {"run_id", "source_run_id", "input_id"} if updates else {"run_id", "approval_id", "event_id"}
+                if not isinstance(refs, list) or not 1 <= len(refs) <= (8 if updates else 6):
+                    raise ValueError("Invalid Thread adjustment count")
+                for ref in refs:
+                    if (not isinstance(ref, dict) or ref.keys() != keys
+                            or not all(isinstance(value, str) and value.strip() for value in ref.values())
+                            or ref["run_id"] not in run_ids
+                            or (not updates and ref["run_id"] == event.run_id)
+                            or (updates and (ref["source_run_id"] not in run_ids
+                                             or ref["source_run_id"] in (ref["run_id"], event.run_id)))):
+                        raise ValueError("Invalid Thread adjustment reference")
         failed_ids = {run.get("id") for run in self.runs if run.get("status") == "failed"}
         seen_failures = set()
         for event in self.failure_events:

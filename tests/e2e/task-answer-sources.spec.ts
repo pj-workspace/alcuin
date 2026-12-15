@@ -1,0 +1,203 @@
+import { expect, test } from "@playwright/test";
+import { openVisit } from "./fixtures/archive-visit";
+
+test("an answer carries its own verified passage through refresh and back to the original source", async ({ page, request }, info) => {
+  test.setTimeout(75_000);
+  const zh = info.project.name === "mobile";
+  const { read, question, card, canvas, previous, reader, decisions, waiting } = await openVisit(request, page, zh);
+  const hours = waiting.plan.steps[1];
+  const draft = zh ? "通知报名成员，九点五十在南门集合。" : "Notify registered members. Meet at the south gate at 9:50.";
+  const quote = zh ? "引用到回答" : "Quote in answer";
+  const expected = zh ? "上午十点" : "10 am";
+  const send = card.getByRole("button", { name: zh ? "回答并继续" : "Answer and continue", exact: true });
+  const body = card.getByRole("textbox");
+  await card.getByRole("button", { name: zh ? "补充说明" : "Add details" }).click();
+  await body.fill(draft);
+  await previous.click();
+  await expect(reader.locator(".citation-inline")).toBeVisible();
+  const picker = page.getByRole("dialog");
+  await reader.getByRole("button", { name: quote }).click();
+  await expect(picker.getByRole("textbox")).not.toHaveValue(/\[\[cite:/);
+  await page.screenshot({ path: info.outputPath("choose.png"), scale: "css", animations: "disabled" });
+  await picker.getByRole("button", { name: quote, exact: true }).click();
+  const passage = card.locator("[data-answer-passage]");
+  const toggle = passage.locator("[data-show-passage]");
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toContainText(hours.title);
+  await expect(passage.locator("strong")).toHaveText(expected);
+  await expect(passage).not.toContainText("**");
+  await expect(passage).not.toContainText("[[cite:");
+  await expect(body).toHaveValue(draft);
+  expect(decisions).toEqual([]);
+  await expect.poll(() => page.evaluate(() => {
+    const stored = Object.values(sessionStorage).filter(v => v.startsWith("q2.e1."));
+    return stored.length;
+  })).toBe(1);
+  expect(await page.evaluate(text => JSON.stringify(sessionStorage).includes(text), draft)).toBe(false);
+  await page.reload();
+  await page.locator(".task-inline-summary:visible").click();
+  await expect(body).toHaveValue(draft);
+  await expect(passage).toContainText(expected);
+  await toggle.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("draft.png"), scale: "css", animations: "disabled" });
+  await toggle.click();
+  const source = passage.locator("mark").getByRole("button");
+  await expect(source).toBeVisible();
+  await source.click();
+  await expect(page.getByRole("dialog")).toContainText("The City Archives reading room opens at 10 am on Saturdays.");
+  await page.keyboard.press("Escape");
+  await expect(source).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(decisions).toEqual([]);
+  const sent = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/inputs/" + question.id));
+  await send.click();
+  const answer = (await sent).postDataJSON();
+  expect(answer.answer).toBe(draft);
+  const ref = answer.step_reference;
+  expect(ref).toEqual({ run_id: hours.attempts[0].run_id, thread_id: waiting.thread_id, role: "assistant",
+    start: 0, end: [...ref.excerpt].length, excerpt: expect.stringContaining(expected) });
+  await expect.poll(async () => (await read()).status, { timeout: 25_000 }).toBe("completed");
+  const receipt = (await read()).clarifications?.find(item => item.id === question.id);
+  expect(receipt).toMatchObject({ status: "answered", answer: draft, step_reference: ref });
+  expect(receipt?.step_reference?.citation_markers).toHaveLength(1);
+  await page.reload();
+  await page.getByRole("button", { name: zh ? "查看任务结果" : "View task result", exact: true }).click();
+  const history = canvas.locator("[data-result-decisions]");
+  await history.getByRole("button", { name: zh ? /问答记录/ : /Your questions and answers/ }).click();
+  const row = history.locator(`[data-result-input="${question.id}"]`);
+  await expect(row).toContainText(draft);
+  await expect(row.locator("[data-remove-passage]")).toHaveCount(0);
+  await row.locator("[data-show-passage]").click();
+  await expect(row.locator("mark strong")).toHaveText(expected);
+  await expect(row.getByRole("group", { name: zh ? "这段话的来源" : "Cited in this passage" })).toContainText("City Archives");
+  await row.locator("mark").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("receipt.png"), scale: "css", animations: "disabled" });
+  expect(decisions).toEqual([`/v1/runs/${question.run_id}/inputs/${question.id}`]);
+});
+
+test("selects just the time, replaces it from a different step and removes it without losing the choice", async ({ page, request }, info) => {
+  test.setTimeout(60_000);
+  const zh = info.project.name === "mobile";
+  const { card, previous, reader, decisions, read, question } = await openVisit(request, page, zh);
+  const chosen = card.getByRole("radio").last();
+  await chosen.check();
+  await previous.click();
+  const time = reader.locator(".markdown-artifact strong");
+  await time.evaluate(el => {
+    const range = new Range();
+    range.selectNodeContents(el.firstChild!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  const shortcut = page.getByRole("button", { name: zh ? "引用到回答" : "Quote in answer", exact: true })
+    .and(page.locator("button:not([data-reply-quote-trigger])"));
+  await expect(shortcut).toBeInViewport();
+  await page.screenshot({ path: info.outputPath("selection.png"), animations: "disabled", scale: "css" });
+  if (zh) await shortcut.tap();
+  else await shortcut.click();
+  const part = card.locator("[data-answer-passage]");
+  await expect(part.locator("[data-show-passage]")).toBeFocused();
+  await expect(part).toContainText(zh ? "上午十点" : "10 am");
+  await expect(part).not.toContainText(zh ? "阅览室" : "reading room");
+  await expect(chosen).toBeChecked();
+  const replace = zh ? "替换引用" : "Replace quote";
+  async function replaceWithPackingList() {
+    await previous.click();
+    await reader.locator("[data-review-prev]").click();
+    await reader.getByRole("button", { name: replace, exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: replace, exact: true }).click();
+  }
+  await replaceWithPackingList();
+  await expect(part).toContainText(zh ? "老街地图" : "Old street map");
+  await expect(part).not.toContainText(zh ? "上午十点" : "10 am");
+  await part.locator("[data-remove-passage]").click();
+  await expect(chosen).toBeChecked();
+  await expect(part).toHaveCount(0);
+  expect(decisions).toEqual([]);
+  await previous.click();
+  await reader.locator("[data-reply-quote-trigger]").click();
+  await page.getByRole("dialog").getByRole("button", { name: zh ? "引用到回答" : "Quote in answer" }).click();
+  await expect(part).toBeVisible();
+  const sent = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/inputs/" + question.id));
+  await card.getByRole("button", { name: zh ? "跳过，由 AI 继续" : "Skip and let AI continue" }).click();
+  expect((await sent).postDataJSON()).toEqual({ skip: true, answer: "" });
+  await expect.poll(async () => (await read()).clarifications?.[0].status).toBe("skipped");
+  expect((await read()).clarifications?.[0].step_reference).toBeFalsy();
+});
+
+test("a stale quote never consumes a question or overwrites its answer draft", async ({ page, request }, info) => {
+  test.setTimeout(60_000);
+  const zh = info.project.name === "mobile";
+  const { card, previous, reader, decisions, read, question } = await openVisit(request, page, zh);
+  const chosen = card.getByRole("radio").first();
+  await chosen.check();
+  await previous.click();
+  await reader.locator("[data-reply-quote-trigger]").click();
+  const picker = page.getByRole("dialog");
+  const attach = picker.getByRole("button", { name: zh ? "引用到回答" : "Quote in answer" });
+  await page.route("**/search/messages/context", async route => {
+    const res = await route.fetch();
+    const context = await res.json();
+    await route.fulfill({ response: res, json: { ...context, reference: { ...context.reference, run_id: "wrong" } } });
+  }, { times: 1 });
+  await attach.click();
+  await expect(picker.getByRole("alert")).toBeVisible();
+  expect(decisions).toEqual([]);
+  await attach.click();
+  await expect(card.locator("[data-answer-passage]")).toBeVisible();
+  const submit = card.getByRole("button", { name: zh ? "回答并继续" : "Answer and continue", exact: true });
+  await page.route("**/inputs/" + question.id, async route => {
+    const data = route.request().postDataJSON();
+    data.step_reference.excerpt = "x".repeat(data.step_reference.end - data.step_reference.start);
+    await route.continue({ postData: JSON.stringify(data) });
+  }, { times: 1 });
+  await submit.click();
+  await expect(card.getByRole("alert")).toContainText(zh ? "无法核对" : "Couldn’t verify");
+  await expect(chosen).toBeChecked();
+  expect((await read()).status).toBe("waiting_for_user");
+  await card.locator("[data-remove-passage]").click();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await submit.click();
+  await expect.poll(async () => (await read()).status, { timeout: 25_000 }).toBe("completed");
+  const receipt = (await read()).clarifications?.[0];
+  expect(receipt?.answer).toBe(question.options[0]);
+  expect(receipt?.step_reference).toBeFalsy();
+});
+
+test("a passage alone does not count as an answer, and cancelling a slow lookup leaves no quote", async ({ page, request }, info) => {
+  test.setTimeout(55_000);
+  const zh = info.project.name === "mobile";
+  const { card, previous, reader, decisions, read, back } = await openVisit(request, page, zh);
+  const picker = page.getByRole("dialog");
+  const attach = picker.getByRole("button", { name: zh ? "引用到回答" : "Quote in answer" });
+  const submit = card.getByRole("button", { name: zh ? "回答并继续" : "Answer and continue", exact: true });
+  await previous.click();
+  const trigger = reader.locator("[data-reply-quote-trigger]");
+  await trigger.click();
+  const pending = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/search/messages/context"));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/search/messages/context", async route => {
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response }).catch(() => {});
+  }, { times: 1 });
+  await attach.click();
+  await pending;
+  try {
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await back.click();
+  } finally { release(); }
+  await expect(card.locator("[data-answer-passage]")).toHaveCount(0);
+  await previous.click();
+  await trigger.click();
+  await attach.click();
+  await expect(card.locator("[data-show-passage]")).toBeFocused();
+  await expect(submit).toBeDisabled();
+  await expect(card.getByRole("radio").first()).not.toBeChecked();
+  expect(decisions).toEqual([]);
+  expect((await read()).status).toBe("waiting_for_user");
+});

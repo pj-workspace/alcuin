@@ -8,18 +8,27 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
-from alcuin_core.tasks import TERMINAL_TASK_STATUSES, approval_preview_fields
+from alcuin_core.tasks import (
+    TERMINAL_TASK_STATUSES,
+    TaskCreate,
+    approval_display_labels,
+    approval_preview_fields,
+    next_task_guidance,
+)
 from alcuin_core.contracts import (
     PUBLIC_RUN_FAILURE_CODES,
     AgentCreate,
     AgentDefinition,
+    AnswerUpdate,
+    ApprovalDecision,
     ArtifactSelection,
     AttachmentPassage,
     CitationReference,
     SavedMessageReference,
     QuestionRevision,
+    ReplyCorrection,
     ExtensionManifest,
     KnowledgeSourceCreate,
     utc_now,
@@ -41,6 +50,7 @@ from .errors import (
     ArtifactVersionConflict,
     AttachmentBindingError,
     QuestionRevisionUnavailable,
+    ReplyCorrectionUnavailable,
     RepositoryConflict,
     TaskRevisionConflict,
     TaskTransitionConflict,
@@ -59,6 +69,20 @@ _BRANCHABLE_REPLY = f"""({_BRANCHABLE_RUN} AND EXISTS (
     WHERE output.workspace_id = r.workspace_id AND output.thread_id = r.thread_id AND output.run_id = r.id
         AND output.role = 'assistant' AND output.status = 'completed'
         AND part->>'type' = 'text' AND part->>'text' ~ '[^[:space:]]'))"""
+
+
+_PENDING_REQUESTS = """WITH pending AS (
+    SELECT i.workspace_id, i.run_id, r.thread_id, 'question' AS kind,
+           i.id AS request_id, i.created_at AS requested_at
+    FROM run_inputs i JOIN runs r ON r.workspace_id = i.workspace_id AND r.id = i.run_id
+    WHERE i.workspace_id = ? AND i.status = 'pending' AND i.continuation_json IS NOT NULL
+      AND r.status = 'waiting_for_input'
+    UNION ALL
+    SELECT a.workspace_id, a.run_id, r.thread_id, 'approval' AS kind,
+           a.id AS request_id, a.created_at AS requested_at
+    FROM approvals a JOIN runs r ON r.workspace_id = a.workspace_id AND r.id = a.run_id
+    WHERE a.workspace_id = ? AND a.status = 'pending' AND r.status = 'waiting_for_approval'
+)"""
 
 
 def new_id(prefix: str) -> str:
@@ -185,6 +209,10 @@ class SqlRepository(HumanInputStorage):
                 # Only these two verified scalar strings are document text. All
                 # identifiers/metadata still pass the ordinary recursive check.
                 checked = {key: value for key, value in part.items() if key not in {"content", "title"}}
+            elif part.get("type") == "answer_update":
+                AnswerUpdate.model_validate(part)
+            elif part.get("type") == "reply_correction":
+                ReplyCorrection.model_validate(part)
             elif part.get("type") == "question_revision":
                 QuestionRevision.model_validate(part)
             elif part.get("type") == "message_reference":
@@ -1004,12 +1032,12 @@ class SqlRepository(HumanInputStorage):
             if not boundary:
                 raise RepositoryConflict("A completed conversation reply is required")
             rows = self._all(
-                f"""SELECT m.id, m.run_id, m.role, body.content FROM messages m JOIN runs r
+                f"""SELECT m.id, m.run_id, m.role, body.content, body.updated_question FROM messages m JOIN runs r
                    ON r.id = m.run_id AND r.thread_id = m.thread_id AND r.workspace_id = m.workspace_id
                    CROSS JOIN LATERAL (
-                       SELECT string_agg(part->>'text', '' ORDER BY ordinal) AS content
+                       SELECT string_agg(part->>'text', '' ORDER BY ordinal) FILTER (WHERE part->>'type' = 'text') AS content,
+                              max(part->>'question') FILTER (WHERE part->>'type' = 'answer_update') AS updated_question
                        FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
-                       WHERE part->>'type' = 'text'
                    ) body
                    WHERE m.workspace_id = ? AND m.thread_id = ? AND m.sequence <= ?
                      AND m.status = 'completed' AND {_BRANCHABLE_REPLY}
@@ -1028,8 +1056,12 @@ class SqlRepository(HumanInputStorage):
                    SELECT ?, sequence, role, text, source_thread_id, source_run_id, source_message_id
                    FROM branch_history WHERE thread_id = ?""", (child_id, source_id),
             ).rowcount
+            # Keep the clarification understandable in the child's text-only history.
             projected = [
-                {"sequence": sequence, "role": row["role"], "text": sanitize_text(row["content"]),
+                {"sequence": sequence, "role": row["role"], "text": sanitize_text(
+                    f"Updated answer to {row['updated_question']}\n{row['content']}"
+                    if row["updated_question"] else row["content"]
+                ),
                  "run_id": row["run_id"], "message_id": row["id"]}
                 for sequence, row in enumerate(rows, inherited + 1)
             ]
@@ -1072,6 +1104,14 @@ class SqlRepository(HumanInputStorage):
             (workspace_id, thread_id),
         )
         return self._thread(row) if row else None
+
+    def thread_has_operator_updates(self, workspace_id: str, thread_id: str) -> bool:
+        return self._one(
+            """SELECT 1 FROM messages WHERE workspace_id = ? AND thread_id = ? AND role = 'user'
+               AND (parts_json::jsonb @> '[{"type":"answer_update"}]'::jsonb
+                    OR parts_json::jsonb @> '[{"type":"reply_correction"}]'::jsonb) LIMIT 1""",
+            (workspace_id, thread_id),
+        ) is not None
 
     def list_threads(self, workspace_id: str) -> list[dict[str, Any]]:
         rows = self._all(
@@ -1124,12 +1164,8 @@ class SqlRepository(HumanInputStorage):
             (query, quotable_only, query, guard_chars, workspace_id, thread_id, thread_id),
         )]
 
-    def resolve_message_reference(
-        self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
-    ) -> dict[str, Any] | None:
-        row = self._one(
-            """SELECT t.title AS thread_title, m.created_at,
-                      body.content AS source_text
+    _REFERENCE_SOURCES = """SELECT m.id AS message_id, m.workspace_id, m.thread_id, m.run_id,
+                      m.role, t.title AS thread_title, m.created_at, body.content AS source_text
                FROM messages m
                JOIN threads t ON t.workspace_id = m.workspace_id AND t.id = m.thread_id
                JOIN runs r ON r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id AND r.id = m.run_id
@@ -1138,15 +1174,97 @@ class SqlRepository(HumanInputStorage):
                    FROM jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
                    WHERE part->>'type' = 'text'
                ) body
-               WHERE m.workspace_id = ? AND m.thread_id = ? AND m.run_id = ? AND m.role = ?
-                 AND m.status = 'completed'
-                 AND (m.role = 'user' OR (m.role = 'assistant' AND r.status = 'completed'))
-                 AND ? <= char_length(body.content)""",
+               WHERE m.status = 'completed'
+                 AND (m.role = 'user' OR (m.role = 'assistant' AND r.status = 'completed'))"""
+
+    def resolve_message_reference(
+        self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
+    ) -> dict[str, Any] | None:
+        row = self._one(
+            f"""SELECT thread_title, created_at, source_text FROM ({self._REFERENCE_SOURCES}) source
+                WHERE workspace_id = ? AND thread_id = ? AND run_id = ? AND role = ?
+                  AND ? <= char_length(source_text)""",
             (workspace_id, thread_id, run_id, role, end),
         )
         if not row or not row["source_text"][start:end].strip():
             return None
         return dict(row)
+
+    def reply_correction_sources(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int,
+    ) -> list[dict[str, Any]]:
+        # The unique (run_id, role) index gives one pair per Run. Restrict
+        # children by the persisted parent before reading any reply text.
+        rows = self._all(
+            f"""WITH pairs AS NOT MATERIALIZED (
+                    SELECT r.id, u.sequence AS asked, m.sequence AS answered,
+                           u.parts_json::jsonb AS question, m.parts_json AS reply, m.created_at
+                    FROM runs r
+                    JOIN messages u ON u.workspace_id = r.workspace_id AND u.thread_id = r.thread_id
+                        AND u.run_id = r.id AND u.role = 'user' AND u.status = 'completed'
+                    JOIN messages m ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+                        AND m.run_id = r.id AND m.role = 'assistant' AND m.status = 'completed'
+                    WHERE r.workspace_id = ? AND r.thread_id = ? AND u.sequence < m.sequence
+                      AND {_BRANCHABLE_RUN}
+                )
+                SELECT c.id AS run_id, c.created_at, c.question AS parts,
+                       (SELECT string_agg(part->>'text', '' ORDER BY ordinal)
+                        FROM jsonb_array_elements(c.reply::jsonb) WITH ORDINALITY AS output(part, ordinal)
+                        WHERE part->>'type' = 'text') AS revised_text
+                FROM pairs p JOIN pairs c ON p.answered < c.asked
+                WHERE p.id = ? AND c.question->1->>'type' = 'reply_correction'
+                  AND c.question->1->>'run_id' = p.id
+                  AND c.question->2->'start' < to_jsonb(?::int)
+                  AND c.question->2->'end' > to_jsonb(?::int)
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p.question) part
+                      WHERE part->>'type' = 'task_instruction' OR part->>'source' IN ('embed', 'requested_tool'))
+                ORDER BY c.asked""",
+            (workspace_id, thread_id, run_id, end, start),
+        )
+        return [{**row, "parts": self._decoded_json(row["parts"])} for row in rows]
+
+    def save_passage(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int, digest: str,
+    ) -> dict[str, Any] | None:
+        # Recheck the exact output validated by the API in the write statement.
+        row = self._one(
+            f"""INSERT INTO saved_passages
+                (id, workspace_id, thread_id, run_id, message_id, start_offset, end_offset, source_digest, saved_at)
+                SELECT ?, workspace_id, thread_id, run_id, message_id, ?, ?, ?, ?
+                FROM ({self._REFERENCE_SOURCES}) source
+                WHERE workspace_id = ? AND thread_id = ? AND run_id = ? AND role = 'assistant'
+                  AND ? <= char_length(source_text)
+                  AND encode(sha256(convert_to(source_text, 'UTF8')), 'hex') = ?
+                ON CONFLICT (workspace_id, thread_id, run_id, start_offset, end_offset)
+                DO UPDATE SET source_digest = excluded.source_digest,
+                    saved_at = CASE WHEN saved_passages.source_digest = excluded.source_digest
+                                    THEN saved_passages.saved_at ELSE excluded.saved_at END
+                RETURNING id, saved_at""",
+            (new_id("svp"), start, end, digest, utc_now(), workspace_id, thread_id, run_id, end, digest),
+        )
+        return dict(row) if row else None
+
+    def saved_passage_sources(
+        self, workspace_id: str, before: tuple[str, str] | None, limit: int,
+    ) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._all(
+            f"""SELECT p.id, p.saved_at, p.thread_id, p.run_id, p.start_offset AS start,
+                       p.end_offset AS "end", s.created_at, s.thread_title, s.source_text
+                FROM saved_passages p
+                JOIN ({self._REFERENCE_SOURCES}) s ON s.workspace_id = p.workspace_id
+                    AND s.thread_id = p.thread_id AND s.run_id = p.run_id AND s.message_id = p.message_id
+                WHERE p.workspace_id = ? AND s.role = 'assistant'
+                  AND (?::text IS NULL OR (p.saved_at, p.id) < (?, ?))
+                  AND encode(sha256(convert_to(s.source_text, 'UTF8')), 'hex') = p.source_digest
+                ORDER BY p.saved_at DESC, p.id DESC LIMIT ?""",
+            (workspace_id, before[0] if before else None, *(before or (None, None)), limit),
+        )]
+
+    def delete_saved_passage(self, workspace_id: str, passage_id: str) -> bool:
+        return self._one(
+            "DELETE FROM saved_passages WHERE workspace_id = ? AND id = ? RETURNING id",
+            (workspace_id, passage_id),
+        ) is not None
 
     def history_title_candidates(
         self, workspace_id: str, thread_ids: list[str],
@@ -2102,6 +2220,7 @@ class SqlRepository(HumanInputStorage):
         prompt: str,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         message_parts: list[dict[str, Any]] | None = None,
         estimated_tokens: int | None = None,
         attachment_ids: tuple[str, ...] = (),
@@ -2110,6 +2229,10 @@ class SqlRepository(HumanInputStorage):
         run_id, message_id, created_at = new_id("run"), new_id("msg"), utc_now()
         parts = message_parts or ([{"type": "text", "text": prompt}] if prompt else [])
         self._validate_persisted_parts(parts)
+        if any(part.get("type") == "followup" for part in parts):
+            raise ValueError("follow-up metadata must be derived from the preceding Run")
+        if followup_delivery is not None and (followup_delivery != "after_reply" or not followup_to_run_id):
+            raise ValueError("after_reply requires a follow-up Run pointer")
         if len(attachment_ids) > 4:
             raise AttachmentBindingError(
                 "too_many_attachments",
@@ -2146,6 +2269,10 @@ class SqlRepository(HumanInputStorage):
                 raise RepositoryConflict(
                     "Run Agent version must match the immutable Thread version"
                 )
+            if any(part.get("type") == "reply_correction" for part in parts):
+                if followup_to_run_id or not 1 <= len(prompt.strip()) <= 2_000:
+                    raise ReplyCorrectionUnavailable()
+                self._check_reply_correction_locked(workspace_id, thread_id, prompt, parts)
             revisions = [part for part in parts if part.get("type") == "question_revision"]
             if revisions:
                 origin_id = revisions[0]["run_id"]
@@ -2155,18 +2282,22 @@ class SqlRepository(HumanInputStorage):
             if followup_to_run_id is not None:
                 predecessor = self._one(
                     """SELECT r.id, r.status FROM messages m
-                    JOIN runs r ON r.id = m.run_id AND r.workspace_id = m.workspace_id
+                    JOIN runs r ON r.id = m.run_id AND r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id
                     WHERE m.workspace_id = ? AND m.thread_id = ? AND m.role = 'user'
                     ORDER BY m.sequence DESC LIMIT 1""",
                     (workspace_id, thread_id),
                 )
+                allowed_statuses = ("completed",) if followup_delivery == "after_reply" else ("cancelled", "completed")
                 if (
                     not predecessor
                     or predecessor["id"] != followup_to_run_id
-                    or predecessor["status"] not in ("cancelled", "completed")
+                    or predecessor["status"] not in allowed_statuses
                 ):
                     raise RepositoryConflict("The current Run cannot accept this follow-up")
-                parts = [*parts, {"type": "followup", "run_id": followup_to_run_id}]
+                followup = {"type": "followup", "run_id": followup_to_run_id}
+                if followup_delivery is not None:
+                    followup["delivery"] = followup_delivery
+                parts = [*parts, followup]
             active = self._one(
                 """SELECT id FROM runs WHERE workspace_id = ? AND thread_id = ?
                 AND status IN ('queued', 'running', 'waiting_for_approval', 'waiting_for_input', 'cancel_requested') LIMIT 1""",
@@ -2285,6 +2416,40 @@ class SqlRepository(HumanInputStorage):
                 )
         return self.get_run(workspace_id, run_id) or {}
 
+    def _check_reply_correction_locked(
+        self, workspace_id: str, thread_id: str, prompt: str, parts: list[dict[str, Any]],
+    ) -> None:
+        # Pin the completed pair while accepting the new turn. Branchable runs
+        # already exclude Task links and legacy requested-tool invocations.
+        if ([p.get("type") for p in parts] != ["text", "reply_correction", "message_reference"]
+                or parts[0] != {"type": "text", "text": prompt.strip()}):
+            raise ReplyCorrectionUnavailable()
+        ref = SavedMessageReference.model_validate(parts[2])
+        if ref.thread_id != thread_id or ref.role != "assistant" or ref.run_id != parts[1]["run_id"]:
+            raise ReplyCorrectionUnavailable()
+        row = self._one(
+            f"""SELECT src.parts_json AS question, m.parts_json AS reply, m.created_at
+                FROM runs r JOIN messages src ON src.workspace_id = r.workspace_id
+                  AND src.thread_id = r.thread_id AND src.run_id = r.id AND src.role = 'user'
+                JOIN messages m ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id
+                  AND m.run_id = r.id AND m.role = 'assistant'
+                WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ? AND {_BRANCHABLE_RUN}
+                  AND src.status = 'completed' AND m.status = 'completed' AND src.sequence < m.sequence
+                  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.workspace_id = r.workspace_id
+                      AND t.thread_id = r.thread_id AND t.status != ALL(?))
+                FOR SHARE""",
+            (workspace_id, thread_id, ref.run_id, sorted(str(status) for status in TERMINAL_TASK_STATUSES)),
+        )
+        if not row or row["created_at"] != ref.created_at:
+            raise ReplyCorrectionUnavailable()
+        question = self._decoded_json(row["question"])
+        if any(p.get("type") == "task_instruction" or p.get("source") in ("embed", "requested_tool")
+               for p in question):
+            raise ReplyCorrectionUnavailable()
+        text = "".join(p["text"] for p in self._decoded_json(row["reply"]) if p.get("type") == "text")
+        if text[ref.start:ref.end] != ref.excerpt:
+            raise ReplyCorrectionUnavailable()
+
     def create_run_with_messages(
         self,
         workspace_id: str,
@@ -2295,6 +2460,7 @@ class SqlRepository(HumanInputStorage):
         estimated_tokens: int,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         attachment_ids: tuple[str, ...] = (),
         max_total_attachment_bytes: int = 20 * 1024 * 1024,
     ) -> dict[str, Any]:
@@ -2305,6 +2471,7 @@ class SqlRepository(HumanInputStorage):
             agent_version_id,
             prompt,
             followup_to_run_id=followup_to_run_id,
+            followup_delivery=followup_delivery,
             message_parts=parts,
             estimated_tokens=estimated_tokens,
             attachment_ids=attachment_ids,
@@ -2954,33 +3121,77 @@ class SqlRepository(HumanInputStorage):
         )
         return self._run(row) if row else None
 
-    def list_pending_requests(self, workspace_id: str) -> dict[str, Any]:
+    def list_pending_requests(
+        self, workspace_id: str, limit: int = 5, *, after: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
+        # Keep the count and page in one snapshot, including when the cursor is past the last item.
+        boundary = "WHERE (requested_at, request_id) > (?, ?)" if after else ""
         rows = self._all(
-            """WITH pending AS (
-                SELECT i.workspace_id, i.run_id, r.thread_id, 'question' AS kind,
-                       i.id AS request_id, i.created_at AS requested_at
-                FROM run_inputs i JOIN runs r ON r.workspace_id = i.workspace_id AND r.id = i.run_id
-                WHERE i.workspace_id = ? AND i.status = 'pending' AND i.continuation_json IS NOT NULL
-                  AND r.status = 'waiting_for_input'
-                UNION ALL
-                SELECT a.workspace_id, a.run_id, r.thread_id, 'approval' AS kind,
-                       a.id AS request_id, a.created_at AS requested_at
-                FROM approvals a JOIN runs r ON r.workspace_id = a.workspace_id AND r.id = a.run_id
-                WHERE a.workspace_id = ? AND a.status = 'pending' AND r.status = 'waiting_for_approval'
+            _PENDING_REQUESTS + f""", page AS (
+                SELECT * FROM pending {boundary}
+                ORDER BY requested_at, request_id LIMIT ?
             )
             SELECT p.thread_id, p.run_id, p.kind, p.request_id, p.requested_at,
-                   t.id AS task_id, COUNT(*) OVER () AS total
-            FROM pending p
+                   t.id AS task_id, counts.total
+            FROM (SELECT COUNT(*) AS total FROM pending) counts
+            LEFT JOIN page p ON true
             LEFT JOIN task_run_links l ON l.workspace_id = p.workspace_id AND l.run_id = p.run_id
             LEFT JOIN tasks t ON t.workspace_id = p.workspace_id AND t.id = l.task_id AND t.thread_id = p.thread_id
-            ORDER BY p.requested_at, p.request_id LIMIT 5""",
-            (workspace_id, workspace_id),
+            ORDER BY p.requested_at, p.request_id""",
+            (workspace_id, workspace_id, *(after or ()), limit),
         )
         return {
             "items": [{key: value for key, value in row.items() if key != "total" and value is not None}
-                      for row in rows],
-            "total": int(rows[0]["total"]) if rows else 0,
+                      for row in rows if row["request_id"] is not None],
+            "total": int(rows[0]["total"]),
         }
+
+    def get_pending_request(
+        self, workspace_id: str, run_id: str, request_id: str, kind: Literal["question", "approval"],
+    ) -> dict[str, Any] | None:
+        # Recheck eligibility and project the public text in a single snapshot.
+        # Even an incomplete Task link must never fall back to its generated Run prompt.
+        row = self._one(
+            _PENDING_REQUESTS + """
+            SELECT p.thread_id, p.run_id, p.kind, p.request_id, p.requested_at, t.id AS task_id,
+                   CASE WHEN l.run_id IS NOT NULL THEN t.goal ELSE (
+                       SELECT string_agg(part->>'text', '' ORDER BY ordinal)
+                       FROM messages m
+                       CROSS JOIN LATERAL jsonb_array_elements(m.parts_json::jsonb) WITH ORDINALITY AS parts(part, ordinal)
+                       WHERE m.workspace_id = p.workspace_id AND m.thread_id = p.thread_id
+                         AND m.run_id = p.run_id AND m.role = 'user' AND part->>'type' = 'text'
+                         AND jsonb_typeof(part->'text') = 'string'
+                   ) END AS origin_excerpt,
+                   CASE WHEN step.step_key = 'intervention-' || (step.input_json::json->>'intervention_id')
+                        THEN 'Apply follow-up instructions' ELSE step.title END AS task_step_title,
+                   i.question_json::jsonb->'question' AS question,
+                   req.body->'tool' AS tool, req.body->'title' AS title,
+                   req.body->'approval_labels' AS approval_labels
+            FROM pending p
+            LEFT JOIN task_run_links l ON l.workspace_id = p.workspace_id AND l.run_id = p.run_id
+            LEFT JOIN tasks t ON t.workspace_id = p.workspace_id AND t.id = l.task_id AND t.thread_id = p.thread_id
+            LEFT JOIN task_steps step ON step.workspace_id = t.workspace_id AND step.task_id = t.id AND step.id = l.step_id
+            LEFT JOIN run_inputs i ON p.kind = 'question' AND i.workspace_id = p.workspace_id
+              AND i.run_id = p.run_id AND i.id = p.request_id
+            LEFT JOIN approvals a ON p.kind = 'approval' AND a.workspace_id = p.workspace_id
+              AND a.run_id = p.run_id AND a.id = p.request_id
+            LEFT JOIN LATERAL (
+                SELECT COALESCE((
+                    SELECT e.payload_json::jsonb FROM events e WHERE e.workspace_id = a.workspace_id
+                      AND e.run_id = a.run_id AND e.type = 'approval.required'
+                      AND e.payload_json::jsonb->>'approval_id' = a.id ORDER BY e.sequence LIMIT 1
+                ), a.request_json::jsonb) AS body
+            ) req ON true
+            WHERE p.run_id = ? AND p.request_id = ? AND p.kind = ?""",
+            (workspace_id, workspace_id, run_id, request_id, kind),
+        )
+        if not row:
+            return None
+        result: dict[str, Any] = {key: value for key, value in row.items()
+                                  if key != "approval_labels" and isinstance(value, str)}
+        if labels := approval_display_labels(row["approval_labels"], {}):
+            result["approval_labels"] = labels
+        return result
 
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
@@ -3404,6 +3615,46 @@ class SqlRepository(HumanInputStorage):
         )
         return {"title": row["title"], "goal": row["goal"]} if row else None
 
+    def list_task_step_origins(
+        self, workspace_id: str, thread_id: str, message_ids: list[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Resolve only the requested assistant outputs, including those from older Tasks."""
+        if not message_ids:
+            return {}
+        # The unique (run_id, role) index identifies the Run's output_message_id
+        # even for legacy results that did not snapshot the message ID.
+        rows = self._all(
+            """SELECT m.id AS message_id, t.id AS task_id, s.id AS step_id, s.position AS ordinal,
+                      CASE WHEN s.step_key = 'intervention-' || (s.input_json::json->>'intervention_id')
+                           THEN 'Apply follow-up instructions' ELSE s.title END AS title
+               FROM messages m
+               JOIN runs r ON r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id AND r.id = m.run_id
+               JOIN task_run_links l ON l.workspace_id = r.workspace_id AND l.run_id = r.id
+               JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id AND t.thread_id = r.thread_id
+               JOIN task_steps s ON s.workspace_id = t.workspace_id AND s.task_id = t.id
+                 AND s.plan_id = t.current_plan_id AND s.id = l.step_id
+               JOIN task_step_attempts a ON a.workspace_id = t.workspace_id AND a.task_id = t.id
+                 AND a.step_id = s.id AND a.id = l.attempt_id
+               WHERE m.workspace_id = ? AND m.thread_id = ? AND m.id = ANY(?)
+                 AND m.role = 'assistant' AND m.status = 'completed' AND r.status = 'completed'
+                 AND t.status = 'completed' AND s.status = 'completed' AND a.status = 'completed'
+                 AND a.attempt = (SELECT MAX(x.attempt) FROM task_step_attempts x
+                     WHERE x.workspace_id = a.workspace_id AND x.task_id = a.task_id AND x.step_id = a.step_id)
+                 AND EXISTS (
+                     SELECT 1 FROM jsonb_array_elements(
+                         CASE WHEN jsonb_typeof(t.result_json::jsonb->'steps') = 'array'
+                              THEN t.result_json::jsonb->'steps' ELSE '[]'::jsonb END
+                     ) AS saved(step)
+                     WHERE step->>'step_id' = s.id AND step->>'run_id' = r.id
+                       AND COALESCE(step->>'message_id', m.id) = m.id
+                 )""",
+            (workspace_id, thread_id, message_ids),
+        )
+        return {
+            row["message_id"]: {key: row[key] for key in ("task_id", "step_id", "ordinal", "title")}
+            for row in rows
+        }
+
     def list_revisable_questions(
         self, workspace_id: str, thread_id: str, run_ids: list[str],
     ) -> dict[str, str]:
@@ -3416,6 +3667,7 @@ class SqlRepository(HumanInputStorage):
                CROSS JOIN LATERAL jsonb_array_elements(m.parts_json::jsonb) text_part(value)
                WHERE r.workspace_id = ? AND r.thread_id = ? AND r.id = ANY(?)
                  AND text_part.value->>'type' = 'text' AND text_part.value->>'source' IS NULL
+                 AND NOT (m.parts_json::jsonb @> '[{"type":"answer_update"}]'::jsonb)
                  AND r.status IN ('completed', 'failed', 'cancelled')
                  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.workspace_id = r.workspace_id AND t.thread_id = r.thread_id
                     AND t.status != ALL(?))
@@ -3443,6 +3695,16 @@ class SqlRepository(HumanInputStorage):
         if row["parts_json"] is None:
             return row["input"]
         parts = self._decoded_json(row["parts_json"])
+        # Other tools can also emit citations during an update. Its text is
+        # the full replacement answer, never the source question.
+        if any(isinstance(part, dict) and part.get("type") == "answer_update" for part in parts):
+            if len(parts) != 2 or parts[0] != {"type": "text", "text": row["input"]}:
+                return None
+            try:
+                target = AnswerUpdate.model_validate(parts[1])
+            except ValueError:
+                return None
+            return target.question if target.run_id != run_id else None
         return "\n".join(
             part["text"] for part in parts if isinstance(part, dict)
             and part.get("type") == "text" and isinstance(part.get("text"), str)
@@ -3481,6 +3743,52 @@ class SqlRepository(HumanInputStorage):
             (workspace_id, run_id),
         )
         return [self._execution_event_projection(row) for row in rows]
+
+    def list_thread_correction_context_events(
+        self, workspace_id: str, thread_id: str, run_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """Restore pointers to user changes without loading full context traces."""
+        selected_ids = list(dict.fromkeys(run_ids))
+        if len(selected_ids) > 50:
+            raise ValueError("At most 50 Runs may be projected per Thread page")
+        if not selected_ids:
+            return []
+        placeholders = ",".join("?" for _ in selected_ids)
+        rows = self._all(
+            f"""SELECT e.id, e.run_id, e.sequence, e.type, e.created_at,
+                  jsonb_build_object('approval_corrections',
+                    e.payload_json::jsonb->'approval_corrections', 'answer_updates',
+                    e.payload_json::jsonb->'answer_updates')::text AS payload_json
+                FROM events e JOIN runs r
+                  ON r.id = e.run_id AND r.workspace_id = e.workspace_id
+                WHERE e.workspace_id = ? AND r.thread_id = ?
+                  AND e.run_id IN ({placeholders}) AND e.type = 'context.assembled'
+                  AND (jsonb_typeof(e.payload_json::jsonb->'approval_corrections') = 'array'
+                       OR jsonb_typeof(e.payload_json::jsonb->'answer_updates') = 'array')
+                ORDER BY e.run_id, e.sequence""",
+            (workspace_id, thread_id, *selected_ids),
+        )
+        result = []
+        projections = (
+            ("approval_corrections", ("run_id", "approval_id", "event_id"), 6),
+            ("answer_updates", ("run_id", "source_run_id", "input_id"), 8),
+        )
+        for row in rows:
+            event = self._execution_event_projection(row)
+            payload = {}
+            for name, keys, limit in projections:
+                pointers = event["payload"].get(name)
+                if not isinstance(pointers, list):
+                    continue
+                refs = [
+                    {key: ref[key] for key in keys} for ref in pointers[-limit:]
+                    if isinstance(ref, dict) and all(isinstance(ref.get(k), str) and ref[k].strip() for k in keys)
+                ]
+                if refs:
+                    payload[name] = refs
+            if payload:
+                result.append({**event, "payload": payload})
+        return result
 
     def list_thread_approval_events(
         self, workspace_id: str, thread_id: str, run_ids: list[str]
@@ -3532,21 +3840,52 @@ class SqlRepository(HumanInputStorage):
             "payload": json.loads(row["payload_json"]),
         }
 
+    @classmethod
+    def _correction_binding(
+        cls, workspace_id: str, run_id: str, approval_id: str, request: dict[str, Any], checkpoint: dict[str, Any]
+    ) -> str:
+        # Bind the adapter's capability to this exact snapshot, including its
+        # remaining budget. Keep the fingerprint out of all public projections.
+        return hashlib.sha256(cls._json([workspace_id, run_id, approval_id, request, checkpoint]).encode()).hexdigest()
+
     def suspend_run_for_approval(
-        self, workspace_id: str, run_id: str, request: dict[str, Any], checkpoint: dict[str, Any]
+        self, workspace_id: str, run_id: str, request: dict[str, Any], checkpoint: dict[str, Any],
+        *, can_correct: bool = False,
     ) -> dict[str, Any]:
         self._validate_no_raw_secrets(request)
         self._validate_no_raw_secrets(checkpoint)
+        approval_id, created_at = new_id("apr"), utc_now()
+        public = {**request, "approval_id": approval_id}
         serialized = self._json(checkpoint)
         if len(serialized.encode()) > 2_000_000:
             raise ValueError("Approval continuation exceeds the safe size limit")
-        approval_id, created_at = new_id("apr"), utc_now()
+        if can_correct:
+            binding = self._correction_binding(workspace_id, run_id, approval_id, request, checkpoint)
+            bound = self._json({**checkpoint, "_correction_binding": binding})
+            # Near the existing storage limit, keep ordinary decisions usable.
+            if len(bound.encode()) <= 2_000_000:
+                public["can_correct"] = True
+                serialized = bound
         with self.lock, self.connection:
             run = self._one("SELECT status FROM runs WHERE workspace_id = ? AND id = ? FOR UPDATE", (workspace_id, run_id))
             if not run or run["status"] != "running":
                 raise RepositoryConflict("Run is not available for approval")
             if self._one("SELECT 1 FROM task_run_links WHERE workspace_id = ? AND run_id = ?", (workspace_id, run_id)):
                 raise RepositoryConflict("Task continuation requires a Task suspension boundary")
+            # Only the immediately preceding decision can explain a revision.
+            # Filtering by tool or correction before LIMIT would revive older ones.
+            previous = self._one(
+                """SELECT payload_json FROM events WHERE workspace_id = ? AND run_id = ?
+                   AND type = 'approval.decided' ORDER BY sequence DESC LIMIT 1""",
+                (workspace_id, run_id),
+            )
+            if previous:
+                decision = self._decoded_json(previous["payload_json"])
+                if (
+                    decision.get("decision") == "denied" and decision.get("correction")
+                    and decision.get("tool") == request.get("tool")
+                ):
+                    public["corrected_from_approval_id"] = decision["approval_id"]
             self.connection.execute(
                 "INSERT INTO approvals (id, workspace_id, run_id, status, request_json, created_at) VALUES (?, ?, ?, 'pending', ?, ?)",
                 (approval_id, workspace_id, run_id, self._json(request), created_at),
@@ -3556,7 +3895,7 @@ class SqlRepository(HumanInputStorage):
                 (approval_id, workspace_id, run_id, serialized),
             )
             self.connection.execute("UPDATE runs SET status = 'waiting_for_approval' WHERE workspace_id = ? AND id = ?", (workspace_id, run_id))
-            return self._append_event_locked(workspace_id, run_id, "approval.required", {**request, "approval_id": approval_id})
+            return self._append_event_locked(workspace_id, run_id, "approval.required", public)
 
     def has_approval_continuation(self, workspace_id: str, run_id: str, approval_id: str) -> bool:
         return self._one("SELECT 1 FROM approval_continuations WHERE workspace_id = ? AND run_id = ? AND approval_id = ?", (workspace_id, run_id, approval_id)) is not None
@@ -3576,7 +3915,9 @@ class SqlRepository(HumanInputStorage):
             if row["checkpoint_json"] is None:
                 raise RepositoryConflict("Approval continuation was already consumed")
             self.connection.execute("UPDATE approval_continuations SET checkpoint_json = NULL WHERE workspace_id = ? AND run_id = ? AND approval_id = ?", (workspace_id, run_id, approval_id))
-            return json.loads(row["checkpoint_json"])
+            checkpoint = json.loads(row["checkpoint_json"])
+            checkpoint.pop("_correction_binding", None)
+            return checkpoint
 
     def create_approval(
         self, workspace_id: str, run_id: str, request: dict[str, Any]
@@ -3612,11 +3953,15 @@ class SqlRepository(HumanInputStorage):
         return result
 
     def decide_approval(
-        self, workspace_id: str, approval_id: str, decision: str, note: str | None
+        self, workspace_id: str, approval_id: str, decision: str, note: str | None,
+        *, correction: str | None = None,
     ) -> dict[str, Any] | None:
         if decision not in {"approved", "denied"}:
             raise ValueError("Approval decision must be approved or denied")
         self._validate_no_raw_secrets(note)
+        if correction is not None:
+            correction = ApprovalDecision(decision=decision, correction=correction).correction
+            self._validate_no_raw_secrets(correction)
         decided_at = utc_now()
         with self.lock, self.connection:
             approval = self._one(
@@ -3631,16 +3976,41 @@ class SqlRepository(HumanInputStorage):
             )
             if not run or run["status"] != "waiting_for_approval":
                 raise RepositoryConflict("Run is no longer waiting for approval")
+            if correction is not None:
+                self._require_correction_checkpoint_locked(approval)
             cursor = self.connection.execute(
                 """UPDATE approvals SET status = ?, note = ?, decided_at = ?
                 WHERE workspace_id = ? AND id = ? AND status = 'pending'""",
                 (decision, note, decided_at, workspace_id, approval_id),
             )
-            self._record_approval_decision_locked(approval, decision, note, decided_at)
+            self._record_approval_decision_locked(approval, decision, note, decided_at, correction=correction)
         return self.get_approval(workspace_id, approval_id) if cursor.rowcount else None
 
+    def _require_correction_checkpoint_locked(self, approval: Mapping[str, Any]) -> None:
+        workspace_id, run_id, approval_id = approval["workspace_id"], approval["run_id"], approval["id"]
+        row = self._one(
+            """SELECT checkpoint_json FROM approval_continuations c
+               WHERE c.workspace_id = ? AND c.run_id = ? AND c.approval_id = ?
+                 AND c.checkpoint_json IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM task_run_links l WHERE l.workspace_id = c.workspace_id AND l.run_id = c.run_id
+                 ) FOR UPDATE""",
+            (workspace_id, run_id, approval_id),
+        )
+        try:
+            checkpoint = json.loads(row["checkpoint_json"]) if row else None
+        except (ValueError, RecursionError):
+            checkpoint = None
+        if isinstance(checkpoint, dict):
+            binding = checkpoint.pop("_correction_binding", None)
+            if binding and binding == self._correction_binding(
+                workspace_id, run_id, approval_id, self._decoded_json(approval["request_json"]), checkpoint,
+            ):
+                return
+        raise RepositoryConflict("This approval has no available correction checkpoint")
+
     def _record_approval_decision_locked(
-        self, approval: Mapping[str, Any], decision: str, note: str | None, decided_at: str
+        self, approval: Mapping[str, Any], decision: str, note: str | None, decided_at: str,
+        *, correction: str | None = None,
     ) -> None:
         request = self._decoded_json(approval["request_json"])
         self._append_event_locked(
@@ -3648,6 +4018,7 @@ class SqlRepository(HumanInputStorage):
             {
                 "approval_id": approval["id"], "decision": decision,
                 "note": note, "decided_at": decided_at,
+                **({"correction": correction} if correction is not None else {}),
                 "tool": request.get("tool"), "call_id": request.get("call_id"),
             },
         )
@@ -5162,6 +5533,7 @@ class SqlRepository(HumanInputStorage):
             "kind": row["kind"],
             "status": row["status"],
             "message": row["content"],
+            "requested_step_id": receipt.get("requested_step_id"),
             "target_step_id": receipt.get("target_step_id") or row.get("continuation_id"),
             "target_attempt_id": receipt.get("target_attempt_id"),
             "target_run_id": row.get("linked_run_id"),
@@ -5612,6 +5984,80 @@ class SqlRepository(HumanInputStorage):
         )
         return result
 
+    def _lock_task_thread(self, workspace_id: str, thread_id: str) -> None:
+        thread = self._one(
+            "SELECT id FROM threads WHERE workspace_id = ? AND id = ? FOR UPDATE",
+            (workspace_id, thread_id),
+        )
+        if thread is None:
+            raise RepositoryConflict("Thread does not exist in this Workspace")
+
+    def _find_submission(
+        self, workspace_id: str, thread_id: str, key: str
+    ) -> Mapping[str, Any] | None:
+        return self._one(
+            """SELECT id, metadata_json::jsonb->'_task_submission'->>'sha256' AS digest
+            FROM tasks WHERE workspace_id = ? AND thread_id = ?
+            AND metadata_json::jsonb->'_task_submission'->>'id' = ?""",
+            (workspace_id, thread_id, key.lower()),
+        )
+
+    def task_submission_id(
+        self, workspace_id: str, thread_id: str, submission_id: str
+    ) -> str | None:
+        with self.lock, self.connection:
+            # Wait for a concurrent confirmation to commit before reporting a miss.
+            self._lock_task_thread(workspace_id, thread_id)
+            row = self._find_submission(workspace_id, thread_id, submission_id)
+            return str(row["id"]) if row else None
+
+    def submit_task(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        payload: TaskCreate,
+        *,
+        validate_model: Callable[[], None],
+    ) -> tuple[dict[str, Any], bool]:
+        """Return the current Task and whether this transaction created it."""
+        with self.lock, self.connection:
+            # Serialize submissions across processes, including when no Task exists yet.
+            self._lock_task_thread(workspace_id, thread_id)
+            metadata = {}
+            if payload.submission_id is not None:
+                key = payload.submission_id.lower()
+                request = json.dumps(
+                    payload.model_dump(mode="json", exclude={"submission_id"}),
+                    sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                )
+                digest = hashlib.sha256(request.encode()).hexdigest()
+                existing = self._find_submission(workspace_id, thread_id, key)
+                if existing:
+                    if existing["digest"] != digest:
+                        raise RepositoryConflict("Task submission already used with different content")
+                    return self.get_task(workspace_id, existing["id"]) or {}, False
+                metadata = {"_task_submission": {"id": key, "sha256": digest}}
+
+            # A replay must still work if the model catalog has since changed.
+            validate_model()
+            task_id, revision = self._create_task_locked(
+                workspace_id,
+                thread_id,
+                payload.goal,
+                metadata=metadata,
+                provider_override=payload.provider_override,
+                model_override=payload.model_override,
+                reasoning_effort=payload.reasoning_effort,
+            )
+            if payload.steps:
+                self._replace_task_plan_locked(
+                    workspace_id,
+                    task_id,
+                    expected_revision=revision,
+                    steps=[step.model_dump(mode="json") for step in payload.steps],
+                )
+            return self.get_task(workspace_id, task_id) or {}, True
+
     def create_task(
         self,
         workspace_id: str,
@@ -5624,6 +6070,29 @@ class SqlRepository(HumanInputStorage):
         model_override: str | None = None,
         reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
+        if metadata and "_task_submission" in metadata:
+            raise ValueError("Reserved Task submission metadata")
+        with self.lock, self.connection:
+            self._lock_task_thread(workspace_id, thread_id)
+            task_id, _ = self._create_task_locked(
+                workspace_id, thread_id, goal, title=title, metadata=metadata,
+                provider_override=provider_override, model_override=model_override,
+                reasoning_effort=reasoning_effort,
+            )
+        return self.get_task(workspace_id, task_id) or {}
+
+    def _create_task_locked(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        goal: str,
+        *,
+        title: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        provider_override: str | None = None,
+        model_override: str | None = None,
+        reasoning_effort: str | None = None,
+    ) -> tuple[str, int]:
         normalized_goal = goal.strip()
         normalized_title = (title or normalized_goal[:120]).strip()
         if not normalized_goal or len(normalized_goal) > 4_000:
@@ -5640,74 +6109,67 @@ class SqlRepository(HumanInputStorage):
         }:
             raise ValueError("Task reasoning_effort is invalid")
         safe_metadata = metadata or {}
-        self._validate_no_raw_secrets(safe_metadata)
+        self._validate_no_raw_secrets([safe_metadata, normalized_goal, normalized_title, model_override])
         task_id, created_at = new_id("task"), utc_now()
-        with self.lock, self.connection:
-            thread = self._one(
-                "SELECT id FROM threads WHERE workspace_id = ? AND id = ? FOR UPDATE",
-                (workspace_id, thread_id),
-            )
-            if thread is None:
-                raise RepositoryConflict("Thread does not exist in this Workspace")
-            self.connection.execute(
-                """INSERT INTO tasks
-                (id, workspace_id, thread_id, title, goal, status, revision,
-                 next_event_sequence, next_checkpoint_sequence, metadata_json,
-                 created_at, updated_at, model_override, reasoning_effort, provider_override)
-                VALUES (?, ?, ?, ?, ?, 'draft', 0, 0, 0, ?, ?, ?, ?, ?, ?)""",
-                (
-                    task_id,
-                    workspace_id,
-                    thread_id,
-                    normalized_title,
-                    normalized_goal,
-                    self._json(safe_metadata),
-                    created_at,
-                    created_at,
-                    model_override,
-                    reasoning_effort,
-                    provider_override,
-                ),
-            )
-            plan_id = new_id("plan")
-            self.connection.execute(
-                """INSERT INTO task_plans
-                (id, workspace_id, task_id, generation, status, goal_snapshot,
-                 created_at, updated_at)
-                VALUES (?, ?, ?, 1, 'active', ?, ?, ?)""",
-                (
-                    plan_id,
-                    workspace_id,
-                    task_id,
-                    normalized_goal,
-                    created_at,
-                    created_at,
-                ),
-            )
-            self.connection.execute(
-                """UPDATE tasks SET current_plan_id = ?
-                WHERE workspace_id = ? AND id = ?""",
-                (plan_id, workspace_id, task_id),
-            )
-            self._set_task_dispatch_locked(workspace_id, task_id, "blocked")
-            task = self._get_task_locked(workspace_id, task_id, for_update=True)
-            self._record_task_transition_locked(
+        self.connection.execute(
+            """INSERT INTO tasks
+            (id, workspace_id, thread_id, title, goal, status, revision,
+             next_event_sequence, next_checkpoint_sequence, metadata_json,
+             created_at, updated_at, model_override, reasoning_effort, provider_override)
+            VALUES (?, ?, ?, ?, ?, 'draft', 0, 0, 0, ?, ?, ?, ?, ?, ?)""",
+            (
+                task_id,
                 workspace_id,
-                task,
-                expected_revision=0,
-                event_type="task.created",
-                payload={
-                    "title": normalized_title,
-                    "goal": normalized_goal,
-                    "plan_id": plan_id,
-                    "generation": 1,
-                    "steps": [],
-                    "provider_override": provider_override,
-                    "model_override": model_override,
-                    "reasoning_effort": reasoning_effort,
-                },
-            )
-        return self.get_task(workspace_id, task_id) or {}
+                thread_id,
+                normalized_title,
+                normalized_goal,
+                self._json(safe_metadata),
+                created_at,
+                created_at,
+                model_override,
+                reasoning_effort,
+                provider_override,
+            ),
+        )
+        plan_id = new_id("plan")
+        self.connection.execute(
+            """INSERT INTO task_plans
+            (id, workspace_id, task_id, generation, status, goal_snapshot,
+             created_at, updated_at)
+            VALUES (?, ?, ?, 1, 'active', ?, ?, ?)""",
+            (
+                plan_id,
+                workspace_id,
+                task_id,
+                normalized_goal,
+                created_at,
+                created_at,
+            ),
+        )
+        self.connection.execute(
+            """UPDATE tasks SET current_plan_id = ?
+            WHERE workspace_id = ? AND id = ?""",
+            (plan_id, workspace_id, task_id),
+        )
+        self._set_task_dispatch_locked(workspace_id, task_id, "blocked")
+        task = self._get_task_locked(workspace_id, task_id, for_update=True)
+        updated, _, _ = self._record_task_transition_locked(
+            workspace_id,
+            task,
+            expected_revision=0,
+            event_type="task.created",
+            payload={
+                "title": normalized_title,
+                "goal": normalized_goal,
+                "plan_id": plan_id,
+                "generation": 1,
+                "steps": [],
+                "provider_override": provider_override,
+                "model_override": model_override,
+                "reasoning_effort": reasoning_effort,
+            },
+        )
+        return task_id, int(updated["revision"])
 
     def _task_approvals(self, workspace_id: str, task_id: str) -> list[dict[str, Any]]:
         # Read only public labels and receipt status. Tool parameters, checkpoint
@@ -5718,8 +6180,10 @@ class SqlRepository(HumanInputStorage):
                    COALESCE(req.body->>'title', '') AS title,
                    COALESCE(req.body->>'description', '') AS description,
                    req.body->'display_arguments' AS display_arguments,
+                   req.body->'approval_labels' AS approval_labels,
                    COALESCE(req.body->>'arguments_partial', 'true') <> 'false' AS arguments_partial,
                    a.status, a.note, a.decided_at, receipt.status AS receipt_status,
+                   req.created_at AS requested_at, receipt.created_at AS completed_at,
                    EXISTS (SELECT 1 FROM task_events h
                      WHERE h.workspace_id = l.workspace_id AND h.task_id = l.task_id
                        AND h.type = 'task.resumed' AND h.payload_json::jsonb->>'approval_id' = a.id
@@ -5737,7 +6201,7 @@ class SqlRepository(HumanInputStorage):
                  AND x.step_id = s.id AND x.id = l.attempt_id
                JOIN approvals a ON a.workspace_id = l.workspace_id AND a.run_id = r.id
                JOIN LATERAL (
-                   SELECT e.payload_json::jsonb AS body FROM events e
+                   SELECT e.payload_json::jsonb AS body, e.created_at FROM events e
                    WHERE e.workspace_id = a.workspace_id AND e.run_id = a.run_id AND e.type = 'approval.required'
                      AND e.payload_json::jsonb->>'approval_id' = a.id ORDER BY e.sequence LIMIT 1
                ) req ON true
@@ -5747,21 +6211,26 @@ class SqlRepository(HumanInputStorage):
                    ORDER BY h.sequence DESC LIMIT 1
                ) suspension ON true
                LEFT JOIN LATERAL (
-                   SELECT CASE WHEN COUNT(*) FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id) = 1
-                       THEN MAX(e.payload_json::jsonb->>'status') FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id)
-                       WHEN COUNT(*) = 1 THEN MAX(e.payload_json::jsonb->>'status') END AS status
-                   FROM events e WHERE a.status = 'approved' AND e.workspace_id = a.workspace_id AND e.run_id = a.run_id
-                     AND e.type = 'tool.completed' AND e.payload_json::jsonb->>'status' IN ('failed', 'succeeded')
-                     AND e.payload_json::jsonb->>'tool' = req.body->>'tool'
-                     AND e.payload_json::jsonb->>'call_id' = req.body->>'call_id'
-                     AND e.sequence > (SELECT MIN(d.sequence) FROM events d WHERE d.workspace_id = a.workspace_id
-                         AND d.run_id = a.run_id AND d.type = 'approval.decided'
-                         AND d.payload_json::jsonb->>'approval_id' = a.id)
-                     AND (e.payload_json::jsonb->>'approval_id' = a.id OR (
-                       e.payload_json::jsonb->>'approval_id' IS NULL AND NOT EXISTS (
-                         SELECT 1 FROM approvals other WHERE other.workspace_id = a.workspace_id
-                           AND other.run_id = a.run_id AND other.id <> a.id
-                           AND other.request_json::jsonb->>'call_id' = req.body->>'call_id')))
+                   -- Prefer a unique explicit match, otherwise accept only a sole legacy receipt.
+                   SELECT candidate.status, candidate.created_at FROM (
+                       SELECT e.payload_json::jsonb->>'status' AS status, e.created_at,
+                           e.payload_json::jsonb->>'approval_id' AS approval_id,
+                           COUNT(*) FILTER (WHERE e.payload_json::jsonb->>'approval_id' = a.id) OVER () AS exact_count,
+                           COUNT(*) OVER () AS total_count
+                       FROM events e WHERE a.status = 'approved' AND e.workspace_id = a.workspace_id AND e.run_id = a.run_id
+                         AND e.type = 'tool.completed' AND e.payload_json::jsonb->>'status' IN ('failed', 'succeeded')
+                         AND e.payload_json::jsonb->>'tool' = req.body->>'tool'
+                         AND e.payload_json::jsonb->>'call_id' = req.body->>'call_id'
+                         AND e.sequence > (SELECT MIN(d.sequence) FROM events d WHERE d.workspace_id = a.workspace_id
+                             AND d.run_id = a.run_id AND d.type = 'approval.decided'
+                             AND d.payload_json::jsonb->>'approval_id' = a.id)
+                         AND (e.payload_json::jsonb->>'approval_id' = a.id OR (
+                           e.payload_json::jsonb->>'approval_id' IS NULL AND NOT EXISTS (
+                             SELECT 1 FROM approvals other WHERE other.workspace_id = a.workspace_id
+                               AND other.run_id = a.run_id AND other.id <> a.id
+                               AND other.request_json::jsonb->>'call_id' = req.body->>'call_id')))
+                   ) candidate
+                   WHERE candidate.total_count = 1 OR (candidate.exact_count = 1 AND candidate.approval_id = a.id)
                ) receipt ON true
                WHERE t.workspace_id = ? AND t.id = ? ORDER BY a.created_at, a.id""",
             (workspace_id, task_id),
@@ -5777,9 +6246,10 @@ class SqlRepository(HumanInputStorage):
                 item.update(state=receipt or status, decision=status)
             else:
                 item.update(state="pending" if status == "pending" and actionable else "unavailable",
-                            decision=None, note=None, decided_at=None)
+                            decision=None, note=None, decided_at=None, completed_at=None)
             display = item.pop("display_arguments")
             arguments = approval_preview_fields(display)
+            item["approval_labels"] = approval_display_labels(item["approval_labels"], arguments)
             item["arguments_partial"] = item["arguments_partial"] or not isinstance(display, dict) or arguments != display
             approvals.append({**item, "arguments": arguments})
         return approvals
@@ -5862,6 +6332,9 @@ class SqlRepository(HumanInputStorage):
             raise ValueError("step_id is only valid for retry commands")
         if name in {"queue", "steer"} and not message:
             raise ValueError(f"{name} commands require a message")
+        requested_step_id = command.get("requested_step_id")
+        if requested_step_id is not None and name not in {"queue", "steer"}:
+            raise ValueError("requested_step_id is only valid for queue and steer commands")
         withdrawal_id = command.get("intervention_id")
         if name == "withdraw":
             if not isinstance(withdrawal_id, str) or not withdrawal_id.strip():
@@ -6041,11 +6514,12 @@ class SqlRepository(HumanInputStorage):
                 self._require_task_status(task, name, allowed)
                 intervention_id = new_id("tint")
                 content = message or "Interrupt requested."
+                private = self._guidance_request_locked(workspace_id, task, requested_step_id)
                 self.connection.execute(
                     """INSERT INTO task_interventions
                     (id, workspace_id, task_id, step_id, kind, status, content,
                      payload_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', ?)""",
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
                     (
                         intervention_id,
                         workspace_id,
@@ -6053,6 +6527,7 @@ class SqlRepository(HumanInputStorage):
                         checkpoint_step_id,
                         name,
                         content,
+                        self._json(private),
                         utc_now(),
                     ),
                 )
@@ -6067,6 +6542,8 @@ class SqlRepository(HumanInputStorage):
                     "step_id": checkpoint_step_id,
                     "content": content,
                 }
+                if requested_step_id:
+                    payload["requested_step_id"] = requested_step_id
                 changes = (
                     {
                         "status": "pause_requested",
@@ -6117,6 +6594,59 @@ class SqlRepository(HumanInputStorage):
             else result_task
         )
 
+    def task_activity(
+        self,
+        workspace_id: str,
+        *,
+        scope: Literal["all", "open", "finished"],
+        before: tuple[str, str] | None,
+        limit: int,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Count open Tasks and page their lightweight projections in one snapshot."""
+        if not 1 <= limit <= 51:
+            raise ValueError("Invalid Task activity page size including lookahead")
+        terminal = tuple(sorted(self._TASK_TERMINAL_STATUSES))
+        placeholders = ",".join("?" for _ in terminal)
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id, *terminal, workspace_id]
+        if scope != "all":
+            operator = {"open": "NOT IN", "finished": "IN"}[scope]
+            clauses.append(f"status {operator} ({placeholders})")
+            params.extend(terminal)
+        if before is not None:
+            clauses.append("(updated_at, id) < (?, ?)")
+            params.extend(before)
+        # Page before joining steps. The outer join preserves the workspace
+        # count even when this scope or the requested page is empty.
+        rows = self._all(
+            f"""WITH totals AS (
+                SELECT COUNT(*) AS open_count FROM tasks
+                WHERE workspace_id = ? AND status NOT IN ({placeholders})
+            ), page AS (
+                SELECT workspace_id, id, thread_id, goal, status, updated_at,
+                       current_plan_id, current_step_id
+                FROM tasks WHERE {' AND '.join(clauses)}
+                ORDER BY updated_at DESC, id DESC LIMIT ?
+            )
+            SELECT totals.open_count, p.id AS task_id, p.thread_id, p.goal, p.status, p.updated_at,
+                   COUNT(s.id) AS total_steps,
+                   COUNT(s.id) FILTER (WHERE s.status IN ('completed', 'skipped')) AS completed_steps,
+                   MAX(s.title) FILTER (WHERE s.id = p.current_step_id) AS current_step_title
+            FROM totals LEFT JOIN page p ON TRUE
+            LEFT JOIN task_steps s ON s.workspace_id = p.workspace_id
+              AND s.task_id = p.id AND s.plan_id = p.current_plan_id
+            GROUP BY totals.open_count, p.id, p.thread_id, p.goal, p.status, p.updated_at
+            ORDER BY p.updated_at DESC, p.id DESC""",
+            (*params, limit),
+        )
+        items = []
+        for row in rows:
+            if row["task_id"] is not None:
+                item = dict(row)
+                del item["open_count"]
+                items.append(item)
+        return int(rows[0]["open_count"]), items
+
     def list_tasks(
         self,
         workspace_id: str,
@@ -6124,6 +6654,7 @@ class SqlRepository(HumanInputStorage):
         thread_id: str | None = None,
         statuses: tuple[str, ...] = (),
         limit: int = 50,
+        current_first: bool = False,
     ) -> list[dict[str, Any]]:
         if not 1 <= limit <= 200:
             raise ValueError("Task list limit must be between 1 and 200")
@@ -6140,10 +6671,19 @@ class SqlRepository(HumanInputStorage):
         if statuses:
             clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             values.extend(statuses)
+        order = "updated_at DESC, id DESC"
+        if current_first:
+            terminal = tuple(sorted(self._TASK_TERMINAL_STATUSES))
+            marks = ",".join("?" for _ in terminal)
+            order = (
+                f"CASE WHEN status IN ({marks}) THEN 1 ELSE 0 END, "
+                "created_at DESC, updated_at DESC, id DESC"
+            )
+            values.extend(terminal)
         values.append(limit)
         rows = self._all(
-            f"""SELECT * FROM tasks WHERE {' AND '.join(clauses)}
-            ORDER BY updated_at DESC, id DESC LIMIT ?""",
+            f"""SELECT id FROM tasks WHERE {' AND '.join(clauses)}
+            ORDER BY {order} LIMIT ?""",
             tuple(values),
         )
         return [
@@ -6197,128 +6737,131 @@ class SqlRepository(HumanInputStorage):
         steps: list[dict[str, Any]],
         goal: str | None = None,
     ) -> dict[str, Any]:
+        with self.lock, self.connection:
+            self._replace_task_plan_locked(
+                workspace_id, task_id, expected_revision=expected_revision, steps=steps, goal=goal,
+            )
+        return self.get_task(workspace_id, task_id) or {}
+
+    def _replace_task_plan_locked(
+        self,
+        workspace_id: str,
+        task_id: str,
+        *,
+        expected_revision: int,
+        steps: list[dict[str, Any]],
+        goal: str | None = None,
+    ) -> None:
         normalized_steps = self._validated_task_steps(steps)
         self._validate_no_raw_secrets(normalized_steps)
         normalized_goal = str(goal).strip() if goal is not None else None
         if normalized_goal is not None and not 1 <= len(normalized_goal) <= 4_000:
             raise ValueError("Task goal must contain between 1 and 4000 characters")
         now = utc_now()
-        with self.lock, self.connection:
-            task = self._get_task_locked(workspace_id, task_id, for_update=True)
-            self._assert_task_revision(task, expected_revision)
-            self._require_task_status(
-                task,
-                "replace plan for",
-                {"draft", "planning", "ready", "paused"},
-            )
-            # A pending continuation already contains the message. If its plan
-            # is replaced, settle that reservation without rerouting it to an
-            # unrelated step. Unassigned messages remain in their original order.
-            retired = []
-            if task["current_plan_id"] is not None:
-                reserved = self._all(
-                    self._INTERVENTION_QUERY
-                    + " AND i.status = 'pending' AND s.plan_id = ? FOR UPDATE OF i",
-                    (workspace_id, task_id, task["current_plan_id"]),
-                )
-                retired = [
-                    ("task.intervention.rejected", self._reject_intervention_locked(row, "plan_replaced"))
-                    for row in reserved
-                ]
-                self.connection.execute(
-                    """UPDATE task_plans SET status = 'superseded', superseded_at = ?,
-                        updated_at = ?
-                    WHERE workspace_id = ? AND task_id = ? AND id = ? AND status = 'active'""",
-                    (now, now, workspace_id, task_id, task["current_plan_id"]),
-                )
-            generation_row = self._one(
-                """SELECT COALESCE(MAX(generation), 0) + 1 AS value
-                FROM task_plans WHERE workspace_id = ? AND task_id = ?""",
-                (workspace_id, task_id),
-            )
-            generation = int(generation_row["value"]) if generation_row else 1
-            plan_id = new_id("plan")
+        task = self._get_task_locked(workspace_id, task_id, for_update=True)
+        self._assert_task_revision(task, expected_revision)
+        self._require_task_status(
+            task,
+            "replace plan for",
+            {"draft", "planning", "ready", "paused"},
+        )
+        # Only generic, unassigned messages survive replacement of the active plan.
+        retired = []
+        if task["current_plan_id"] is not None:
+            retired = self._retire_reserved_guidance_locked(workspace_id, task_id, "plan_replaced")
             self.connection.execute(
-                """INSERT INTO task_plans
-                (id, workspace_id, task_id, generation, status, goal_snapshot,
-                 created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'active', ?, ?, ?)""",
-                (
-                    plan_id,
-                    workspace_id,
-                    task_id,
-                    generation,
-                    normalized_goal or task["goal"],
-                    now,
-                    now,
-                ),
+                """UPDATE task_plans SET status = 'superseded', superseded_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND task_id = ? AND id = ? AND status = 'active'""",
+                (now, now, workspace_id, task_id, task["current_plan_id"]),
             )
-            for step in normalized_steps:
-                self.connection.execute(
-                    """INSERT INTO task_steps
-                    (id, workspace_id, task_id, plan_id, step_key, position, title,
-                     description, kind, status, attempt_count, input_json,
-                     evidence_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, '[]', ?)""",
-                    (
-                        step["id"],
-                        workspace_id,
-                        task_id,
-                        plan_id,
-                        step["step_key"],
-                        step["position"],
-                        step["title"],
-                        step["description"],
-                        step["kind"],
-                        self._json(step["input"]),
-                        now,
-                    ),
-                )
-            next_status = (
-                "paused"
-                if task["status"] == "paused"
-                else ("ready" if normalized_steps else "planning")
-            )
-            self._set_task_dispatch_locked(
+        generation_row = self._one(
+            """SELECT COALESCE(MAX(generation), 0) + 1 AS value
+            FROM task_plans WHERE workspace_id = ? AND task_id = ?""",
+            (workspace_id, task_id),
+        )
+        generation = int(generation_row["value"]) if generation_row else 1
+        plan_id = new_id("plan")
+        self.connection.execute(
+            """INSERT INTO task_plans
+            (id, workspace_id, task_id, generation, status, goal_snapshot,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'active', ?, ?, ?)""",
+            (
+                plan_id,
                 workspace_id,
                 task_id,
-                "ready" if next_status == "ready" else "blocked",
-            )
-            self._record_task_transition_locked(
-                workspace_id,
-                task,
-                expected_revision=expected_revision,
-                event_type="task.plan.updated",
-                events_before=retired,
-                payload={
-                    "plan_id": plan_id,
-                    "generation": generation,
-                    "goal": normalized_goal if normalized_goal is not None else task["goal"],
-                    "steps": [
-                        {
-                            "id": step["id"],
-                            "key": step["step_key"],
-                            "position": step["position"],
-                            "title": step["title"],
-                            "description": step["description"],
-                        }
-                        for step in normalized_steps
-                    ],
-                },
-                changes={
-                    "status": next_status,
-                    **({"goal": normalized_goal} if normalized_goal is not None else {}),
-                    "current_plan_id": plan_id,
-                    "current_step_id": (
-                        normalized_steps[0]["id"] if normalized_steps else None
-                    ),
-                    "control_reason": None,
-                },
-                checkpoint_step_id=(
-                    normalized_steps[0]["id"] if normalized_steps else None
+                generation,
+                normalized_goal or task["goal"],
+                now,
+                now,
+            ),
+        )
+        for step in normalized_steps:
+            self.connection.execute(
+                """INSERT INTO task_steps
+                (id, workspace_id, task_id, plan_id, step_key, position, title,
+                 description, kind, status, attempt_count, input_json,
+                 evidence_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, '[]', ?)""",
+                (
+                    step["id"],
+                    workspace_id,
+                    task_id,
+                    plan_id,
+                    step["step_key"],
+                    step["position"],
+                    step["title"],
+                    step["description"],
+                    step["kind"],
+                    self._json(step["input"]),
+                    now,
                 ),
             )
-        return self.get_task(workspace_id, task_id) or {}
+        next_status = (
+            "paused"
+            if task["status"] == "paused"
+            else ("ready" if normalized_steps else "planning")
+        )
+        self._set_task_dispatch_locked(
+            workspace_id,
+            task_id,
+            "ready" if next_status == "ready" else "blocked",
+        )
+        self._record_task_transition_locked(
+            workspace_id,
+            task,
+            expected_revision=expected_revision,
+            event_type="task.plan.updated",
+            events_before=retired,
+            payload={
+                "plan_id": plan_id,
+                "generation": generation,
+                "goal": normalized_goal if normalized_goal is not None else task["goal"],
+                "steps": [
+                    {
+                        "id": step["id"],
+                        "key": step["step_key"],
+                        "position": step["position"],
+                        "title": step["title"],
+                        "description": step["description"],
+                    }
+                    for step in normalized_steps
+                ],
+            },
+            changes={
+                "status": next_status,
+                **({"goal": normalized_goal} if normalized_goal is not None else {}),
+                "current_plan_id": plan_id,
+                "current_step_id": (
+                    normalized_steps[0]["id"] if normalized_steps else None
+                ),
+                "control_reason": None,
+            },
+            checkpoint_step_id=(
+                normalized_steps[0]["id"] if normalized_steps else None
+            ),
+        )
 
     def start_task(
         self,
@@ -6563,6 +7106,13 @@ class SqlRepository(HumanInputStorage):
             )
             if attempt is None or attempt["status"] in self._TASK_ATTEMPT_TERMINAL_STATUSES:
                 raise RepositoryConflict("Task step has no active attempt")
+            # The stream can reach a reader before the next full Task snapshot.
+            # Only the durable link identifies this attempt's original reply.
+            link = self._one(
+                """SELECT run_id FROM task_run_links
+                WHERE workspace_id = ? AND task_id = ? AND step_id = ? AND attempt_id = ?""",
+                (workspace_id, task_id, step_id, attempt["id"]),
+            )
             normalized_evidence = self._normalized_task_evidence(
                 task_id,
                 step_id,
@@ -6627,6 +7177,9 @@ class SqlRepository(HumanInputStorage):
                 task,
                 expected_revision=expected_revision,
                 event_type="task.step.completed",
+                events_after=self._retire_reserved_guidance_locked(
+                    workspace_id, task_id, "step_not_applied", step_id=step_id
+                ),
                 payload={
                     "step_id": step_id,
                     "attempt_id": attempt["id"],
@@ -6656,6 +7209,7 @@ class SqlRepository(HumanInputStorage):
                             "step_id": step_id,
                             "attempt_id": attempt["id"],
                             "attempt": attempt["attempt"],
+                            **({"run_id": link["run_id"]} if link else {}),
                         },
                     )
                 ],
@@ -6787,6 +7341,11 @@ class SqlRepository(HumanInputStorage):
             )
             if incomplete is not None:
                 raise RepositoryConflict("Task cannot complete while a plan step is incomplete")
+            # A skipped step or a caller bypassing dispatch may leave an unused
+            # reservation. Only generic guidance may extend the plan.
+            retired = self._retire_reserved_guidance_locked(
+                workspace_id, task_id, "step_not_applied"
+            )
             pending_intervention = self._one(
                 """SELECT * FROM task_interventions
                 WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
@@ -6844,6 +7403,7 @@ class SqlRepository(HumanInputStorage):
                         task,
                         expected_revision=expected_revision,
                         event_type="task.plan.updated",
+                        events_before=retired,
                         payload={
                             "plan_id": task["current_plan_id"],
                             "goal": task["goal"],
@@ -6879,6 +7439,7 @@ class SqlRepository(HumanInputStorage):
                 task,
                 expected_revision=expected_revision,
                 event_type="task.completed",
+                events_before=retired,
                 payload={"result": safe_result},
                 changes={
                     "status": "completed",
@@ -7392,6 +7953,37 @@ class SqlRepository(HumanInputStorage):
             )
         return self.get_task(workspace_id, task_id) or {}
 
+    def _guidance_request_locked(
+        self, workspace_id: str, task: Mapping[str, Any], requested_step_id: str | None
+    ) -> dict[str, Any]:
+        """The parent Task row is locked across reservation checks and insertion."""
+        if requested_step_id is None:
+            return {}
+        if (
+            not isinstance(requested_step_id, str)
+            or not requested_step_id.strip()
+            or len(requested_step_id) > 160
+        ):
+            raise ValueError("Invalid requested_step_id")
+        step = self._active_task_step_locked(workspace_id, task, requested_step_id)
+        if (
+            step["status"] != "pending"
+            or step["started_at"] is not None
+            or step["attempt_count"]
+        ):
+            raise RepositoryConflict("Guidance requires an unstarted pending Task step")
+        source = self._decoded_json(step["input_json"]).get("intervention_id")
+        if source and step["step_key"] == f"intervention-{source}":
+            raise RepositoryConflict("Cannot reserve a continuation step")
+        if self._one(
+            """SELECT id FROM task_interventions
+            WHERE workspace_id = ? AND task_id = ? AND status = 'pending'
+              AND payload_json::json->'_guidance_receipt'->>'requested_step_id' = ?""",
+            (workspace_id, task["id"], requested_step_id),
+        ):
+            raise RepositoryConflict("Task step already has reserved guidance")
+        return {"_guidance_receipt": {"requested_step_id": requested_step_id}}
+
     def intervene_task(
         self,
         workspace_id: str,
@@ -7401,8 +7993,11 @@ class SqlRepository(HumanInputStorage):
         kind: str,
         content: str,
         step_id: str | None = None,
+        requested_step_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if requested_step_id is not None and kind not in {"queue", "steer"}:
+            raise ValueError("requested_step_id is only valid for queue and steer commands")
         if kind not in {"queue", "steer", "interrupt"}:
             raise ValueError("Task intervention kind is invalid")
         normalized_content = content.strip()
@@ -7429,6 +8024,7 @@ class SqlRepository(HumanInputStorage):
             else:
                 allowed = {"running", "waiting_for_approval", "waiting_for_user"}
             self._require_task_status(task, f"{kind}", allowed)
+            private = self._guidance_request_locked(workspace_id, task, requested_step_id)
             effective_step_id = step_id or (
                 str(task["current_step_id"])
                 if task["current_step_id"] is not None
@@ -7454,7 +8050,7 @@ class SqlRepository(HumanInputStorage):
                     effective_step_id,
                     kind,
                     normalized_content,
-                    self._json(safe_payload),
+                    self._json({**safe_payload, **private}),
                     created_at,
                 ),
             )
@@ -7479,6 +8075,7 @@ class SqlRepository(HumanInputStorage):
                     "intervention_id": intervention_id,
                     "kind": kind,
                     "step_id": effective_step_id,
+                    **({"requested_step_id": requested_step_id} if requested_step_id else {}),
                     "content": normalized_content,
                     "payload": safe_payload,
                 },
@@ -7526,11 +8123,30 @@ class SqlRepository(HumanInputStorage):
             raise RepositoryConflict("Task intervention is not pending")
         return row
 
+    def _retire_reserved_guidance_locked(
+        self, workspace_id: str, task_id: str, reason: str, *, step_id: str | None = None
+    ) -> list[tuple[str, dict[str, Any]]]:
+        query = self._INTERVENTION_QUERY + """
+            AND i.status = 'pending'
+            AND COALESCE(s.id, i.payload_json::json->'_guidance_receipt'->>'requested_step_id')
+        """
+        if step_id is None:
+            query += " IS NOT NULL"
+            params = (workspace_id, task_id)
+        else:
+            query += " = ?"
+            params = (workspace_id, task_id, step_id)
+        rows = self._all(query + " ORDER BY i.created_at, i.id FOR UPDATE OF i", params)
+        return [
+            ("task.intervention.rejected", self._reject_intervention_locked(row, reason))
+            for row in rows
+        ]
+
     def _reject_intervention_locked(
         self, row: Mapping[str, Any], reason: str
     ) -> dict[str, Any]:
         payload = self._decoded_json(row["payload_json"])
-        payload["_guidance_receipt"] = {"reason": reason}
+        payload.setdefault("_guidance_receipt", {})["reason"] = reason
         self.connection.execute(
             """UPDATE task_interventions SET status = 'rejected', payload_json = ?
             WHERE workspace_id = ? AND task_id = ? AND id = ? AND status = 'pending'""",
@@ -7573,8 +8189,14 @@ class SqlRepository(HumanInputStorage):
                 (workspace_id, task_id, attempt["id"]),
             ):
                 raise RepositoryConflict("This Task attempt already received guidance")
+            eligible = next_task_guidance(
+                self.list_task_interventions(workspace_id, task_id, pending_only=True), step_id
+            )
+            if not eligible or eligible["id"] != intervention_id:
+                raise RepositoryConflict("Guidance is not next for this Task step")
             payload = self._decoded_json(intervention["payload_json"])
             payload["_guidance_receipt"] = {
+                **payload.get("_guidance_receipt", {}),
                 "target_step_id": step_id,
                 "target_attempt_id": attempt["id"],
             }

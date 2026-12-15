@@ -8,6 +8,7 @@ export type QuestionRecord = {
   state: "pending" | "answered" | "skipped" | "closed";
   answer?: string;
   answeredAt?: string;
+  hasReplyReference?: boolean;
 };
 
 export function questionRecords(events: ExecutionEvent[], status: RunStatus | "submitting"): QuestionRecord[] {
@@ -30,6 +31,7 @@ export function questionRecords(events: ExecutionEvent[], status: RunStatus | "s
       if (!record) continue;
       records.set(p.input_id, { ...record, state: p.skip ? "skipped" : "answered",
         answer: typeof p.answer === "string" ? p.answer : "",
+        hasReplyReference: !record.taskId && p.skip === false && p.has_reply_reference === true,
         answeredAt: typeof p.answered_at === "string" ? p.answered_at : undefined });
     }
   }

@@ -3,7 +3,7 @@
 import type { MessageSearchHit } from "@alcuin/contracts";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { captureChatPosition, rememberMessageMatch, type ReadingPosition } from "../studio/message-search-location";
+import { captureChatPosition, messageReferenceHref, rememberMessageMatch, type ReadingPosition } from "../studio/message-search-location";
 import type { SearchScope } from "./workspace-search";
 
 type SearchPanel = {
@@ -17,6 +17,8 @@ type SearchPanel = {
   position?: ReadingPosition;
   query?: string;
   selectedKey?: string;
+  savedDepth?: number;
+  pickSaved?: boolean;
 };
 type SearchVisit = { panel: SearchPanel; target: string };
 
@@ -25,23 +27,31 @@ export function useChatSearch(workspaceId: string | undefined, currentThreadId: 
   const [panel, setPanel] = useState<SearchPanel | null>(null);
   const [visit, setVisit] = useState<SearchVisit | null>(null);
   const [restore, setRestore] = useState<{ position: ReadingPosition; href: string }>();
-  const open = useCallback((scope: SearchScope = "workspace") => {
+  const open = useCallback((scope: SearchScope = "workspace", pickSaved = false) => {
     const { pathname, search } = window.location;
     const threadId = pathname === "/studio" && new URLSearchParams(search).get("thread") === currentThreadId ? currentThreadId : null;
     if (scope === "thread" && (!workspaceId || !threadId)) return;
     setVisit(null);
     setRestore(undefined);
     const launcher = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setPanel({ draftKey, launcher, fromFind: launcher?.hasAttribute("data-find-in-chat") ?? false, originHref: pathname + search, workspaceId, threadId, scope, position: captureChatPosition(threadId) });
+    setPanel({ draftKey, launcher, fromFind: launcher?.hasAttribute("data-find-in-chat") ?? false, originHref: pathname + search,
+      workspaceId, threadId, scope, pickSaved, position: captureChatPosition(threadId) });
   }, [currentThreadId, workspaceId, draftKey]);
   const close = useCallback(() => setPanel(null), []);
 
-  const follow = useCallback((hit: MessageSearchHit, query: string, scope: SearchScope, selectedKey: string) => {
+  useEffect(() => {
+    const show = () => open("saved");
+    window.addEventListener("alcuin:open-saved-passages", show);
+    return () => window.removeEventListener("alcuin:open-saved-passages", show);
+  }, [open]);
+
+  const follow = useCallback((hit: MessageSearchHit, query: string, scope: SearchScope, selectedKey: string, savedDepth?: number) => {
     if (!panel || panel.workspaceId !== workspaceId || window.location.pathname + window.location.search !== panel.originHref) return;
-    const target = "/studio?" + new URLSearchParams({ thread: hit.thread_id, run: hit.run_id, speaker: hit.role });
+    const target = scope === "saved" ? messageReferenceHref(hit)
+      : "/studio?" + new URLSearchParams({ thread: hit.thread_id, run: hit.run_id, speaker: hit.role });
     setRestore(undefined);
-    if (panel.originHref.startsWith("/studio?")) setVisit({ panel: { ...panel, scope, query, selectedKey }, target });
-    rememberMessageMatch(hit, query);
+    if (panel.originHref.startsWith("/studio?")) setVisit({ panel: { ...panel, scope, query, selectedKey, savedDepth, pickSaved: false }, target });
+    rememberMessageMatch(hit, scope === "saved" ? "" : query);
     if (window.location.pathname + window.location.search === target) {
       window.dispatchEvent(new Event("alcuin:reveal-message"));
     } else router.push(target, { scroll: false });

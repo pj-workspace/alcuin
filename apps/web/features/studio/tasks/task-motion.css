@@ -72,6 +72,8 @@
 .task-control-spinner { animation: task-spin 900ms linear infinite; }
 
 .task-canvas { height: 100%; min-height: 0; display: flex; flex-direction: column; color: var(--ink); background: var(--surface-strong); animation: task-canvas-enter var(--task-motion-slow) var(--task-ease-out) both; }
+.task-history-banner { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px; background: var(--ultramarine-soft); color: var(--muted); font-size: 12px; }
+.task-history-banner button { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; color: var(--ultramarine); background: transparent; border: 0; cursor: pointer; font-weight: 600; }
 .task-canvas-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 20px 20px 16px; border-bottom: 1px solid var(--line-soft); }
 .task-canvas-heading { min-width: 0; display: flex; align-items: flex-start; gap: 10px; }
 .task-canvas-mark { width: 30px; height: 30px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 9px; color: var(--ultramarine); background: var(--ultramarine-soft); }
@@ -79,16 +81,29 @@
 .task-step-detail header small,
 .task-plan-editor header small { display: block; margin: 1px 0 4px; color: var(--faint); text-transform: uppercase; letter-spacing: .09em; font-size: 8px; font-weight: 740; }
 .task-canvas-heading h2 { margin: 0; font-family: var(--font-serif); font-size: 21px; font-weight: 420; line-height: 1.13; letter-spacing: -.015em; }
+.task-canvas-heading > div { min-width: 0; }
+.task-canvas-heading .task-goal { overflow-wrap: anywhere; white-space: pre-line; line-height: 1.28; }
+.task-goal[data-expanded="false"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.task-goal[data-expanded="true"] { max-height: min(24dvh, 14rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.task-goal-toggle { display: inline-flex; align-items: center; gap: 3px; min-height: 32px; padding: 0; font-size: 13px; background: transparent; border: none; color: var(--ultramarine); }
+.task-goal-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.task-reconnecting { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--warning-soft); color: var(--ink); font-size: 13px; }
+@media (pointer: coarse) { .task-goal-toggle, .task-history-banner button { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .task-goal-toggle svg { transition: transform 180ms var(--task-ease-out); }
+  .task-goal[data-expanded="true"], .task-reconnecting { animation: task-panel-enter 180ms var(--task-ease-out) both; }
+}
 .task-canvas-progress { width: 90px; flex: 0 0 auto; display: grid; gap: 6px; color: var(--muted); text-align: right; font-size: 9px; }
 .task-canvas-progress strong { color: var(--ink); font-size: 14px; }
 .task-canvas-progress i { height: 3px; overflow: hidden; border-radius: 4px; background: var(--line-soft); }
 
-.task-canvas-tabs { height: 42px; display: flex; align-items: end; gap: 2px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); }
-.task-canvas-tabs button { position: relative; height: 35px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; color: var(--muted); background: transparent; font-size: 10.5px; font-weight: 620; transition: color var(--task-motion-fast) ease; }
-.task-canvas-tabs button::after { content: ""; position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ultramarine); transform: scaleX(0); transform-origin: center; transition: transform var(--task-motion-base) var(--task-ease-out); }
-.task-canvas-tabs button.active { color: var(--ink); }
-.task-canvas-tabs button.active::after { transform: scaleX(1); }
-.task-canvas-tabs button > span { min-width: 17px; height: 17px; display: grid; place-items: center; border-radius: 8px; color: var(--faint); background: var(--panel); font-size: 8px; }
+.task-canvas-tabs { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--line-soft); }
+.task-canvas-tabs nav { display: flex; align-self: stretch; min-width: 0; gap: 2px; }
+.task-canvas-tabs nav button { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; color: var(--muted); background: transparent; font-size: 13px; font-weight: 540; transition: color var(--task-motion-fast) ease; white-space: nowrap; }
+.task-canvas-tabs nav button::after { content: ""; position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px; border-radius: 2px 2px 0 0; background: var(--ultramarine); transform: scaleX(0); transform-origin: center; transition: transform var(--task-motion-base) var(--task-ease-out); }
+.task-canvas-tabs nav button.active { color: var(--ink); }
+.task-canvas-tabs nav button.active::after { transform: scaleX(1); }
+.task-canvas-tabs nav button > span { min-width: 17px; height: 17px; padding-inline: 3px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); background: var(--panel); font-size: 11px; font-variant-numeric: tabular-nums; }
 .task-canvas-error { display: flex; align-items: center; gap: 8px; margin: 12px 16px 0; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--danger) 22%, var(--line)); border-radius: 8px; color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); font-size: 10px; animation: task-notice-enter var(--task-motion-base) var(--task-ease-out) both; }
 .task-canvas-error span { min-width: 0; flex: 1; }
 .task-canvas-error button { border: 0; color: inherit; background: transparent; font-size: 9px; font-weight: 700; }
@@ -134,7 +149,7 @@
 
 .task-step-detail { min-width: 0; padding: 18px 18px 26px; animation: task-detail-enter var(--task-motion-base) var(--task-ease-out) both; }
 .task-step-detail > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.task-step-detail h3 { margin: 0; font-family: var(--font-serif); font-size: 19px; font-weight: 430; line-height: 1.2; }
+.task-step-detail > header h3 { margin: 0; font-family: var(--font-serif); font-size: 19px; font-weight: 430; line-height: 1.2; }
 .task-attempt-count { display: inline-flex; align-items: center; gap: 4px; color: var(--faint); font-size: 8px; white-space: nowrap; }
 .task-step-description { margin: 10px 0 14px; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
 .task-attempt-list { display: grid; gap: 5px; margin: 0 0 16px; padding: 0; list-style: none; }
@@ -260,7 +275,7 @@
   .task-inline-progress > span,
   .task-canvas-progress i > span,
   .task-inline-chevron,
-  .task-canvas-tabs button::after,
+  .task-canvas-tabs nav button::after,
   .task-control,
   .task-plan-toolbar button,
   .task-add-step,
@@ -288,19 +303,32 @@
 
 /* Size the plan against its own canvas, which can be narrow on a wide screen. */
 .task-canvas { container: task-canvas / inline-size; }
+@container task-canvas (max-width: 360px) {
+  .task-canvas-tabs { padding-inline: 6px; }
+  .task-canvas-tabs nav button { padding-inline: 6px; gap: 4px; }
+  .task-canvas-tabs nav button svg { display: none; }
+  .task-canvas-header { gap: 10px; padding-block: 12px; }
+  .task-canvas-progress { width: 54px; }
+  .task-canvas-heading h2 { text-wrap: balance; overflow-wrap: anywhere; }
+}
 @container task-canvas (max-width: 490px) {
   .task-plan-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .task-step-list { max-block-size: 11rem; overflow-y: auto; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  /* The pending step already appears above the tabs and in the selected row. */
+  .task-step-detail:has(> [data-review-previous]) { padding-block-start: 6px; }
+  .task-step-detail:has(> [data-review-previous]) > header:not(:has(.task-attempt-count)) { display: none; }
+  .task-step-detail > [data-review-previous] + [data-task-input-id] .agent-question { margin-block-start: 6px; }
   .task-step-row button { min-height: 44px; }
   .task-step-copy strong { font-size: 13px; }
   .task-step-copy > span, .task-step-description { font-size: 12px; }
-  .task-canvas-tabs { height: 44px; }
-  .task-canvas-tabs button { height: 44px; font-size: 12px; }
   .task-step-detail .agent-question-options {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   }
   .task-step-detail .agent-question textarea { height: 3.1rem; min-height: 44px; font-size: 16px; }
+  .task-step-detail .agent-question form:has([data-answer-passage]) textarea {
+    height: auto; min-height: 3.1rem; max-height: 9rem; field-sizing: content;
+  }
   .task-step-detail .agent-question .agent-question-actions { margin-top: 8px; }
   .task-step-detail .agent-question-actions .button,
   .task-step-detail .action-details-toggle,

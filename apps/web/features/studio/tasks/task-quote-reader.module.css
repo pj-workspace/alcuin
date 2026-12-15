@@ -1,0 +1,30 @@
+/* Keep the user's existing canvas mounted, including edits and the selected task tab. */
+.reader ~ :global(.canvas-header), .reader ~ :global(.canvas-content), .reader ~ :global(.canvas-footer) { display: none; }
+.reader { flex: 1; }
+.toolbar {
+  display: flex;
+  min-height: 56px;
+  padding: 0 16px 0 8px;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.toolbar span { color: var(--muted); font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.toolbar button, .status button {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--ink);
+  padding-inline: 9px; min-height: 40px; font: inherit; font-size: 14px; font-weight: 540; cursor: pointer;
+}
+.toolbar button:focus-visible, .status button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.status { display: flex; align-items: center; gap: 8px; padding: 16px; font-size: 14px; color: var(--muted); line-height: 1.65; }
+.status button { color: var(--ultramarine); }
+@media (hover: hover) {
+  .toolbar button:hover, .status button:hover { background-color: var(--panel-hover); }
+  .toolbar button:hover svg { transform: translateX(-2px); }
+}
+@media (pointer: coarse) { .toolbar button, .status button { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .toolbar button, .toolbar button svg, .status button { transition: transform 160ms ease-out, background-color 160ms ease; }
+  .status > svg { animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+}

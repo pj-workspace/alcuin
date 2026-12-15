@@ -11,13 +11,15 @@ from fastapi.testclient import TestClient
 from alcuin_api import context_composition as composition
 from alcuin_api.config import Settings
 from alcuin_api.security import issue_embed_token
-from alcuin_api.tasks import RuntimeTaskStepRunner
+from alcuin_api.tasks import RuntimeTaskStepRunner, TaskCoordinator
 from alcuin_context import ContextMessage, compaction_source_digest
 from alcuin_core.contracts import AgentDefinition, EmbedClaims
 from alcuin_storage import PostgresStore
 from support import create_test_store
 from test_task_run_profile import _CapturingRuntime
-from test_tasks import HEADERS, OTHER_HEADERS, _create_api_task, _task_app
+from test_tasks import (
+    HEADERS, OTHER_HEADERS, _create_api_task, _create_service_task, _task_app, _wait_for_task,
+)
 
 
 def _running_task(client: TestClient, store: PostgresStore) -> dict[str, Any]:
@@ -418,3 +420,95 @@ async def test_only_current_task_prompt_enters_model_history(
         summary["source_digest"] = "mismatched"
         with pytest.raises(ValueError, match="compaction source digest"):
             await composer.compose(**request)
+
+
+def test_targeted_commands_are_scoped_and_withdrawable_until_claimed() -> None:
+    store = create_test_store()
+    try:
+        with TestClient(_task_app(store)) as client:
+            task = _running_task(client, store)
+            other = _running_task(client, store)
+            path = f"/v1/tasks/{task['id']}/commands"
+            command = {
+                "command": "queue",
+                "requested_step_id": task["current_step_id"],
+                "message": "Check sources",
+                "expected_revision": task["revision"],
+                "idempotency_key": "reserve",
+            }
+            assert client.post(path, headers=OTHER_HEADERS, json=command).status_code == 404
+            foreign = {**command, "requested_step_id": other["current_step_id"]}
+            assert client.post(path, headers=HEADERS, json=foreign).status_code == 409
+            response = client.post(path, headers=HEADERS, json=command)
+            assert response.status_code == 200
+            task = response.json()
+            assert client.post(path, headers=HEADERS, json=command).json() == task
+            (pending,) = task["interventions"]
+            assert pending["requested_step_id"] == task["current_step_id"]
+            assert pending["target_step_id"] is None
+            replacement = {
+                **command,
+                "command": "steer",
+                "expected_revision": task["revision"],
+                "idempotency_key": "replacement",
+            }
+            assert client.post(path, headers=HEADERS, json=replacement).status_code == 409
+            withdrawn = client.post(
+                path, headers=HEADERS, json={
+                    "command": "withdraw",
+                    "intervention_id": pending["id"],
+                    "expected_revision": task["revision"],
+                    "idempotency_key": "withdraw",
+                },
+            )
+            assert withdrawn.status_code == 200
+            assert withdrawn.json()["interventions"] == [
+                {**pending, "status": "rejected", "reason": "withdrawn"}
+            ]
+            replacement["expected_revision"] = withdrawn.json()["revision"]
+            assert client.post(path, headers=HEADERS, json=replacement).status_code == 200
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generic", [[], ["First", "Follow-up"]])
+async def test_coordinator_reserves_later_step_without_blocking_fifo(generic: list[str]) -> None:
+    store = create_test_store()
+    received = []
+
+    async def runner(workspace_id, task, step, attempt_id):
+        guidance = task["pending_intervention"]
+        received.append((step["id"], guidance["message"] if guidance else None))
+        return {"id": f"run_test_{attempt_id}", "status": "completed", "output_message_id": None}
+
+    coordinator = TaskCoordinator(store, runner)
+    try:
+        task = _create_service_task(store)
+        key = ("ws_demo", task["id"])
+        first, second = [step["id"] for step in task["plan"]["steps"]]
+        task = store.start_task(*key, expected_revision=task["revision"])
+        # Place the reservation before the generic queue for the first step.
+        task = store.intervene_task(
+            *key, expected_revision=task["revision"], kind="steer",
+            requested_step_id=second, content="Second only",
+        )
+        for message in generic:
+            task = store.intervene_task(
+                *key, expected_revision=task["revision"], kind="queue", content=message
+            )
+        coordinator.schedule(*key)
+        task = await _wait_for_task(
+            store, task["id"], lambda current: current["status"] in {"completed", "failed"}
+        )
+        assert task["status"] == "completed", task.get("error")
+        expected = [(first, "First" if generic else None), (second, "Second only")]
+        if generic:
+            expected.append((task["plan"]["steps"][-1]["id"], "Follow-up"))
+        assert received == expected
+        assert task["pending_intervention"] is None
+        reserved = task["interventions"][0]
+        assert reserved["requested_step_id"] == reserved["target_step_id"] == second
+    finally:
+        await coordinator.close()
+        store.close()

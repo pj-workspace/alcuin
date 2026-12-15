@@ -17,7 +17,7 @@ import httpx
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
-from alcuin_documents import DocumentExportError, citation_markers_in_range
+from alcuin_documents import DocumentExportError
 from alcuin_knowledge import (
     DocumentParseError,
     DocumentParser,
@@ -32,6 +32,7 @@ from alcuin_storage import (
     AttachmentBindingError,
     ControlPlaneRepository,
     QuestionRevisionUnavailable,
+    ReplyCorrectionUnavailable,
     RepositoryConflict,
     RuleSummary,
     SkillSummary,
@@ -61,7 +62,9 @@ from .document_passages import MAX_SOURCE_CHARS, PassageRequest, PassageResult, 
 from .attachments import (
     DOCUMENT_MEDIA_TYPES, TEXT_PREVIEW_BYTES, AttachmentService, AttachmentUploadError, is_previewable_text, public_attachment,
 )
-from .citation_references import resolve_citation_origin, resolve_citation_passage, resolve_citation_reference
+from .citation_references import (
+    resolve_citation_origin, resolve_citation_passage, resolve_citation_reference, restore_updated_receipts,
+)
 from .artifact_references import resolve_artifact_references
 from .media_images import create_image_router
 from .media_routes import create_media_router
@@ -99,9 +102,13 @@ from alcuin_core.contracts import (
     RequestedToolCall,
     RunCreate,
     MessageReference,
+    AnswerUpdate,
     QuestionRevision,
+    ReplyCorrection,
+    ReplySelection,
     MessageReferenceContext,
     MessageReferenceInput,
+    SavedMessageReference,
     MessageSearchRequest,
     MessageSearchResult,
     ThreadCreate,
@@ -137,6 +144,11 @@ from .knowledge_wiring import (
     knowledge_tool_definition,
 )
 from .mcp_gateway import MCPGateway
+from .reply_correction import CorrectionLookup, MessageCorrections, correction_hits
+from .message_context import answer_reference_snapshot, build_message_context, overlaps_secret, public_reference, reference_snapshot
+from .saved_passages import (
+    PassagePage, PassageSearch, SavedPassage, SavedPassageInput, save_passage, search_passages,
+)
 from .openapi_gateway import OpenAPIGateway
 from .plugin_install import (
     PLUGIN_INSPECTION_POLICY_REVISION,
@@ -151,7 +163,11 @@ from .context_composition import (
     persisted_user_parts,
     public_context_assembly,
 )
-from .security import RequestScope, branch_history_text, configured_secrets, public_query_contains_credentials, issue_embed_token, redact_text, resolve_scope, thread_title_secrets
+from .public_events import public_approval_request, public_execution_event
+from .security import (
+    RequestScope, branch_history_text, configured_secrets, correction_contains_credentials,
+    issue_embed_token, public_query_contains_credentials, redact_text, resolve_scope, thread_title_secrets,
+)
 from .chat_sse import project_execution_event
 from .tools import ToolExecutor, ToolRegistry
 from .tasks import (
@@ -166,7 +182,7 @@ from .human_input import human_question_tool
 from alcuin_core.human_input import HumanAnswer
 from .web_search_wiring import web_search_config, web_search_tool_definition
 from .run_profile import resolve_run_model_controls
-from .reply_downloads import download_reply
+from .reply_downloads import download_reply, reply_text
 from .artifact_downloads import export_artifact
 from .thread_titles import ThreadTitleService
 
@@ -200,6 +216,11 @@ def create_app(
     web_search_service: WebSearchService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    preview_secrets = thread_title_secrets(settings)
+
+    def public_events(events: list[dict], scope: RequestScope) -> list[dict]:
+        return [public_execution_event(event, preview_secrets, embed=scope.embed) for event in events]
+
     repository = store or open_repository(
         database_url=settings.database_url,
         postgres_pool_min_size=settings.postgres_pool_min_size,
@@ -352,6 +373,8 @@ def create_app(
             )
 
     def require_thread_agent(scope: RequestScope, thread: dict) -> None:
+        if scope.embed and repository.thread_has_operator_updates(scope.workspace_id, thread["id"]):
+            raise HTTPException(status_code=403, detail="This conversation requires a workspace operator")
         if scope.embed and thread.get("branch_origin"):
             raise HTTPException(status_code=403, detail="Branched conversations require a workspace operator")
         if scope.agent_id and (
@@ -1227,43 +1250,50 @@ def create_app(
             str(version_id),
         )
 
-    def overlaps_secret(text: str, start: int, end: int, secrets: tuple[str | None, ...]) -> bool:
-        # Only occurrences intersecting the half-open selection are confidential.
-        # Check each secret independently, including overlapping or nested values.
-        return any(
-            secret and text.find(secret, max(0, start - len(secret) + 1),
-                                 end + len(secret) - 1) >= 0
-            for secret in secrets
-        )
-
     def resolve_message_source(
         scope: RequestScope, pointer: MessageReferenceInput,
     ) -> tuple[MessageReference, str, tuple[str | None, ...]]:
         source = repository.resolve_message_reference(scope.workspace_id, **pointer.model_dump())
+        secrets = thread_title_secrets(settings)
         if source is None:
             raise missing("Message excerpt")
-        text = source["source_text"]
-        excerpt = text[pointer.start:pointer.end]
-        secrets = thread_title_secrets(settings)
-        if overlaps_secret(text, pointer.start, pointer.end, secrets):
+        reference = public_reference(pointer, source, secrets)
+        if reference is None:
             raise missing("Message excerpt")
-        title = source["thread_title"]
-        if any(secret and secret in title for secret in secrets):
-            title = "[REDACTED]"
-        reference = MessageReference(
-            type="message_reference", **pointer.model_dump(), excerpt=excerpt,
-            thread_title=title[:300], created_at=source["created_at"],
-        )
-
-        return reference, text, secrets
+        return reference, source["source_text"], secrets
 
     def snapshot_message_reference(scope: RequestScope, pointer: MessageReferenceInput) -> dict:
         reference, text, _ = resolve_message_source(scope, pointer)
-        part = reference.model_dump()
-        if reference.role == "assistant" and "[[cite:" in reference.excerpt:
-            # The selected range can start inside a code fence or link label.
-            part["citation_markers"] = citation_markers_in_range(text, pointer.start, pointer.end)
-        return part
+        return reference_snapshot(reference, text)
+
+    @app.post("/v1/saved-passages")
+    def create_saved_passage(
+        payload: SavedPassageInput, scope: ScopeDependency, response: Response,
+    ) -> SavedPassage:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        reference, text, _ = resolve_message_source(scope, payload)
+        return save_passage(repository, scope.workspace_id, reference, text)
+
+    @app.post("/v1/saved-passages/search")
+    def search_saved_passages(
+        payload: PassageSearch, scope: ScopeDependency, response: Response,
+    ) -> PassagePage:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        return search_passages(repository, scope.workspace_id, payload, thread_title_secrets(settings))
+
+    @app.delete("/v1/saved-passages/{passage_id}", status_code=204)
+    def delete_saved_passage(passage_id: str, scope: ScopeDependency) -> Response:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        if not re.fullmatch(r"svp_[a-f0-9]{20}", passage_id) or not repository.delete_saved_passage(
+            scope.workspace_id, passage_id,
+        ):
+            raise missing("Saved passage")
+        return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/v1/search/messages/context", response_model=MessageReferenceContext)
     def message_reference_context(
@@ -1273,23 +1303,24 @@ def create_app(
         scope.require("run:read")
         response.headers["Cache-Control"] = "private, no-store"
         reference, text, secrets = resolve_message_source(scope, payload)
-        start, end = reference.start, reference.end
-        left, right = max(0, start - 800), min(len(text), end + 800)
-        for secret in secrets:
-            if not secret:
-                continue
-            # Include occurrences straddling the outer edge of the display window.
-            last = text.rfind(secret, max(0, left - len(secret) + 1), start)
-            if last >= 0:
-                left = max(left, last + len(secret))
-            first = text.find(secret, end, right + len(secret) - 1)
-            if first >= 0:
-                right = min(right, first)
-        return MessageReferenceContext(
-            reference=reference, before=text[left:start], after=text[end:right],
-            has_earlier=left > 0, has_later=right < len(text),
-            citation_markers=citation_markers_in_range(text, start, end) if reference.role == "assistant" else [],
+        return build_message_context(reference, text, secrets)
+
+    @app.post("/v1/search/messages/corrections")
+    def list_message_corrections(
+        payload: CorrectionLookup, scope: ScopeDependency, response: Response,
+    ) -> MessageCorrections:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        reference, text, _ = resolve_message_source(scope, payload)
+        if correction_contains_credentials(text, settings):
+            raise missing("Message excerpt")
+        if correction_contains_credentials(reference.thread_title, settings):
+            reference = reference.model_copy(update={"thread_title": "[REDACTED]"})
+        rows = repository.reply_correction_sources(
+            scope.workspace_id, payload.thread_id, payload.run_id, payload.start, payload.end,
         )
+        return MessageCorrections(reference=reference, corrections=correction_hits(reference, text, rows, settings))
 
     @app.post("/v1/search/messages/preview", response_model=MessageReference)
     def preview_message_reference(
@@ -1458,6 +1489,29 @@ def create_app(
         require_thread_agent(scope, thread)
         return app.state.thread_titles.public_thread(thread)
 
+    def unavailable_reply() -> HTTPException:
+        return HTTPException(status_code=422, detail={
+            "code": "reply_correction_unavailable",
+            "message": "The selected reply cannot be corrected in this conversation.",
+        })
+
+    def correction_snapshot(scope: RequestScope, thread_id: str, selection: ReplySelection) -> dict:
+        if selection.thread_id != thread_id:
+            raise unavailable_reply()
+        pointer = MessageReferenceInput.model_validate(selection.model_dump(exclude={"excerpt"}))
+        try:
+            reference, text, _ = resolve_message_source(scope, pointer)
+            snapshot = answer_reference_snapshot(reference, text)
+        except (HTTPException, ValueError) as exc:
+            raise unavailable_reply() from exc
+        if (not snapshot or reference.excerpt != selection.excerpt
+                or correction_contains_credentials(text, settings)
+                or correction_contains_credentials(reference.excerpt, settings)):
+            raise unavailable_reply()
+        if correction_contains_credentials(reference.thread_title, settings):
+            snapshot["thread_title"] = "[REDACTED]"
+        return snapshot
+
     def unavailable_question() -> HTTPException:
         return HTTPException(status_code=422, detail={
             "code": "question_revision_unavailable",
@@ -1487,7 +1541,19 @@ def create_app(
                 for part in message["parts"]
             ]
 
-    @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail)
+        if scope.embed:
+            return
+        replies = [m for m in messages if m["role"] == "assistant" and m["status"] == "completed" and m.get("run_id")]
+        origins = repository.list_task_step_origins(scope.workspace_id, thread_id, [m["id"] for m in replies])
+        for reply in replies:
+            origin = origins.get(reply["id"])
+            if origin:
+                title = origin["title"]
+                if any(secret and secret in title for secret in secrets):
+                    title = "[REDACTED]"
+                reply["task_step"] = {**origin, "title": title}
+
+    @app.get("/v1/threads/{thread_id}", response_model=ThreadDetail, response_model_exclude_unset=True)
     async def get_thread(thread_id: str, scope: ScopeDependency) -> dict:
         scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1523,18 +1589,27 @@ def create_app(
         citation_events = repository.list_thread_citation_events(
             scope.workspace_id, thread_id, run_ids[-50:]
         )
+        correction_context = [] if scope.embed else repository.list_thread_correction_context_events(
+            scope.workspace_id, thread_id, run_ids[-50:]
+        )
+        input_events = repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:])
+        if not scope.embed and len(run_ids) > 50:
+            restore_updated_receipts(
+                repository, scope.workspace_id, thread_id, messages, set(run_ids[-50:]), input_events, citation_events,
+            )
         return {
             "thread": app.state.thread_titles.public_thread(thread),
             "messages": messages,
             "runs": runs,
+            **({"correction_context_events": correction_context} if correction_context else {}),
             "failure_events": repository.list_thread_failure_events(
                 scope.workspace_id, thread_id, [run["id"] for run in runs if run["status"] == "failed"][-50:],
             ),
             "citation_events": citation_events,
-            "approval_events": repository.list_thread_approval_events(
+            "approval_events": public_events(repository.list_thread_approval_events(
                 scope.workspace_id, thread_id, run_ids[-50:]
-            ),
-            "input_events": repository.list_thread_input_events(scope.workspace_id, thread_id, run_ids[-50:]),
+            ), scope),
+            "input_events": input_events,
             "web_lookup_events": repository.list_thread_web_lookup_events(
                 scope.workspace_id, thread_id,
                 [message["run_id"] for message in messages if message.get("run_id") and message["role"] == "user"
@@ -1614,7 +1689,7 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_reference(
-            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+            repository, scope.workspace_id, thread_id, payload, thread_title_secrets(settings),
         )
 
     @app.post("/v1/threads/{thread_id}/citation-origin")
@@ -1624,7 +1699,7 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_origin(
-            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+            repository, scope.workspace_id, thread_id, payload, thread_title_secrets(settings),
         )
 
     @app.post("/v1/threads/{thread_id}/citation-passage")
@@ -1635,7 +1710,7 @@ def create_app(
         require_workspace_operator(scope)
         scope.require("run:read")
         return resolve_citation_passage(
-            repository, scope.workspace_id, thread_id, payload, configured_secrets(settings),
+            repository, scope.workspace_id, thread_id, payload, thread_title_secrets(settings),
         )
 
     @app.post("/v1/threads/{thread_id}/runs", status_code=202)
@@ -1653,7 +1728,8 @@ def create_app(
                 raise HTTPException(status_code=422, detail="Provide a public search query without credentials")
             if web_search_service is None:
                 raise HTTPException(status_code=503, detail="Public web search is unavailable")
-        if payload.citation_references or payload.message_references or payload.followup_to_run_id or payload.revises_run_id:
+        if (payload.citation_references or payload.message_references or payload.followup_to_run_id
+                or payload.revises_run_id or payload.updates_answer or payload.corrects_reply):
             require_workspace_operator(scope)
             scope.require("run:read")
         thread = repository.get_thread(scope.workspace_id, thread_id)
@@ -1716,6 +1792,24 @@ def create_app(
             for part in message_parts:
                 if part["type"] == "text":
                     part["source"] = "requested_tool" if payload.requested_tool else "embed"
+        if payload.corrects_reply:
+            if correction_contains_credentials(payload.input, settings):
+                raise unavailable_reply()
+            message_parts.extend([
+                ReplyCorrection(run_id=payload.corrects_reply.run_id).model_dump(),
+                correction_snapshot(scope, thread_id, payload.corrects_reply),
+            ])
+        if payload.updates_answer:
+            if correction_contains_credentials(payload.input, settings):
+                raise HTTPException(status_code=422, detail="Do not include credentials in an answer")
+            target = resolve_citation_reference(
+                repository, scope.workspace_id, thread_id, payload.updates_answer,
+                thread_title_secrets(settings), original_answer_only=True,
+            )
+            message_parts.append(AnswerUpdate(
+                run_id=target.run_id, event_id=target.event_id,
+                input_id=target.metadata["input_id"], question=target.metadata["question"],
+            ).model_dump())
         if payload.revises_run_id:
             origin = revisable_questions(scope, thread_id, [payload.revises_run_id]).get(payload.revises_run_id)
             if not origin:
@@ -1724,7 +1818,7 @@ def create_app(
         if web_query:
             message_parts.append({"type": "web_query", "query": web_query})
         if payload.citation_references:
-            secrets = configured_secrets(settings)
+            secrets = thread_title_secrets(settings)
             message_parts.extend(
                 resolve_citation_reference(repository, scope.workspace_id, thread_id, pointer, secrets).model_dump()
                 for pointer in payload.citation_references
@@ -1761,8 +1855,11 @@ def create_app(
                 ),
                 attachment_ids=tuple(payload.attachment_ids),
                 followup_to_run_id=payload.followup_to_run_id,
+                followup_delivery=payload.followup_delivery,
                 max_total_attachment_bytes=settings.attachment_run_total_max_bytes,
             )
+        except ReplyCorrectionUnavailable as exc:
+            raise unavailable_reply() from exc
         except QuestionRevisionUnavailable as exc:
             raise unavailable_question() from exc
         except AttachmentBindingError as exc:
@@ -1802,6 +1899,7 @@ def create_app(
             ),
             include_workspace_preferences=not scope.embed,
             interactive=not scope.embed,
+            answer_update=payload.updates_answer is not None,
         )
         task = app.state.runtime.run_controls.schedule(scope.workspace_id, run["id"], lambda: app.state.runtime.execute(runtime_request))
         app.state.tasks.add(task)
@@ -1809,9 +1907,53 @@ def create_app(
         return run
 
     @app.get("/v1/pending-requests")
-    async def list_pending_requests(scope: ScopeDependency) -> dict:
+    async def list_pending_requests(
+        scope: ScopeDependency, response: Response,
+        limit: Annotated[int, Query(ge=1, le=50)] = 5,
+        after_at: Annotated[str | None, Query(min_length=1, max_length=64, pattern=r"^[^\s\x00]+$")] = None,
+        after_id: Annotated[str | None, Query(min_length=1, max_length=128, pattern=r"^[^\s\x00]+$")] = None,
+    ) -> dict:
         require_workspace_operator(scope)
-        return repository.list_pending_requests(scope.workspace_id)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        if (after_at is None) != (after_id is None):
+            raise HTTPException(422, "Provide after_at and after_id together",
+                                headers={"Cache-Control": "private, no-store"})
+        after = (after_at, after_id) if after_at is not None and after_id is not None else None
+        return repository.list_pending_requests(scope.workspace_id, limit, after=after)
+
+    @app.get("/v1/runs/{run_id}/pending-requests/{request_id}")
+    def get_pending_request(
+        run_id: str, request_id: str, kind: Literal["question", "approval"], scope: ScopeDependency, response: Response,
+    ) -> dict:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        item = repository.get_pending_request(scope.workspace_id, run_id, request_id, kind)
+        if not item or (kind == "question" and not item.get("question")):
+            raise HTTPException(404, "Pending request not found", headers={"Cache-Control": "private, no-store"})
+
+        def preview(text: str) -> str:
+            if correction_contains_credentials(text, settings):
+                return "[REDACTED]"
+            text = text.strip()
+            return text if len(text) <= 240 else text[:239] + "…"
+
+        result = {key: item[key] for key in ("thread_id", "run_id", "kind", "request_id", "requested_at", "task_id")
+                  if key in item}
+        for key in ("origin_excerpt", "task_step_title"):
+            if item.get(key):
+                result[key] = preview(item[key])
+        if kind == "question":
+            result["question"] = preview(item["question"])
+        else:
+            for key in ("title", "tool"):
+                if item.get(key):
+                    result[key] = preview(item[key])
+            if labels := item.get("approval_labels"):
+                result["approval_labels"] = {locale: {"title": preview(label["title"])}
+                                             for locale, label in labels.items()}
+        return result
 
     @app.get("/v1/runs")
     async def list_runs(
@@ -1831,7 +1973,7 @@ def create_app(
         require_run_agent(scope, run)
         if run["status"] in {"completed", "failed", "cancelled"}:
             run["can_revise_question"] = run_id in revisable_questions(scope, run["thread_id"], [run_id])
-        return {**run, "events": repository.list_events(scope.workspace_id, run_id, after)}
+        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id, after), scope)}
 
     def saved_reply(
         thread_id: str, run_id: str, scope: RequestScope, *, allow_partial: bool,
@@ -1854,8 +1996,7 @@ def create_app(
             or message["status"] != run["status"]
         ):
             raise HTTPException(status_code=409, detail="No saved reply is available")
-        content = "".join(part["text"] for part in message["parts"]
-                          if part.get("type") == "text" and isinstance(part.get("text"), str))
+        content = reply_text(message)
         if not content.strip():
             raise HTTPException(status_code=409, detail="The saved reply has no text")
         return message["id"], run["status"], content
@@ -1928,7 +2069,7 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not run:
             raise missing("Run")
-        return {**run, "events": repository.list_events(scope.workspace_id, run_id)}
+        return {**run, "events": public_events(repository.list_events(scope.workspace_id, run_id), scope)}
 
     @app.get("/v1/runs/{run_id}/citations")
     async def get_run_citations(run_id: str, scope: ScopeDependency) -> list[dict]:
@@ -2054,7 +2195,7 @@ def create_app(
                 events = repository.list_events(scope.workspace_id, run_id, cursor)
                 if events:
                     idle_ticks = 0
-                    for event in events:
+                    for event in public_events(events, scope):
                         cursor = event["sequence"]
                         if protocol == "chat":
                             for payload in project_execution_event(event):
@@ -2103,18 +2244,68 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def safe_input_validation(request: Request, exc: RequestValidationError):
+        if request.url.path == "/v1/pending-requests":
+            return JSONResponse(status_code=422, content={"detail": "Invalid pending request query"},
+                                headers={"Cache-Control": "private, no-store"})
+        if request.url.path == "/v1/search/messages/corrections":
+            return JSONResponse(status_code=422, content={"detail": "Invalid correction lookup"},
+                                headers={"Cache-Control": "private, no-store"})
+        if request.url.path in ("/v1/saved-passages", "/v1/saved-passages/search"):
+            return JSONResponse(status_code=422, content={"detail": "Invalid saved passage request"},
+                                headers={"Cache-Control": "private, no-store"})
+        if isinstance(exc.body, dict) and "corrects_reply" in exc.body:
+            return JSONResponse(status_code=422, content={"detail": unavailable_reply().detail})
+        if isinstance(exc.body, dict) and "updates_answer" in exc.body:
+            return JSONResponse(status_code=422, content={"detail": "Invalid answer update"})
         if isinstance(exc.body, dict) and "web_query" in exc.body:
             return JSONResponse(status_code=422, content={"detail": "Invalid public search request"})
         if request.method == "PATCH" and re.fullmatch(r"/v1/threads/[^/]+/title", request.url.path):
             return JSONResponse(status_code=422, content={"detail": "Provide a single-line title of up to 120 characters and the expected title."})
+        if re.fullmatch(r"/v1/threads/[^/]+/tasks", request.url.path):
+            return JSONResponse(status_code=422, content={"detail": "Invalid Task submission"})
+        if re.fullmatch(r"/v1/tasks/[^/]+/result/download", request.url.path):
+            return JSONResponse(status_code=422, content={"detail": "Invalid Task result download"})
         if re.fullmatch(r"/v1/tasks/[^/]+/commands", request.url.path):
             # Pydantic model errors can include the entire submitted guidance.
             return JSONResponse(status_code=422, content={"detail": "Invalid Task command"})
+        if re.fullmatch(r"/v1/runs/[^/]+/approvals/[^/]+", request.url.path):
+            # Model-level validation errors can quote the entire submitted body.
+            return JSONResponse(status_code=422, content={"detail": "Invalid approval decision. Only a denial can include a correction of 1 to 500 characters."})
         if re.fullmatch(r"/v1/runs/[^/]+/inputs/[^/]+", request.url.path):
             # Validation errors can include the raw submitted body. An invalid
             # answer must not echo accidentally pasted credentials to clients.
             return JSONResponse(status_code=422, content={"detail": "Provide an answer of up to 4000 characters, or explicitly skip."})
         return await request_validation_exception_handler(request, exc)
+
+    def snapshot_answer_reference(scope: RequestScope, pointer: MessageReferenceInput) -> dict:
+        reference, text, _ = resolve_message_source(scope, pointer)
+        part = answer_reference_snapshot(reference, text)
+        if not part:
+            raise HTTPException(status_code=409, detail="Select the entire citation or line break")
+        return part
+
+    @app.get("/v1/runs/{run_id}/inputs/{input_id}/reply-reference", response_model_exclude_none=True)
+    def get_input_reply_reference(
+        run_id: str, input_id: str, scope: ScopeDependency, response: Response,
+    ) -> SavedMessageReference:
+        require_workspace_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        saved = repository.get_input_reply_reference(scope.workspace_id, run_id, input_id)
+        if not saved:
+            raise missing("Reply reference")
+        # Titles can change. Preserve the saved title, but recheck visibility and
+        # exact source-relative citation markers under the current secret policy.
+        pointer = MessageReferenceInput.model_validate({key: saved[key] for key in MessageReferenceInput.model_fields})
+        try:
+            current = snapshot_answer_reference(scope, pointer)
+        except (ValueError, HTTPException) as exc:
+            raise missing("Reply reference") from exc
+        current["thread_title"] = saved["thread_title"]
+        if current != saved or any(correction_contains_credentials(saved[key], settings)
+                                   for key in ("excerpt", "thread_title", "created_at", "thread_id", "run_id")):
+            raise missing("Reply reference")
+        return SavedMessageReference.model_validate(saved)
 
     @app.post("/v1/runs/{run_id}/inputs/{input_id}", status_code=202)
     async def answer_input(run_id: str, input_id: str, payload: HumanAnswer, scope: ScopeDependency) -> dict:
@@ -2125,10 +2316,25 @@ def create_app(
         require_run_agent(scope, run)
         if scope.embed and repository.get_task_run_link(scope.workspace_id, run_id):
             raise HTTPException(status_code=403, detail="Task orchestration is unavailable to embedded sessions")
-        answer = payload.model_dump()
+        if payload.step_reference or payload.reply_reference:
+            require_workspace_operator(scope)
+            scope.require("run:read")
+
+        def snapshot_selection(pointer: MessageReferenceInput) -> dict:
+            part = snapshot_answer_reference(scope, pointer)
+            if correction_contains_credentials(part["excerpt"], settings):
+                raise ValueError("Unsafe answer reference")
+            if correction_contains_credentials(part["thread_title"], settings):
+                part["thread_title"] = "[REDACTED]"
+            return part
+
+        answer = payload.model_dump(exclude_none=True)
         answer["answer"] = redact_text(answer["answer"], configured_secrets(settings))
         try:
-            record = repository.answer_run_input(scope.workspace_id, run_id, input_id, answer)
+            record = repository.answer_run_input(
+                scope.workspace_id, run_id, input_id, answer,
+                snapshot=snapshot_selection if payload.step_reference or payload.reply_reference else None,
+            )
         except RepositoryConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
@@ -2159,6 +2365,13 @@ def create_app(
             raise missing("Approval")
         require_run_agent(scope, run)
         task_link = repository.get_task_run_link(scope.workspace_id, run_id)
+        if payload.correction is not None:
+            require_workspace_operator(scope)
+            scope.require("run:create")
+            if task_link is not None:
+                raise HTTPException(status_code=409, detail="Task approvals cannot accept corrections")
+            if correction_contains_credentials(payload.correction, settings):
+                raise HTTPException(status_code=422, detail="Do not include credentials in a correction")
         note = redact_text(payload.note.strip(), configured_secrets(settings)) if payload.note else None
         resumed_task = None
         if task_link is not None:
@@ -2186,22 +2399,33 @@ def create_app(
         else:
             try:
                 decided = repository.decide_approval(
-                    scope.workspace_id, approval_id, payload.decision, note
+                    scope.workspace_id, approval_id, payload.decision, note, correction=payload.correction,
                 )
             except RepositoryConflict as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
-                raise HTTPException(status_code=422, detail="Do not include credentials in a decision note") from exc
+                raise HTTPException(status_code=422, detail="Do not include credentials in a decision note or correction") from exc
             if not decided:
                 raise HTTPException(status_code=409, detail="Approval already decided")
 
-        if task_link is None and repository.has_approval_continuation(scope.workspace_id, run_id, approval_id):
-            task = app.state.runtime.run_controls.schedule(scope.workspace_id, run_id, lambda: app.state.runtime.continue_approval_in_background(
-                scope.workspace_id, run_id, payload.decision == "approved", approval["request"], approval_id,
-            ))
+        public_decision = {**decided, "request": public_approval_request(decided["request"], preview_secrets)}
+        if payload.correction is not None:
+            public_decision["correction"] = payload.correction
+        # A corrected denial already verified its checkpoint under the Run lock.
+        # Never fall back to the legacy finalizer if cancellation intervenes.
+        if task_link is None and (
+            payload.correction is not None or repository.has_approval_continuation(scope.workspace_id, run_id, approval_id)
+        ):
+            task = app.state.runtime.run_controls.schedule(
+                scope.workspace_id, run_id,
+                lambda: app.state.runtime.continue_approval_in_background(
+                    scope.workspace_id, run_id, payload.decision == "approved", decided["request"], approval_id,
+                    correction=payload.correction,
+                ),
+            )
             app.state.tasks.add(task)
             task.add_done_callback(app.state.tasks.discard)
-            return decided
+            return public_decision
 
         try:
             if task_link is None:
@@ -2263,7 +2487,7 @@ def create_app(
                 scope.workspace_id,
                 str(resumed_task["id"]),
             )
-        return decided
+        return public_decision
 
     @app.get("/v1/extensions")
     async def list_extensions(scope: ScopeDependency) -> list[dict]:

@@ -9,7 +9,7 @@
 }
 .question-entry > svg { color: var(--ultramarine); flex: none; }
 .question-entry > span { flex: 1; }
-.question-entry button {
+.question-entry :is(button, a) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -22,12 +22,13 @@
   background: var(--ultramarine-soft);
   font: inherit;
   font-weight: 560;
+  text-decoration: none;
 }
-.question-entry button:hover, .question-entry button:focus-visible { color: var(--ink); }
-.question-entry button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
+.question-entry :is(button, a):hover, .question-entry :is(button, a):focus-visible { color: var(--ink); }
+.question-entry :is(button, a):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
   .question-entry { animation: question-entry-in 160ms var(--ease-out) both; }
-  .question-entry button { transition: color 140ms ease; }
+  .question-entry :is(button, a) { transition: color 140ms ease; }
 }
 @keyframes question-entry-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (max-width: 700px) {
@@ -44,7 +45,7 @@
   .composer.awaiting-answer .composer-mode-switch,
   .agent-question textarea { font-size: 16px; }
   .question-entry { margin-inline: 7px; padding-block: 0; }
-  .question-entry button { min-height: 44px; }
+  .question-entry :is(button, a) { min-height: 44px; }
 }
 
 .question-location-note {

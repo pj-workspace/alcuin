@@ -9,11 +9,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
+from alcuin_core.tasks import TaskCreate
 from alcuin_core.contracts import (
     AgentCreate,
     AgentDefinition,
     ExtensionManifest,
     KnowledgeSourceCreate,
+    MessageReferenceInput,
 )
 from alcuin_core.customization import (
     AgentRuleBinding,
@@ -81,6 +83,8 @@ class ConversationRepository(Protocol):
         self, workspace_id: str, thread_id: str, attachment_id: str
     ) -> Record | None: ...
 
+    def thread_has_operator_updates(self, workspace_id: str, thread_id: str) -> bool: ...
+
     def list_branch_history(
         self, workspace_id: str, thread_id: str, *, after: int = 0, limit: int | None = None,
     ) -> list[Record]: ...
@@ -120,6 +124,10 @@ class ConversationRepository(Protocol):
 
     def get_thread_run_task_step(self, workspace_id: str, thread_id: str, run_id: str) -> dict[str, str] | None: ...
 
+    def list_task_step_origins(
+        self, workspace_id: str, thread_id: str, message_ids: list[str],
+    ) -> dict[str, Record]: ...
+
     def list_revisable_questions(
         self, workspace_id: str, thread_id: str, run_ids: list[str],
     ) -> dict[str, str]: ...
@@ -138,6 +146,10 @@ class ConversationRepository(Protocol):
         run_id: str,
     ) -> list[Record]: ...
 
+    def list_thread_correction_context_events(
+        self, workspace_id: str, thread_id: str, run_ids: list[str]
+    ) -> list[Record]: ...
+
     def list_thread_approval_events(
         self, workspace_id: str, thread_id: str, run_ids: list[str]
     ) -> list[Record]: ...
@@ -152,6 +164,7 @@ class ConversationRepository(Protocol):
         estimated_tokens: int,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         attachment_ids: tuple[str, ...] = (),
         max_total_attachment_bytes: int = 20 * 1024 * 1024,
     ) -> Record: ...
@@ -316,9 +329,26 @@ class RuntimeRepository(
 
     def suspend_run_for_input(self, workspace_id: str, run_id: str, question: Record, continuation: Record) -> Record: ...
 
-    def answer_run_input(self, workspace_id: str, run_id: str, input_id: str, answer: Record) -> Record | None: ...
+    def answer_run_input(
+        self, workspace_id: str, run_id: str, input_id: str, answer: Record, *,
+        snapshot: Callable[[MessageReferenceInput], Record] | None = None,
+    ) -> Record | None: ...
+
+    def get_input_reply_reference(self, workspace_id: str, run_id: str, input_id: str) -> Record | None: ...
 
     def list_thread_input_events(self, workspace_id: str, thread_id: str, run_ids: list[str]) -> list[Record]: ...
+
+    def has_thread_answer_reference(
+        self, workspace_id: str, thread_id: str, run_id: str, citation_id: str, reference: dict,
+    ) -> bool: ...
+
+    def get_thread_answer_update(
+        self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
+    ) -> Record | None: ...
+
+    def get_thread_answer_receipt(
+        self, workspace_id: str, thread_id: str, run_id: str, input_id: str, citation_id: str, locator: str,
+    ) -> Record | None: ...
 
     def list_thread_input_answers(self, workspace_id: str, thread_id: str) -> list[Record]: ...
 
@@ -340,7 +370,9 @@ class RuntimeRepository(
         payload: Record,
     ) -> Record: ...
 
-    def suspend_run_for_approval(self, workspace_id: str, run_id: str, request: Record, checkpoint: Record) -> Record: ...
+    def suspend_run_for_approval(
+        self, workspace_id: str, run_id: str, request: Record, checkpoint: Record, *, can_correct: bool = False
+    ) -> Record: ...
 
     def take_approval_continuation(self, workspace_id: str, run_id: str, approval_id: str) -> Record | None: ...
 
@@ -630,6 +662,15 @@ class TaskRepository(Protocol):
     recovery checkpoint.
     """
 
+    def submit_task(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        payload: TaskCreate,
+        *,
+        validate_model: Callable[[], None],
+    ) -> tuple[Record, bool]: ...
+
     def create_task(
         self,
         workspace_id: str,
@@ -645,7 +686,20 @@ class TaskRepository(Protocol):
 
     def get_task(self, workspace_id: str, task_id: str) -> Record | None: ...
 
+    def task_submission_id(
+        self, workspace_id: str, thread_id: str, submission_id: str
+    ) -> str | None: ...
+
     def get_task_status(self, workspace_id: str, task_id: str) -> str | None: ...
+
+    def task_activity(
+        self,
+        workspace_id: str,
+        *,
+        scope: Literal["all", "open", "finished"],
+        before: tuple[str, str] | None,
+        limit: int,
+    ) -> tuple[int, list[Record]]: ...
 
     def list_tasks(
         self,
@@ -654,6 +708,7 @@ class TaskRepository(Protocol):
         thread_id: str | None = None,
         statuses: tuple[str, ...] = (),
         limit: int = 50,
+        current_first: bool = False,
     ) -> list[Record]: ...
 
     def replace_task_plan(
@@ -852,6 +907,7 @@ class TaskRepository(Protocol):
         kind: Literal["queue", "steer", "interrupt"],
         content: str,
         step_id: str | None = None,
+        requested_step_id: str | None = None,
         payload: Record | None = None,
     ) -> Record: ...
 
@@ -995,6 +1051,20 @@ class ControlPlaneRepository(
         self, workspace_id: str, thread_id: str, run_id: str, role: str, start: int, end: int,
     ) -> Record | None: ...
 
+    def reply_correction_sources(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int,
+    ) -> list[Record]: ...
+
+    def save_passage(
+        self, workspace_id: str, thread_id: str, run_id: str, start: int, end: int, digest: str,
+    ) -> Record | None: ...
+
+    def saved_passage_sources(
+        self, workspace_id: str, before: tuple[str, str] | None, limit: int,
+    ) -> list[Record]: ...
+
+    def delete_saved_passage(self, workspace_id: str, passage_id: str) -> bool: ...
+
     def search_messages(self, workspace_id: str, query: str, *, thread_id: str | None = None, quotable_only: bool = False, guard_chars: int = 0) -> list[Record]: ...
 
     def list_threads(self, workspace_id: str) -> list[Record]: ...
@@ -1017,11 +1087,18 @@ class ControlPlaneRepository(
         prompt: str,
         *,
         followup_to_run_id: str | None = None,
+        followup_delivery: Literal["after_reply"] | None = None,
         message_parts: list[Record] | None = None,
         estimated_tokens: int | None = None,
     ) -> Record: ...
 
-    def list_pending_requests(self, workspace_id: str) -> Record: ...
+    def list_pending_requests(
+        self, workspace_id: str, limit: int = 5, *, after: tuple[str, str] | None = None,
+    ) -> Record: ...
+
+    def get_pending_request(
+        self, workspace_id: str, run_id: str, request_id: str, kind: Literal["question", "approval"],
+    ) -> Record | None: ...
 
     def list_runs(
         self, workspace_id: str, limit: int = 30, *, needs_attention: bool = False, before: str | None = None,
@@ -1042,6 +1119,8 @@ class ControlPlaneRepository(
         approval_id: str,
         decision: str,
         note: str | None,
+        *,
+        correction: str | None = None,
     ) -> Record | None: ...
 
     def bootstrap(self, workspace_id: str) -> Record | None: ...

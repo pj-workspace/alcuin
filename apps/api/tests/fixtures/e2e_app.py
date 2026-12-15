@@ -188,9 +188,9 @@ with store.connection:
     store.connection.execute("UPDATE agents SET is_chat_default = FALSE WHERE workspace_id = ? AND is_chat_default", ("ws_demo",))
     store.connection.execute("UPDATE agents SET is_chat_default = TRUE WHERE workspace_id = ? AND id = ?", ("ws_demo", "agt_operations"))
 
-# The sidebar lists only the five oldest pending requests in its workspace.
-for platform in ("chromium", "mobile"):
-    workspace = f"ws_pending_requests_{platform}"
+# Keep the multi-page inbox separate from the sidebar's first five requests.
+for workspace in (f"ws_{area}_{platform}" for platform in ("chromium", "mobile")
+                  for area in ("pending_requests", "request_inbox")):
     with store.connection:
         store.connection.execute(
             "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",

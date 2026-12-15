@@ -30,7 +30,6 @@ export { TaskStepList } from "./task-step-list";
 export { TaskStepRow } from "./task-step-row";
 export {
   interventionCommandForStatus,
-  latestTaskForThread,
   useTaskSession,
   type TaskSessionController,
 } from "./use-task-session";

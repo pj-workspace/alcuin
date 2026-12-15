@@ -26,6 +26,11 @@
   .revise { transition: opacity 160ms ease, background-color 160ms ease; }
 }
 
+.delivery {
+  color: var(--muted);
+  font-size: 12px;
+  margin-inline-end: 8px;
+}
 .followup {
   display: inline-flex;
   align-items: center;
@@ -35,6 +40,20 @@
   font-size: 12px;
 }
 .followup:is(:hover, :focus-visible) { color: var(--ink); text-decoration: underline; }
+.update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  color: var(--muted);
+  font: 500 13px/1.55 var(--font-ui);
+  padding-bottom: 8px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+.update span { color: var(--ultramarine); }
+.update bdi { flex-basis: 100%; overflow-wrap: anywhere; }
 @media (pointer: coarse) { .followup { min-height: 44px; } }
 
 .turn :global(.user-message) {
@@ -135,7 +154,7 @@
   color: var(--muted);
 }
 @media (hover: hover) and (pointer: fine) {
-  .turn:not(:last-of-type):not(:hover):not(:focus-within) :global(.assistant-actions):not(:has([aria-expanded="true"])) {
+  .turn:not(:last-of-type):not(:hover):not(:focus-within) :global(.assistant-actions):not(:has([aria-expanded="true"], [data-correction-history])) {
     opacity: 0;
   }
 }

@@ -1,0 +1,16 @@
+.status {
+  display: grid;
+  gap: 2px;
+  padding: 4px 8px;
+  border-inline-start: 2px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.status strong { color: var(--ink); font-size: 13px; font-weight: 540; font-variant-numeric: tabular-nums; }
+.status + .retry { min-width: 44px; min-height: 44px; border-radius: 8px; color: var(--ultramarine); cursor: pointer; }
+.retry:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
+.status + .retry:disabled { cursor: default; opacity: .5; }
+@media (hover: hover) { .status + .retry:enabled:hover { background: var(--panel); } }

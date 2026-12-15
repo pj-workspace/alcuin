@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Task, TaskEvidence, TaskEvent, TaskIntervention } from "@alcuin/contracts";
+import type { Task, TaskApproval, TaskClarification, TaskEvidence, TaskEvent, TaskIntervention } from "@alcuin/contracts";
 
 import { remainingTaskEvidence, taskDocuments } from "./task-artifact-model.ts";
 
-import { matchesStepReply, taskResultModel } from "./task-result-model.ts";
+import { availableStepReplies, guidanceMatchesReply, matchesStepReply, resultDecisionGroups, taskResultModel } from "./task-result-model.ts";
 import { taskCitationPointer } from "./task-citation-pointer.ts";
-import { canWithdrawGuidance, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
+import { canWithdrawGuidance, guidanceDestinations, initialTaskProjection, projectTaskEvents, shouldRefreshGuidance } from "./task-projection.ts";
 import { initialTaskSessionState, taskSessionReducer, withdrawalCommand } from "./task-session-reducer.ts";
 
 const timestamp = "2026-08-30T00:00:00Z";
@@ -88,6 +88,23 @@ test("projects overlapping and out-of-order SSE pages exactly once", () => {
 
   const replayed = projectTaskEvents(projected, [page[1], page[0]]);
   assert.strictEqual(replayed, projected, "an overlapping reconnect page is an idempotent no-op");
+});
+
+test("live replies require a bound completed attempt and step, and replay cannot reassign the Run", () => {
+  const attempt = (sequence: number, run_id: string) => ({
+    ...event(sequence, "task.attempt.completed", { run_id }, "step_1"), attempt_id: "at_1",
+  });
+  const linked = projectTaskEvents(initialTaskProjection(task("running")), [
+    event(1, "task.step.started", {}, "step_1"), attempt(2, "r1"),
+  ]);
+  assert.deepEqual(availableStepReplies(linked.task!), []);
+  const live = projectTaskEvents(linked, [
+    { ...event(3, "task.step.completed", {}, "step_1"), workspace_id: "other" },
+    attempt(4, "r2"),
+  ]);
+  assert.deepEqual(availableStepReplies(live.task!), []);
+  const settled = projectTaskEvents(live, [event(3, "task.step.completed", { output: { run_id: "wrong" } }, "step_1")]);
+  assert.deepEqual(availableStepReplies(settled.task!).map(step => step.runId), ["r1"]);
 });
 
 test("a later stale step event cannot move progress backwards", () => {
@@ -348,9 +365,10 @@ test("session reducer preserves projection across reconnect and de-duplicates co
 test("question boundaries preserve the original attempt and select the newly waiting step once", () => {
   const base = task("running");
   base.plan.steps[1].attempts = [{ id: "att", task_id: base.id, step_id: "step_2", run_id: "run", status: "running", number: 1 }];
-  const boundary = { input_id: "input", attempt_id: "att", run_id: "run" };
+  const boundary = { input_id: "input", attempt_id: "att", run_id: "run", status: "pending" };
   let session = taskSessionReducer(initialTaskSessionState, { type: "hydrate.completed", task: base });
   session = taskSessionReducer(session, { type: "events.received", events: [event(1, "task.waiting_for_user", boundary, "step_2")] });
+  assert.equal(session.projection.task?.plan.steps[1].status, "waiting_for_user");
   assert.equal(session.projection.task?.plan.steps[1].attempts[0].status, "waiting_for_user");
   const waiting = { ...base, revision: 2, clarifications: [{
     id: "input", attempt_id: "att", step_id: "step_2", run_id: "run", status: "pending" as const,
@@ -472,4 +490,141 @@ test("replace only document evidence already represented by a link in that step"
     ["source", "previous-step", "missing", "different", "note"]);
   assert.equal(remainingTaskEvidence([base], docs).length, 0);
   assert.equal(evidence.length, 7);
+});
+
+function taskWithDecisions() {
+  const record = task("completed");
+  const steps = record.plan.steps.map(step => {
+    step.status = "completed";
+    step.title = "Review";
+    step.attempts = ["old", "final"].map((key, i) => ({
+      id: key + step.id, task_id: record.id, step_id: step.id, number: i + 1,
+      status: "completed", run_id: "run_" + key + step.id,
+    }));
+    return { step_id: step.id, run_id: step.attempts[1].run_id, summary: "Reply " + step.ordinal };
+  });
+  record.result = { steps, summary: steps[1].summary, summary_run_id: steps[1].run_id };
+  const input: TaskClarification = {
+    id: "question", run_id: steps[0].run_id!, step_id: steps[0].step_id, attempt_id: record.plan.steps[0].attempts[1].id,
+    status: "answered", question: "For whom?", options: [], answer: "Everyone", created_at: timestamp, answered_at: timestamp,
+  };
+  const action: TaskApproval = {
+    id: "action", step_id: steps[1].step_id, run_id: steps[1].run_id!, attempt_id: record.plan.steps[1].attempts[1].id,
+    step_title: "Review", title: "Share", tool: "share", description: "", arguments: { extra: "not included" },
+    state: "failed", decision: "approved", note: "Once only", decided_at: timestamp,
+  };
+  record.clarifications = [input];
+  record.approvals = [action];
+  return { record, input, action };
+}
+
+test("result records belong to the exact visible reply, even for repeated step titles and retries", () => {
+  const { record, input, action } = taskWithDecisions();
+  const { steps, source } = taskResultModel(record)!;
+  const visible = [source, ...steps];
+  const old = record.plan.steps[0].attempts[0];
+  record.clarifications!.push(
+    { ...input, id: "retry", attempt_id: old.id, run_id: old.run_id! },
+    { ...input, id: "mismatch", attempt_id: old.id },
+    { ...input, id: "pending", status: "pending" },
+    { ...input, id: "closed", status: "cancelled" },
+  );
+  record.approvals!.push(
+    { ...action, id: "wrong-run", run_id: input.run_id },
+    { ...action, id: "wrong-step", step_id: input.step_id },
+    { ...action, id: "pending", state: "pending" },
+    { ...action, id: "no-decision", decision: null, state: "succeeded" },
+  );
+  const groups = resultDecisionGroups(record, visible);
+  assert.deepEqual(groups.map(group => group.entries.map(item => item.id)), [["question"], ["action"]]);
+  assert.deepEqual(resultDecisionGroups(record, [source]), [groups[1]]);
+  assert.deepEqual(resultDecisionGroups(record, steps), [groups[0]]);
+  record.plan.steps[1].attempts[1].status = "interrupted";
+  assert.deepEqual(resultDecisionGroups(record, [taskResultModel(record)!.source]), []);
+});
+
+test("records retain the user's choice separately from tool outcomes and omit unrelated fields", () => {
+  const { record, input, action } = taskWithDecisions();
+  const { steps, source } = taskResultModel(record)!;
+  input.status = "skipped";
+  const groups = () => resultDecisionGroups(record, [source, ...steps]);
+  assert.deepEqual(groups()[0].entries, [{ kind: "question", id: input.id, at: timestamp,
+    question: input.question, skipped: true, answer: null }]);
+  for (const state of ["succeeded", "failed", "approved", "unavailable", "denied"] as const) {
+    action.state = state;
+    action.decision = state === "denied" ? "denied" : "approved";
+    assert.deepEqual(groups()[1].entries, [{ kind: "action", id: action.id, at: timestamp,
+      title: action.title, tool: action.tool, note: action.note, decision: action.decision, preview: undefined,
+      outcome: state === "denied" ? null : state === "approved" || state === "unavailable" ? "unconfirmed" : state }]);
+  }
+  action.arguments_partial = true;
+  action.arguments = { file_name: "Report" };
+  const entry = groups()[1].entries[0];
+  assert.equal(entry.kind, "action");
+  assert.deepEqual(entry.preview, { fields: [{ label: "file name", value: "Report" }], partial: true });
+});
+
+test("completed task summaries use the same localized scalar preview as confirmations", () => {
+  const { record, action } = taskWithDecisions();
+  action.approval_labels = { zh: { title: "分享文件", fields: { file_name: "文件名" } } };
+  action.arguments_partial = false;
+  action.arguments = { file_name: "Report", extra: { body: "private" } };
+  const { source } = taskResultModel(record)!;
+  const entry = resultDecisionGroups(record, [source], "zh")[0].entries[0];
+  assert.equal(entry.kind, "action");
+  assert.equal(entry.title, "分享文件");
+  assert.deepEqual(entry.preview, { fields: [{ label: "文件名", value: "Report" }], partial: true });
+});
+
+test("requested steps survive replay separately from the origin, assignment, and withdrawal", () => {
+  const original = task("waiting_for_user");
+  original.plan.steps[0].status = "waiting_for_user";
+  const request = event(1, "task.intervention.steered", {
+    intervention_id: "p", kind: "steer", content: "Summarize", step_id: "step_1", requested_step_id: "step_2",
+  });
+  const scheduled = projectTaskEvents(initialTaskProjection(original), [request]);
+  const item = scheduled.task!.interventions[0];
+  assert.equal(item.requested_step_id, "step_2");
+  assert.equal(item.target_step_id, undefined);
+  assert.ok(canWithdrawGuidance(item));
+  assert.deepEqual(guidanceDestinations(scheduled.task!).map(({ number, reserved }) => [number, reserved]), [[2, true]]);
+  const rejected = projectTaskEvents(scheduled, [event(2, "task.intervention.rejected", {
+    intervention_id: "p", reason: "withdrawn",
+  })]);
+  assert.equal(rejected.task!.interventions[0].requested_step_id, "step_2");
+  assert.equal(guidanceDestinations(rejected.task!)[0].reserved, false);
+  const applied = projectTaskEvents(scheduled, [event(2, "task.intervention.applied", {
+    intervention_id: "p", step_id: "step_2", attempt_id: "try",
+  }), request]);
+  assert.equal(applied.task!.interventions[0].target_step_id, "step_2");
+  assert.equal(applied.task!.interventions[0].requested_step_id, "step_2");
+  assert.ok(!canWithdrawGuidance(applied.task!.interventions[0]));
+});
+
+test("only fresh steps in the active task can receive a reservation", () => {
+  const t = task("paused");
+  t.plan.steps[0].started_at = timestamp;
+  t.plan.steps[1].task_id = "unrelated";
+  assert.deepEqual(guidanceDestinations(t), []);
+  t.plan.steps[1].task_id = t.id;
+  t.pending_intervention = { ...guidance("reserved"), target_step_id: "step_2" };
+  assert.equal(guidanceDestinations(t)[0].reserved, true);
+  t.plan.steps[1].attempts.push({ id: "a", step_id: "step_2", task_id: t.id, status: "interrupted", number: 1 });
+  assert.deepEqual(guidanceDestinations(t), []);
+});
+
+test("guidance only links to its verified completed reply, even for steps with identical titles", () => {
+  const { record } = taskWithDecisions();
+  const { steps, source } = taskResultModel(record)!;
+  const step = source!;
+  const note: TaskIntervention = { ...guidance("delivered"), status: "applied", requested_step_id: step.id,
+    target_step_id: step.id, target_attempt_id: step.attemptId, target_run_id: step.runId };
+  assert.ok(guidanceMatchesReply(record.id, note, step));
+  assert.ok(guidanceMatchesReply(record.id, { ...note, requested_step_id: null }, step));
+  assert.equal(guidanceMatchesReply(record.id, note, steps[0]), false);
+  assert.equal(guidanceMatchesReply(record.id, note, { ...step, completedReply: false }), false);
+  for (const change of [{ task_id: "other" }, { status: "rejected" }, { status: "pending" }, { kind: "interrupt" },
+    { target_step_id: null }, { requested_step_id: steps[0].id }, { target_attempt_id: "previous" }, { target_run_id: null }] as const) {
+    assert.equal(guidanceMatchesReply(record.id, { ...note, ...change }, step), false);
+  }
 });

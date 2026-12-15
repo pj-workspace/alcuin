@@ -121,6 +121,8 @@ export interface CitationPassage {
 export interface FollowupMessagePart {
   type: "followup";
   run_id: string;
+  /** Omitted for the original stop-and-send action. */
+  delivery?: "after_reply";
 }
 
 /** Search terms chosen by the user for this turn. */
@@ -129,13 +131,26 @@ export interface WebQueryMessagePart {
   query: string;
 }
 
+/** The adjacent message_reference identifies the exact words to correct. */
+export interface ReplyCorrectionMessagePart {
+  type: "reply_correction";
+  run_id: string;
+}
+
 export interface QuestionRevisionMessagePart {
   type: "question_revision";
   run_id: string;
   excerpt: string;
 }
 
-export type MessagePart = QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
+/** The sibling text part is the new answer. The pointer always identifies the first receipt. */
+export interface AnswerUpdateMessagePart extends CitationReferencePointer {
+  type: "answer_update";
+  input_id: string;
+  question: string;
+}
+
+export type MessagePart = AnswerUpdateMessagePart | ReplyCorrectionMessagePart | QuestionRevisionMessagePart | WebQueryMessagePart | TextMessagePart | AttachmentMessagePart | TaskInstructionMessagePart | ArtifactReferenceMessagePart | AttachmentPassageMessagePart | CitationReferenceMessagePart | MessageReferencePart | FollowupMessagePart;
 
 export type SkillInvocationMode = "auto" | "always" | "manual";
 
@@ -148,6 +163,14 @@ export interface AgentRuleBinding {
   rule_version_id: string;
 }
 
+/** Display-only provenance for a completed task reply in its own thread. */
+export interface TaskStepOrigin {
+  task_id: string;
+  step_id: string;
+  ordinal: number;
+  title: string;
+}
+
 export interface ThreadMessage {
   id: string;
   workspace_id: string;
@@ -158,6 +181,7 @@ export interface ThreadMessage {
   role: "user" | "assistant";
   status: MessageStatus;
   parts: MessagePart[];
+  task_step?: TaskStepOrigin;
   can_revise_question?: boolean;
   created_at: string;
   completed_at?: string | null;
@@ -579,6 +603,12 @@ export interface MessageReferencePointer {
   end: number;
 }
 
+/** The saved source is rechecked before the new turn can be accepted. */
+export interface ReplyCorrectionInput extends MessageReferencePointer {
+  role: "assistant";
+  excerpt: string;
+}
+
 export interface MessageReferencePart extends MessageReferencePointer {
   type: "message_reference";
   thread_title: string;
@@ -586,6 +616,20 @@ export interface MessageReferencePart extends MessageReferencePointer {
   excerpt: string;
   /** Server-resolved prose markers on saved assistant quotes. An empty list means literal examples only. */
   citation_markers?: { start: number; end: number; citation_id: string }[];
+}
+
+/** A completed correction of the original reply. Offsets belong to the original. */
+export interface MessageCorrectionHit {
+  run_id: string;
+  created_at: string;
+  start: number;
+  end: number;
+  instruction: string;
+}
+
+export interface MessageCorrections {
+  reference: MessageReferencePart;
+  corrections: MessageCorrectionHit[];
 }
 
 /** A temporary reading window around a verified excerpt from one saved message. */
@@ -597,12 +641,27 @@ export interface MessageReferenceContext {
   has_later: boolean;
   /** Half-open Unicode code point offsets within reference.excerpt, scoped to its source run. */
   citation_markers?: { start: number; end: number; citation_id: string }[];
+  /** Complete assistant prose markers, with half-open code point offsets in before + reference.excerpt + after. */
+  context_markers?: MessageReferencePart["citation_markers"];
 }
 
 export interface MessageSearchHit extends MessageReferencePointer {
   created_at: string;
   thread_title: string;
   excerpt: string;
+}
+
+/** A workspace bookmark. Its exact text and citation positions come from the original reply. */
+export interface SavedPassage extends MessageSearchHit {
+  id: string;
+  saved_at: string;
+  role: "assistant";
+  citation_markers?: MessageReferencePart["citation_markers"] | null;
+}
+
+export interface SavedPassagePage {
+  items: SavedPassage[];
+  next_cursor: string | null;
 }
 
 export interface ThreadBranchRequest {
@@ -672,6 +731,20 @@ export interface PendingRequestIndex {
   total: number;
 }
 
+/** Only fetched when an operator asks to see one outstanding request. */
+export type PendingRequestPreview = PendingRequestItem & {
+  origin_excerpt?: string;
+  task_step_title?: string;
+} & (
+  | { kind: "question"; question: string }
+  | {
+      kind: "approval";
+      title?: string;
+      tool?: string;
+      approval_labels?: Partial<Record<"zh" | "en", { title: string }>>;
+    }
+);
+
 export interface Run {
   can_revise_question?: boolean;
   /** A saved, completed chat reply with a branchable transcript. */
@@ -710,6 +783,8 @@ export interface ThreadDetail {
   citation_events?: ExecutionEvent[];
   /** Compact human decision records for the same recent message Runs. */
   approval_events?: ExecutionEvent[];
+  /** Compact Studio context events, containing only references to earlier adjustments. */
+  correction_context_events?: ExecutionEvent[];
   input_events?: ExecutionEvent[];
   web_lookup_events?: ExecutionEvent[];
 }

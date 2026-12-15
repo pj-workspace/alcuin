@@ -157,6 +157,42 @@ def test_preview_resolution_isolation_and_accepted_message_history():
         assert selected_events(ordinary.json()["id"]) == []
 
 
+def test_tool_citation_in_update_uses_clarification_question_and_never_the_full_answer():
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+    from alcuin_api.citation_references import resolve_citation_origin
+    from alcuin_core.contracts import CitationReferenceInput
+    from alcuin_storage.repository import SqlRepository
+
+    repo = SqlRepository()
+    repo.get_thread_run_task_step = Mock(return_value=None)
+    repo.get_thread_citation_event = Mock(return_value={
+        "payload": {"locator": "knowledge://source/document#chunk-0", "snippet": "Excerpt"},
+        "timestamp": "2025-04-01T10:00:00Z",
+    })
+    answer = "x" * 1200 + "private tail"
+    text = {"type": "text", "text": answer}
+    target = {"type": "answer_update", "run_id": "original", "event_id": "event",
+              "input_id": "input", "question": "Who will read the report?"}
+    row = {"input": answer, "parts_json": [text, target]}
+    repo._one = Mock(return_value=row)
+    pointer = CitationReferenceInput(run_id="update", event_id="tool")
+
+    def resolve():
+        return resolve_citation_origin(repo, "workspace", "thread", pointer, ())
+
+    origin = resolve()
+    assert origin.question == target["question"] and "private tail" not in origin.model_dump_json()
+    for invalid in ([text, target, target], [text, {**target, "question": ""}]):
+        row["parts_json"] = invalid
+        with pytest.raises(HTTPException) as error:
+            resolve()
+        assert error.value.status_code == 422
+    row["parts_json"] = [text]
+    assert resolve().question == answer
+
+
 def test_origin_follows_only_intact_scoped_links_with_bounded_reads():
     from unittest.mock import Mock
 

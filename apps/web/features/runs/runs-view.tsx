@@ -55,7 +55,7 @@ export function RunsView({ runs }: { runs: Run[] }) {
   const active = useMemo(() => snapshot && activeRecord ? { ...activeRecord, ...snapshot } : activeRecord, [activeRecord, snapshot]);
   const events = snapshot?.events ?? EMPTY_EVENTS;
   const receipt = useMemo(() => active && ready ? buildRunReceipt(active, events) : null, [active, events, ready]);
-  const requests = useMemo(() => active && ready ? pendingRequests(active, events) : [], [active, events, ready]);
+  const requests = useMemo(() => active && ready ? pendingRequests(active, events, locale) : [], [active, events, ready, locale]);
   const artifacts = useMemo(() => active && ready ? collectReceiptArtifacts(active, events) : [], [active, events, ready]);
   const sourceCount = useMemo(() => collectCitationSources(events).length, [events]);
   const answer = events.filter((event) => event.type === "message.delta" && typeof event.payload.delta === "string").map((event) => event.payload.delta as string).join("");

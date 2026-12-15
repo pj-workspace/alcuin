@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 
 from alcuin_core.tasks import Task, TaskCommand, TaskCreate, TaskPlanUpdate, TaskStatus
 from alcuin_core.tasks import TaskPlanProposal, TaskPlanProposalRequest
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import UUID4
 
 from ..security import RequestScope, resolve_scope
+from .activity import ActivityScope, TaskActivityPage, activity_position
+from .downloads import ResourceId, TaskDownload, download_task_result, report_receipts
+from .report_receipts import ReportReceiptOption
 from .service import TaskNotFound, TaskService, TaskStateConflict
 from .planning import PlanningError
 
@@ -73,19 +77,56 @@ def create_task_router(service: TaskService) -> APIRouter:
     @router.post(
         "/v1/threads/{thread_id}/tasks",
         status_code=201,
+        responses={
+            200: {"model": Task, "description": "Replayed Task submission"},
+            409: {"description": "Submission ID already used with different Task content"},
+        },
         response_model=Task,
     )
     async def create_task(
         thread_id: str,
         payload: TaskCreate,
+        response: Response,
         scope: ScopeDependency,
     ) -> dict:
         _ensure_operator(scope)
         scope.require("run:create")
         try:
-            return service.create(scope.workspace_id, thread_id, payload)
+            task, created = service.submit(scope.workspace_id, thread_id, payload)
+            if not created:
+                response.status_code = status.HTTP_200_OK
+            return task
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid Task submission") from exc
         except (TaskNotFound, TaskStateConflict) as exc:
             raise _task_error(exc) from exc
+
+    @router.get("/v1/threads/{thread_id}/task-submissions/{submission_id}")
+    async def check_submission(
+        thread_id: str, submission_id: UUID4, response: Response, scope: ScopeDependency,
+    ) -> dict[str, str | None]:
+        _ensure_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return {"task_id": service.submitted_task(scope.workspace_id, thread_id, str(submission_id))}
+        except TaskNotFound as exc:
+            raise _task_error(exc) from exc
+
+    @router.get("/v1/task-activity")
+    def task_activity(
+        response: Response,
+        scope: ScopeDependency,
+        activity_scope: ActivityScope = Query(default="all", alias="scope"),
+        limit: int = Query(default=20, ge=1, le=50),
+        cursor: str | None = Query(default=None, min_length=1, max_length=128),
+    ) -> TaskActivityPage:
+        _ensure_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "no-store"
+        return service.activity(
+            scope.workspace_id, scope=activity_scope, before=activity_position(cursor), limit=limit,
+        )
 
     @router.get("/v1/tasks", response_model=list[Task], response_model_exclude={"__all__": {"approvals"}})
     async def list_tasks(
@@ -93,6 +134,7 @@ def create_task_router(service: TaskService) -> APIRouter:
         thread_id: str | None = None,
         status_filter: list[TaskStatus] = Query(default=[], alias="status"),
         limit: int = Query(default=50, ge=1, le=100),
+        current_first: bool = False,
     ) -> list[dict]:
         _ensure_operator(scope)
         scope.require("run:read")
@@ -101,6 +143,7 @@ def create_task_router(service: TaskService) -> APIRouter:
             thread_id=thread_id,
             statuses=tuple(item.value for item in status_filter),
             limit=limit,
+            current_first=current_first,
         )
 
     @router.get("/v1/tasks/{task_id}", response_model=Task)
@@ -110,6 +153,29 @@ def create_task_router(service: TaskService) -> APIRouter:
         try:
             return service.get(scope.workspace_id, task_id)
         except TaskNotFound as exc:
+            raise _task_error(exc) from exc
+
+    @router.get("/v1/tasks/{task_id}/result/receipts")
+    def get_report_receipts(
+        task_id: str, plan_id: ResourceId, response: Response, scope: ScopeDependency,
+        locale: Literal["en", "zh"] = "en",
+    ) -> list[ReportReceiptOption]:
+        _ensure_operator(scope)
+        scope.require("run:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            return report_receipts(service, scope.workspace_id, task_id, plan_id, locale)
+        except (TaskNotFound, TaskStateConflict) as exc:
+            raise _task_error(exc) from exc
+
+    @router.post("/v1/tasks/{task_id}/result/download", response_class=Response)
+    def download_result(task_id: str, payload: TaskDownload, scope: ScopeDependency) -> Response:
+        # A synchronous endpoint keeps both the repository reads and rendering off the event loop.
+        _ensure_operator(scope)
+        scope.require("run:read")
+        try:
+            return download_task_result(service, scope.workspace_id, task_id, payload)
+        except (TaskNotFound, TaskStateConflict) as exc:
             raise _task_error(exc) from exc
 
     @router.patch("/v1/tasks/{task_id}/plan", response_model=Task)

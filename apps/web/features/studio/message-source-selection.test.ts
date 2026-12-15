@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { pairedRevisionId, sentenceSelection, sourceSelectionMap } from "./message-source-selection.ts";
+import type { ExecutionEvent } from "@alcuin/contracts";
+import { buildAnswerHistory } from "./questions/answer-history.ts";
+import { optimisticTurn } from "./thread-session-reducer.ts";
+import { pairedAnswerId, pairedRevisionId, sentenceSelection, sourceSelectionMap } from "./message-source-selection.ts";
 
 const ordinary = sourceSelectionMap("🌱\r\n", "a\rb", "c");
 assert.equal(ordinary.text, "🌱\na\nbc");
@@ -51,3 +54,45 @@ assert.equal(pairedRevisionId("chat", [old, revised], () => null), undefined);
 assert.equal(pairedRevisionId("other", [old, revised], origin), undefined);
 assert.equal(pairedRevisionId("chat", [old, { ...revised, role: "user" }], origin), undefined);
 assert.equal(pairedRevisionId("chat", [old, old], origin), undefined);
+
+const answered_at = "2026-12-01T00:12:00Z";
+const question = "Who is this for?";
+function receipts(input_id: string, offset: number): ExecutionEvent[] {
+  const event = (sequence: number, type: ExecutionEvent["type"], payload: Record<string, unknown>) =>
+    ({ id: input_id + "-" + sequence, run_id: old.run_id, sequence: offset + sequence, timestamp: answered_at, type, payload } as ExecutionEvent);
+  return [
+    event(1, "input.required", { input_id, question }),
+    event(2, "input.answered", { input_id, answer: "Original", answered_at }),
+    event(3, "citation.created", {
+      source: "human_answer", snippet: "Original", citation_id: "s" + (offset + 1), locator: "answer://chat/old/" + input_id,
+      metadata: { kind: "human_answer", thread_id: "chat", run_id: old.run_id, input_id, question, answered_at },
+    }),
+  ];
+}
+const source = { ...optimisticTurn("source", "Draft", []), runId: old.run_id, status: "completed" as const,
+  optimistic: false, events: [...receipts("q1", 0), ...receipts("q2", 3)] };
+const change = (runId: string, input_id: string, event_id = input_id + "-3") => ({
+  ...source, runId, confirmedInput: runId, events: [], createdAt: answered_at,
+  answerUpdate: { type: "answer_update" as const, run_id: old.run_id, input_id, event_id, question },
+});
+const history = buildAnswerHistory("chat", [
+  source, change("first", "q1"), change("other", "q2"), change("middle", "q1"), change("last", "q1"),
+  change("forged", "q1", "q2-3"), { ...change("pending", "q1"), confirmedInput: undefined },
+]);
+const first = { ...old, run_id: "first" };
+const last = { ...old, run_id: "last" };
+const other = { ...old, run_id: "other" };
+assert.equal(pairedAnswerId("chat", [old, last], history), "last");
+assert.equal(pairedAnswerId("chat", [other, old], history), "other");
+assert.equal(pairedAnswerId("chat", [last, first], history), "last");
+assert.equal(pairedAnswerId("chat", [first, last], history), "last");
+assert.equal(pairedAnswerId("chat", [first, other], history), undefined);
+assert.equal(pairedAnswerId("chat", [first, first], history), undefined);
+assert.equal(pairedAnswerId("chat", [old, first, last], history), undefined);
+assert.equal(pairedAnswerId("chat", undefined, history), undefined);
+assert.equal(pairedAnswerId("chat", [old, { ...first, role: "user" }], history), undefined);
+assert.equal(pairedAnswerId("chat", [old, { ...first, thread_id: "elsewhere" }], history), undefined);
+assert.equal(pairedAnswerId("elsewhere", [old, first].map(p => ({ ...p, thread_id: "elsewhere" })), history), undefined);
+for (const run_id of ["forged", "missing", "pending"]) {
+  assert.equal(pairedAnswerId("chat", [old, { ...old, run_id }], history), undefined);
+}

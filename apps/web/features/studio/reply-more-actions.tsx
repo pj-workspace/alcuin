@@ -1,7 +1,7 @@
 "use client";
 
 import type { ExecutionEvent } from "@alcuin/contracts";
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, History } from "lucide-react";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import { ReadAloud } from "./media/read-aloud";
@@ -10,6 +10,7 @@ import { ReplyQuoteContext } from "./reply-quote-context";
 import { BranchNavigationContext, ReplyBranchAction } from "./reply-branch-action";
 import { ReplyRetryModel } from "./reply-retry-model";
 import { ReplyModelDetails } from "./reply-model-details";
+import { ReplyActivityContext } from "./activity/reply-activity-context";
 import { ReplySaveAction } from "./reply-save-action";
 import styles from "./reply-more-actions.module.css";
 
@@ -20,6 +21,7 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
   const { locale } = useI18n();
   const zh = locale === "zh";
   const quote = useContext(ReplyQuoteContext);
+  const activity = useContext(ReplyActivityContext);
   const canBranch = !!useContext(BranchNavigationContext) && !!threadId && branchable;
   const canQuote = !!threadId && quote?.threadId === threadId;
   const [open, setOpen] = useState(false);
@@ -105,7 +107,7 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
         e.key === "ArrowDown" ? (index + 1) % buttons.length : (index <= 0 ? buttons.length : index) - 1;
       buttons[next]?.focus();
     }}>
-      <button type="button" ref={trigger} aria-controls={id} aria-expanded={open}
+      <button type="button" ref={trigger} data-reply-more-trigger aria-controls={id} aria-expanded={open}
         onPointerDown={e => { selection.current = selectedSourceRange(e.currentTarget, text); }}
         onClick={() => setOpen(!open)}>
         <Ellipsis size={16} aria-hidden />{zh ? "更多" : "More"}
@@ -113,11 +115,17 @@ export function ReplyMoreActions({ runId, threadId, text, speech, saveThreadId, 
       <div ref={panel} popover="manual" id={id} hidden={!open} className={styles.options} role="group" aria-label={zh ? "更多回复操作" : "More reply actions"}>
         {open && receiptThreadId && <ReplyRetryModel threadId={receiptThreadId} runId={runId} events={events} />}
         {canBranch && threadId && <ReplyBranchAction threadId={threadId} runId={runId} />}
-        {canQuote && <ReplyQuoteAction threadId={threadId} runId={runId} text={text}
-          savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onCancel={closeAndFocus} />}
+        {canQuote && <ReplyQuoteAction correctionTrigger={incomplete ? undefined : trigger} threadId={threadId} runId={runId} text={text}
+          savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onReturnFocus={closeAndFocus} />}
+        {canQuote && !incomplete && <ReplyQuoteAction save threadId={threadId} runId={runId} text={text}
+          savedRangeRef={selection} onOpen={() => { selection.current = undefined; setOpen(false); }} onReturnFocus={closeAndFocus} />}
         {open && saveThreadId && <ReplySaveAction key={JSON.stringify([saveThreadId, runId, locale])}
           threadId={saveThreadId} runId={runId} locale={locale} incomplete={incomplete} />}
         {speechButton}
+        {activity && receiptThreadId === activity.threadId && <button type="button" aria-controls="canvas-panel-trace"
+          onClick={() => { closeAndFocus(); activity.open(runId); }}>
+          <History size={16} aria-hidden />{zh ? "查看执行过程" : "View activity"}
+        </button>}
         {open && receiptThreadId && <ReplyModelDetails key={JSON.stringify([receiptThreadId, runId])} threadId={receiptThreadId} runId={runId} events={events} />}
       </div>
     </div>;

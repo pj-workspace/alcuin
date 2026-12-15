@@ -48,7 +48,7 @@ async function mockTaskLifecycle(page: Page, options: { failFirstStart?: boolean
         status: "pending", attempts: [], evidence: [],
       })) },
     };
-    await route.fulfill({ json: task });
+    await route.fulfill({ status: 201, json: task });
   });
   await page.route(`**/v1/tasks/${taskId}/**`, async (route) => {
     if (new URL(route.request().url()).pathname.endsWith("/commands")) {
@@ -90,6 +90,7 @@ test("reviews and edits a proposal before creating a Task, then exposes working 
   await preview.getByRole("button", { name: "Confirm & run" }).click();
   await expect(preview).toBeHidden();
   expect(lifecycle.creates).toEqual([{
+    submission_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
     goal: proposal.goal, provider_override: null, model_override: proposal.model, reasoning_effort: "medium",
     steps: [proposal.steps[1], { title: "Collect verified context", description: "Read the provided project notes." }],
   }]);

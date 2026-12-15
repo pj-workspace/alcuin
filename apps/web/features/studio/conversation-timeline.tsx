@@ -1,13 +1,16 @@
 "use client";
 
-import type { ReactNode, RefObject } from "react";
+import type { MessageReferencePart } from "@alcuin/contracts";
+import { useContext, type ReactNode, type RefObject } from "react";
 
 import { AgentPresenceOrb } from "@/features/studio/agent-presence-orb";
+import { CorrectionSources } from "./approvals/correction-sources";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
 import { ConversationTurn } from "@/features/studio/conversation-turn";
 import type { ConversationTurn as ConversationTurnModel } from "@/features/studio/thread-session-reducer";
 import type { ConversationDocument } from "./artifacts/artifact-workspace-model";
 import type { OpenReviewDocument } from "./artifacts/rewrite-review";
-import { pairedRevisionId } from "./message-source-selection";
+import { pairedAnswerId, pairedRevisionId } from "./message-source-selection";
 import { useI18n } from "@/shared/lib/i18n";
 
 export function ConversationTimeline({
@@ -50,14 +53,15 @@ export function ConversationTimeline({
   onReviseQuestion?: (runId: string, text: string) => void;
   onRewriteApplied: () => void;
   onOpenDocument: OpenReviewDocument;
-  onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string) => Promise<void>;
+  onDecision: (runId: string, approvalId: string, decision: "approved" | "denied", note?: string, correction?: string) => Promise<void>;
   canvasApprovals?: ReadonlyMap<string, string[]>;
   canvasQuestions?: ReadonlyMap<string, string[]>;
-  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean) => Promise<void>;
+  onAnswer: (runId: string, inputId: string, answer: string, skip: boolean, reply?: MessageReferencePart) => Promise<void>;
   emptyState?: ReactNode;
   history?: ReactNode;
 }) {
   const { t } = useI18n();
+  const answers = useContext(AnswerHistoryContext);
   const latestIndex = turns.length - 1;
   const originals = new Map<string, ConversationTurnModel>();
   for (const turn of turns) {
@@ -65,7 +69,12 @@ export function ConversationTimeline({
       originals.set(turn.runId, turn);
     }
   }
+  function previousReply(turn?: ConversationTurnModel) {
+    const id = turn?.replyCorrectionRunId ?? turn?.questionRevision?.runId;
+    return id && id !== turn?.runId ? originals.get(id) : undefined;
+  }
   return (
+    <CorrectionSources.Provider value={turns}>
     <div className="conversation-inner" role="log" aria-label={t("Conversation history")} aria-busy={running}>
       {history}
       {turns.length === 0 ? (emptyState ?? (
@@ -78,9 +87,9 @@ export function ConversationTimeline({
         <ConversationTurn
           key={turn.id}
           turn={turn}
-          pairedRevision={pairedRevisionId(threadId, turn.messageReferences, id => originals.get(id)?.questionRevision?.runId)}
-          originalReply={turn.questionRevision && turn.questionRevision.runId !== turn.runId
-            ? originals.get(turn.questionRevision.runId) : undefined}
+          pairedRevision={pairedRevisionId(threadId, turn.messageReferences, id => previousReply(originals.get(id))?.runId)
+            ?? pairedAnswerId(threadId, turn.messageReferences, answers)}
+          originalReply={previousReply(turn)}
           documents={turn.status === "completed" && turn.runId ? documentsByRun?.get(turn.runId) : undefined}
           workspaceId={workspaceId}
           threadId={threadId}
@@ -106,5 +115,6 @@ export function ConversationTimeline({
         {running ? t("Agent is responding") : ""}
       </span>
     </div>
+    </CorrectionSources.Provider>
   );
 }

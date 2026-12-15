@@ -17,13 +17,27 @@ published agent and version within the token’s workspace.
 
 The assistant directory at `/agents` opens a new conversation with the selected assistant. Creating an optional assistant asks for its name and optional guidance, uses the workspace chat model, and opens its empty conversation. The assistant starts with no extra tools or knowledge bindings. Its customization link opens `/agents?edit=<id>` for that workspace assistant. Agent Builder’s **Start a conversation** saves edits when present and opens an empty Studio conversation with the selected assistant. The first message creates the thread against the current saved definition. Publishing for an embed remains an explicit, separate action under advanced options.
 
-The sidebar reads the operator-only, workspace-scoped `GET /v1/pending-requests` for its **Waiting for you** section. It returns a total and the five oldest outstanding request pointers, including a task ID when applicable. Following a pointer opens its question or approval in Studio. The existing decision endpoint records the user’s response. The index exposes neither question text nor tool arguments.
+`GET /v1/task-activity` gives Studio operators with `run:read` a non-cacheable, workspace-scoped index across threads. It pages by descending update time and Task ID (`scope=all|open|finished`, opaque `cursor`, default 20 items, maximum 50). The workspace open count includes every Task except completed, cancelled and failed Tasks, independent of the requested page and filter. The display title comes from the current goal because plans have no separate title. Only current-plan steps contribute to progress, with skipped steps counted as complete. The index reads no attempts, results or event history.
+
+Studio looks up the current task using `GET /v1/tasks?thread_id=…&current_first=true&limit=1`, then reads its detail for questions and approvals. This order puts open tasks first and prefers the latest creation time within each group, with update time and ID as tie breakers. The default list order remains most recently updated first.
+
+The sidebar reads the operator-only, workspace-scoped `GET /v1/pending-requests` with `run:read`. By default it returns the five oldest outstanding request pointers and the total across the workspace. A pointer includes the task ID when applicable. The index omits question text and tool arguments. Following a pointer opens its question or approval in Studio. The existing decision endpoint records the user’s response.
+
+**View all** pages through the index with `limit` (1–50). Each page after the first passes both `after_at` and `after_id` from the previous page’s last `requested_at` and `request_id`. The exclusive cursor still works after that request closes. The total and each page share one SQL snapshot. Studio retries the scan once if the total changes and offers a manual retry if the list remains incomplete. Title search, draft filters and list position stay in page memory.
+
+An explicit preview reads `GET /v1/runs/{run_id}/pending-requests/{request_id}?kind=question|approval`. This operator-only endpoint requires `run:read` and returns a private, non-cacheable snapshot. It rechecks the workspace, run, request, kind and pending state together. A closed or mismatched request returns 404. The snapshot adds the question or the action’s display name and tool identifier to the pointer. It includes a short excerpt of the saved user text or, for tasks, the goal and step title. The task path never falls back to a generated prompt. Display text is checked for credentials before truncation to 240 code points. Tool arguments, answers, options and continuation data stay outside the preview. The SDK verifies the thread and task owner as well as the request identity. Switching or closing the preview cancels the previous read.
+
+The sidebar derives unfinished response labels locally by workspace, thread, run and request ID. It checks for an encrypted answer or option index without decrypting any text. Approval reasons and change requests use separate in-memory stores. Choosing a draft sets a one-time focus target for the matching pending card in Chat or Canvas. New input or history navigation cancels it. The draft text and target field stay out of the URL, preview API and return bookmark.
 
 Studio’s workspace search reads persisted conversation text through `POST /v1/search/messages` with a JSON `query`. It returns up to 30 recent matches with the thread, run, speaker and an excerpt. The search term stays out of the URL and HTTP access-log path. Studio opens a result by thread, run and speaker. An in-memory phrase lets the reader highlight visible words on arrival. A direct link also works independently of that phrase.
 
 Workspace operators can restrict `POST /v1/search/messages` to one conversation by passing `thread_id` (SDK option `threadId`). The filter applies before the 30-hit limit. An unknown thread and a thread outside the workspace both return an empty list. Omit the field for workspace-wide search.
 
 Workspace operators can select up to four excerpts for a Chat Run. In selection mode (`quotable_only`), messages up to 240 Unicode code points are quoted in full. Longer messages use a bounded window around the search match. Each pointer identifies a persisted thread, run, speaker and half-open Unicode code-point range. Studio keeps pointers in the tab draft and rehydrates them through `POST /v1/search/messages/preview`. At submission, the API checks workspace ownership, source eligibility and the range again, then copies the original excerpt into an immutable user message part. This intentionally shares the selected words with the destination conversation’s readers. Other messages from the source thread stay outside the context. The preview and cross-thread import are operator operations.
+
+Saved passages are shared by operators in the same workspace. `POST /v1/saved-passages` accepts an assistant message pointer (`thread_id`, `run_id`, `role`, `start`, `end`) for 1–1200 Unicode code points of a completed reply. Repeating the same selection returns its existing ID and save time. The database stores the pointer, source message ID, SHA-256 digest of the full reply text and bookmark metadata. The API resolves the current title, original message time, exact excerpt and any citation spans on read. Changed or ineligible replies and ranges overlapping configured credentials are omitted. Deleting a source message also deletes its bookmarks.
+
+`POST /v1/saved-passages/search` accepts an optional literal, case-insensitive `query` of up to 200 characters against visible titles and excerpts. An empty query lists all visible bookmarks. The response contains up to 30 `items` ordered by `saved_at` then ID descending. Pass a non-null `next_cursor` as `before` with the same query for the next page. `DELETE /v1/saved-passages/{id}` removes only the bookmark and returns 204. Embed sessions cannot access these endpoints.
 
 The draft reader calls `POST /v1/search/messages/context` with the same pointer. The operator-only response contains the verified reference, up to 800 Unicode code points on either side, and omission flags. Context is clipped at configured credentials and remains in the open reader. Adjusting an excerpt verifies the new pointer through the preview endpoint and updates that item in place. Submission still resolves the saved pointers independently.
 
@@ -32,6 +46,21 @@ Each entry has a source Run's `citation_id` and half-open Unicode code point
 offsets `start` and `end` relative to the excerpt. The full saved Markdown
 determines which native markers belong to prose. Incomplete markers, code,
 escaped syntax and link labels do not become citations.
+
+The optional `context_markers` field uses the same format relative to the entire
+visible window (`before` + excerpt + `after`). The API derives both lists
+from the same parse, trimming incomplete outer markers when possible without
+expanding the window. Studio validates the reference and marker spans before
+looking up records from that reply. Older responses support numbered sources
+within the verified excerpt only. Literal examples in clipped windows remain
+plain text.
+
+Within one open review, Studio keeps visited windows and scroll positions by
+draft row. Switching rows cancels pending reads. Adjustments convert the
+visible selection back to the saved Unicode offsets and require an exact
+preview match. A partially selected citation number cannot be saved.
+Reloading a draft verifies each pointer individually. A failed verification
+keeps the row in place and blocks sending until retry or removal.
 
 When an assistant excerpt includes marker syntax, the server saves the verified
 spans with the quote at submission. Only these spans are removed from the new
@@ -146,6 +175,80 @@ can be reopened. Detail also carries the original step title after a plan edit.
 Task list responses omit clarification bodies. Task SSE carries the IDs and
 decision status, and Studio retrieves the scoped detail for the question card.
 
+From a pending Task question, the step reader can attach one earlier assistant
+passage to the answer. Studio checks the selected text and Unicode offsets
+against the message context endpoint. It binds the encrypted draft to the
+question's task, prompt and options as well as its workspace, thread, run and
+input IDs. Removing a passage preserves the answer and selecting a passage
+does not answer the question. Skipping sends neither the draft nor its quote.
+
+The input endpoint accepts an optional `step_reference` with `thread_id`,
+`run_id`, `role: "assistant"`, half-open `start` and `end` offsets and the
+expected `excerpt` of up to 1,200 Unicode code points. The server checks read
+access and resolves the passage in the answer transaction. The source must
+belong to an earlier step on the current plan in this thread and workspace,
+with its last attempt completed. A mismatch leaves the question pending.
+Only server-resolved text and citation positions enter the saved snapshot.
+
+The continuation gets the passage as untrusted context separate from the
+user's words. The human answer citation, answer history and `input.answered`
+event carry only the user's answer. The task detail returns the snapshot with
+its clarification so the question card and result history can reopen the
+original passage and its sources. Approvals cannot carry answer quotes.
+
+For ordinary chat questions, the same POST accepts `reply_reference` with
+the same selection fields. The two reference fields are mutually exclusive
+and both require a nonempty answer. Only a workspace operator with Run read
+and create permissions can attach a passage. The server locks and checks
+the source messages in the current workspace and thread. The completed
+assistant message must precede the question's user message by sequence.
+Task steps, direct tool invocations and embedded sessions are excluded.
+Selections that split a citation or a CRLF pair leave the question pending.
+
+Studio offers completed replies loaded in the current conversation. It
+encrypts the excerpt together with the answer under the existing question
+draft scope, including when the answer is a suggested option. The tool
+receives the excerpt as untrusted context for the resumed Run. The receipt
+event includes only `has_reply_reference: true` alongside the usual fields.
+As the receipt comes into view, Studio reads
+`GET /v1/runs/{run_id}/inputs/{input_id}/reply-reference` with operator
+and Run read permissions. This private, non-cacheable response contains the
+server-saved passage after the source text, visibility and citation spans
+are checked again. A failed read can be retried independently of submission.
+
+When resuming ordinary chat with a saved passage, the runtime registers
+two separate sources in the current Run. `human_answer` covers the user's
+own words. `answer_quote` refers only to the earlier assistant's excerpt in
+the private tool result. Both are evidence, neither grants permission to act.
+The second `citation.created` event has an empty snippet. Its locator and
+metadata identify only the answering thread, Run and input. The receipt
+lookup allows at most one matching companion with a distinct citation ID.
+Tools cannot supply either reserved type. The quote cannot serve as an
+answer correction or a reusable retrieval record.
+
+Studio counts explicit markers in the reply. Expanding a quoted source in
+the conversation or Activity rechecks the private receipt endpoint. Hover
+alone does not request the passage. A source read can be retried without
+resubmitting the answer. The full-reply link returns to the originating
+citation occurrence or to the question if no inline citation exists.
+Copy, Markdown and Word source notes use a localized label for each of
+these private sources and omit their excerpts and internal links.
+
+The earlier-reply picker searches only the eligible turns already loaded
+in this chat. Query text and list position stay in the open picker. The
+list shows 24 rows at a time and maps each occurrence in the reply back
+to a separate range. A prompt-only match opens the associated reply
+without using the prompt as evidence. The list and in-reply search share
+a Markdown index that maps UTF-16 matches to half-open Unicode code point
+ranges in the stored reply. A match is a candidate until the server
+verifies the selected text.
+
+After verification, **View full reply** links to the source Run and range.
+The return link identifies the question by thread, Run and input ID.
+Studio checks for an ordinary question in the same loaded thread before
+offering the return action. Neither the answer nor the search text goes
+in the URL. Navigating to either location leaves both drafts in place.
+
 A pending question already suspends execution. Ordinary pause, interrupt and
 resume commands at that boundary return a conflict and preserve the pending
 input. The operator can answer, explicitly skip, or stop the Task. Stopping
@@ -175,6 +278,76 @@ abandoned private state; undecided approvals remain available. Tool execution
 failures remain explicit failed Runs requiring user verification, not automatic
 retries. Task, Embed, legacy approvals and explicitly requested one-off tools keep
 their previous adapter/receipt behavior; they do not gain model-loop continuation.
+
+### Reviewing an action
+
+Run and thread reads, decision responses and event streams project approval
+requests and mutating `tool.requested` events through the public preview.
+Both public `arguments` and `display_arguments` contain the filtered fields.
+Missing previews produce an empty object with `arguments_partial: true`.
+Execution uses the original server-side arguments. Tool results and messages
+have their own visibility rules.
+
+Studio ties the original message to the accepted input of that run. Task
+confirmations show the goal and recorded step title. A form or an unverified
+message gets an explicit origin label. Optional `approval_labels` are captured
+with the request so later extension edits do not rename historical actions.
+
+The decision and execution receipt are separate. Task approvals expose nullable
+`requested_at`, `decided_at` and `completed_at` timestamps. Studio checks the
+run, call and approval identity and event order before attaching an outcome.
+Legacy receipts without an approval ID require an unambiguous match. A refusal
+or ambiguous receipt never supplies a completion time.
+
+### Requesting a change before execution
+
+Ordinary Studio approvals can advertise `approval.required.can_correct` when
+the adapter can resume with a user message. The operator may submit a
+`correction` of 1–500 trimmed characters with a `denied` decision. This requires
+both approval and run creation permissions. The server validates the pending
+approval and bound continuation while holding the same transaction locks used
+to record the decision. Tasks, extension forms, embedded sessions and legacy
+checkpoints have no correction capability.
+
+The decision stores the instruction separately from the audit note. The
+resumed transcript receives the denied tool result followed by the instruction
+as a user message. The original arguments and tool budget remain in place.
+The original action never executes, and a subsequent write needs its own
+approval. If the next proposal uses the same tool, its event references the
+declined approval through `corrected_from_approval_id`. The UI only pairs
+adjacent requests in one run with a matching decision. It compares public
+previews and avoids inferring additions or removals from incomplete data.
+
+For later ordinary Studio runs, the context composer considers the last eight
+visible ordinary turns in this thread. Both messages must be complete. Up to
+six verified change requests fit into the remaining budget, newest first,
+then appear in chronological order with their original user messages as
+untrusted history. Each entry contains the user's `change` and an optional `next_proposal`.
+That status concerns the immediately linked proposal only. A unique matched
+denial supports `declined`. Reporting `succeeded` or `failed` requires an
+approved decision followed by one matching execution receipt before the
+next approval. Missing or conflicting evidence leaves the status out. A
+successful invocation alone cannot establish which fields were changed.
+No audit note, prior tool arguments or result body enter this projection.
+The original messages and compaction sources stay unchanged. Parent threads,
+summarized turns, the question being revised, tasks, direct tools and embedded
+sessions do not supply adjustments.
+
+When present, `context.assembled.approval_corrections` contains only
+`run_id`, `approval_id` and `event_id` pointers to the included decisions.
+Studio reads these through native execution SSE and the optional thread
+detail field `correction_context_events` for up to 50 recent runs. Embedded
+clients do not receive this projection. The disclosure resolves each pointer
+against the earlier request and denial in the same conversation. It records
+context inclusion, which does not prove model reliance or authorize work.
+
+Action history links adjacent proposals within one run through
+`corrected_from_approval_id`. Each link requires the preceding denial,
+a correction and a matching tool. Each decision must match its own request
+by approval and call ID. A pending proposal can be inspected without
+authorizing it. A read-only tab switch only changes the viewed record.
+Refreshing restores the links from recorded events. Legacy unbound tool
+receipts cannot establish success for a revised proposal.
 
 ### Composer and model selection
 
@@ -244,11 +417,27 @@ The Artifact API supports Workspace-scoped list/get, optimistic edits after the 
 
 `RunCitationRegistry` assigns exact `citation_id` values such as `s1` to bounded retrieved evidence and restores the registry on approval continuation. Reused evidence retains its source event identity, so separate selections from the same address can be cited individually. Tool messages carry IDs, locators, and snippets; `citation.created` persists their public metadata. `[[cite:s1]]` markers resolve only against the current Run. Studio opens source details from inline references, and Word exports use the same registry numbering and append used sources. Unknown or ambiguous references must not resolve to an invented source. Knowledge document/chunk metadata supports source inspection but does not imply a PDF page. Citation identity is not an automatic proof that a source entails every claim.
 
+### Planning and running a task
+
+Studio resolves `/studio?thread=…&task=…` against both the workspace and the thread.
+Opening an older task uses a separate observation session. The composer still targets
+the current task. If the target cannot be verified, the canvas shows a recovery
+action and does not substitute the latest task. During a visit the tab keeps the
+originating draft's identifiers and selection offsets so the operator can return.
+
+The task observer follows the SSE cursor and reconciles a dropped connection with a
+read of the same task. Transient snapshot failures use a bounded backoff, with an
+early retry when the browser comes online. Leaving the task cancels the observer.
+HTTP 401, 403, 404 and 410 clear its projection and stop automatic retries.
+Only reads are retried. The operator must initiate each answer or command.
+
 `apps/api/tasks` orchestrates explicit sequential Steps above Runs. PostgreSQL persists Tasks, Plans, Attempts, links to Runs, checkpoint transitions, idempotent commands, and dispatch leases. Operator controls include pause/resume/cancel/retry and queue/steer/interrupt guidance. Completed Run boundaries are reconciled after restart; uncertain in-flight work pauses for operator verification instead of silently repeating external effects. Task creation persists `model_override` and `reasoning_effort`, validates them with the shared chat catalog policy, and revalidates them before each new Step Run. Default values use the Thread's pinned Agent definition. Multi-agent execution and distributed exactly-once scheduling are not implemented.
 
-Task snapshots expose the ordered `interventions` history alongside the legacy `pending_intervention` queue head. A new step attempt can claim one `queue` or `steer` message in submission order before linking a Run. Retries retain guidance for that same step. The submission step is independent of the recipient. A receipt records `target_step_id` and `target_attempt_id` at assignment. The scoped Run link supplies `target_run_id` once it exists. Older records without that evidence keep unknown fields empty. Delivery only confirms which Run received the instruction.
+Task snapshots expose the ordered `interventions` history alongside the legacy `pending_intervention` queue head. A `queue` or `steer` command can include `requested_step_id` to reserve one message for a pending, unstarted step in the same workspace, task and active plan. The task lock protects validation and reservation. A new attempt can claim one message before linking a Run. A dedicated continuation takes its own message first. Otherwise a matching reservation takes priority over the earliest untargeted message. Reservations for other steps stay queued and cannot create extra steps. Retries retain guidance for the same step.
 
-To withdraw unassigned guidance, send `command=withdraw` and its `intervention_id` to `POST /v1/tasks/{task_id}/commands` with the usual revision and idempotency key. Studio refreshes before submission and after conflicts. The transaction preserves the original message and emits `task.intervention.rejected` with `reason=withdrawn`. Once a dedicated continuation has been added to the plan, that message is reserved. Replacing the plan retires its unused reservation with `plan_replaced` and keeps unassigned guidance in order. Cancellation, failure and reaching the step limit settle leftover messages with separate reasons. Studio groups these receipts under **Evidence** and links them to the matching step in the current plan.
+The submission step, requested recipient, actual assignment and delivery are distinct. A receipt records `target_step_id` and `target_attempt_id` at assignment. The scoped Run link supplies `target_run_id` once it exists. Older records without that evidence keep unknown fields empty. Delivery only confirms which Run received the instruction. The composer saves the task and step IDs with a directed draft and rechecks them before sending. A stale destination blocks sending until the user chooses another step or removes the selection.
+
+To withdraw unassigned guidance, send `command=withdraw` and its `intervention_id` to `POST /v1/tasks/{task_id}/commands` with the usual revision and idempotency key. Studio refreshes before submission and after conflicts. The transaction preserves the original message and requested step and emits `task.intervention.rejected` with `reason=withdrawn`. Assignment to a dedicated continuation closes withdrawal. Replacing the plan retires its unused reservations with `plan_replaced` and keeps ordinary guidance in order. A step skipped or completed before assignment retires its reservation with `step_not_applied`. Cancellation, failure and reaching the step limit settle leftover messages with separate reasons. Studio groups these receipts under **Evidence** and links them to the matching step in the current plan.
 
 **Add to draft** appends withdrawn text to the current Task's composer. The user can edit it before sending a separate message. The original receipt stays withdrawn. When assembling model context, Alcuin replaces earlier `task_instruction` parts with `[Earlier task step]` while retaining message IDs, clarification answers and step results. A legacy summary containing earlier instructions is bypassed only if its source IDs and digest match the original message prefix.
 
@@ -256,13 +445,120 @@ At startup the coordinator defers recovery of a Task with a live dispatch lease.
 
 `POST /v1/threads/{thread_id}/task-plan-proposals` accepts a goal and optional model controls, and returns an ephemeral proposal with 1–8 editable sequential steps plus the effective model and reasoning effort. The service checks Workspace ownership and `run:create`, resolves the pinned Agent instructions and authorized Rules/Skills/preferences, and lists only available bound tools as planning context. A separate capability-free instance of the existing provider adapter generates the JSON under input, output, and total-time bounds. It neither creates a Task nor persists a Run, message, or reasoning trace; it does not retrieve conversation history or execute tools. The operator must submit the reviewed steps through Task creation and explicitly start execution. Missing credentials return 503, invalid provider output returns 502, and planning timeout returns 504; manual plans remain available. Dynamic replanning and autonomous assignment remain roadmap work.
 
-New `task.created` and `task.plan.updated` events preserve the canonical goal and complete step title, description, and position snapshots, so confirmed plan content remains reconstructable after later edits. These fields are additive; historical events are not backfilled. Step attempts link to Runs, whose tool, citation, and Artifact events supply execution evidence. Proposal generation remains ephemeral: the original model draft, the changes made before confirmation, and authenticated editor attribution are not recorded by this plan snapshot feature.
+To revise a proposal, the same endpoint accepts an optional `refinement` containing
+an `instruction` (1–2,000 characters after trimming) and `steps` (1–8 current
+title/description pairs). The goal remains a top-level field controlled by the
+operator. The planner passes the complete draft and instruction as JSON in the
+user message. It rejects over-budget input before contacting the provider. The
+model can return steps only. A refinement has no Task ID and cannot change a
+running or paused Task.
+
+Studio keeps a suggestion separate from the editable draft. It derives change
+labels locally from the two sequences and shows the proposed order, old text
+and removals for review. These labels are presentation hints. They are never
+used as step identities or sent to the executor. Applying replaces the draft
+steps as a unit. A single undo snapshot survives until another suggestion is
+applied or the operator manually edits the draft. Leaving the editor cancels
+pending requests. A pending adjustment returns as editable text.
+
+#### Recovering a plan and confirming it once
+
+Studio keeps a single unconfirmed plan per workspace, agent and thread in the
+current tab. The plan uses the question draft cipher with its own storage key.
+AES-GCM binds the encrypted snapshot to that scope. The key is non-extractable
+and expires in IndexedDB after 24 hours. The tab holds the key identifier and
+ciphertext in session storage. Workspace access checks still run on the
+server. The message composer retains its independent draft policy.
+Credential-shaped fields, oversized edits and failed saves use memory only.
+
+The sidebar uses only threads returned by the workspace. An unnamed thread can
+temporarily display the original goal for a saved plan. Opening the editor
+requires a matching loaded thread. Studio reconstructs local step identities
+and preview differences. Restoring never sends an instruction to the model.
+Discarding the draft, explicit deletion or acknowledged creation clears the
+local plan. Closing the panel keeps it.
+
+`POST /v1/threads/{thread_id}/tasks` accepts an optional UUID v4
+`submission_id`. Studio records it before sending the confirmed plan. Under
+the thread lock, the repository binds the ID to a SHA-256 digest of the
+validated initial payload and creates the task and its steps in one
+transaction. First creation returns 201. Retrying the same input returns 200
+and the current task, even after edits. Different content returns 409. The
+ID and digest are internal metadata, excluded from task responses and events.
+Clients omitting the ID retain independent creation per request.
+
+If the response was lost, the operator can check
+`GET /v1/threads/{thread_id}/task-submissions/{submission_id}` with
+`run:read`. This operator-only lookup returns `task_id` or null within the
+workspace and thread. A failed lookup leaves the draft pending. Neither a
+lookup nor a replay starts execution. Studio issues the initial start command
+only after a fresh creation, while still in the originating conversation.
+
+#### Evidence for the confirmed plan
+
+New `task.created` and `task.plan.updated` events preserve the canonical goal and complete step title, description, and position snapshots, so confirmed plan content remains reconstructable after later edits. Step attempts link to Runs, whose tool, citation, and Artifact events supply execution evidence. The snapshot does not retain the original model draft, pre-confirmation instructions or authenticated editor attribution. Historical events are not backfilled.
+
+For an attempt linked to a Run, `task.attempt.completed` carries the optional `payload.run_id` from the persisted workspace, task, step and attempt link. This lets an open Studio show the reply as soon as the corresponding step also completes. The step output and the checkpoint alone cannot establish that link. Older events can use the link on a Task snapshot. When a question is pending, the event type determines the step's waiting state. Its payload status describes the question.
+
+Until a final result exists, Studio lists steps in the current plan with a unique completed last attempt and linked Run. Opening a step fetches the original assistant reply on demand. Studio checks the thread, Run, message ID and nonblank body before rendering. The temporary reader retains the original form and focus target. It follows the selected step, attempt and Run through task updates, and never substitutes a new attempt for an open reply. Cancelled and failed tasks can still expose completed steps without a final result.
 
 A Task result records `summary_run_id` for the step that supplied its final summary. Each step summary resolves inline citations against its own Run. Studio validates the saved Run against the original step's attempts. Older snapshots need a unique matching summary to attribute the final text. An evidence row pairs its persisted citation event with the Run from that attempt. Both readers use the existing thread-scoped retrieval and passage endpoints, including their permission checks. For Task retrievals the origin record identifies the original task goal and step title.
 
 Each result step stores its `message_id`, a summary of up to 4,000 Unicode code points and a `summary_truncated` flag. Studio loads the full text for a truncated reply when the reader opens that step. For older snapshots without the flag, a summary at the limit triggers the same check. The operator-only `GET /v1/threads/{thread_id}/runs/{run_id}/reply` requires `run:read` and returns the completed assistant's text parts in order, with the thread, Run and message IDs. The response disables caching. Configured secrets make a reply unavailable to this reader.
 
+Studio previews individual steps on demand. The export selection is local to
+the open dialog and keyed by completed Run, so later steps require explicit
+selection. Closing cancels the pending download. No model call, approval,
+question submission or Artifact creation occurs during export.
+
+`POST /v1/tasks/{task_id}/result/download` is a read-only Studio operation
+requiring `run:read`. The request contains `plan_id`, one to 64 distinct
+`{step_id, run_id}` pairs, a plain title of up to 100 characters, `format`
+(`docx` or `md`) and `locale` (`zh` or `en`). The API checks workspace,
+current plan, latest completed attempts, Run links and saved output messages.
+For a completed task it also checks the final snapshot. Stale selections
+fail together with HTTP 409. Oversized reports return HTTP 422. The response
+is a private, uncached download in plan order.
+
+Each section uses the full reply and that Run's own citation records. The
+document renderer numbers sources by first use across the file and links
+Word references to unique bookmarks. Missing and ambiguous references are
+labelled explicitly. By default the API excludes separate guidance, approvals, questions
+and saved excerpts of human answers or conversation messages. The selected
+reply itself and cited file or knowledge excerpts can contain private text.
+
+An operator may explicitly add individual records to an **Answers and decisions**
+appendix. Opening this option reads `GET /v1/tasks/{task_id}/result/receipts`
+with the current `plan_id` and optional `locale` (`en` or `zh`). The response
+is private and uncached. Both endpoints require the same workspace and
+`run:read` operator access. The preview checks each completed step against
+its latest attempt, Run and saved reply. It projects the question and answer
+or action label, status and UTC decision time. Skipped questions carry no
+answer. A grant without a verified execution outcome is explicitly marked
+unconfirmed. Pending requests, tool parameters, approval notes, attached
+passages, private guidance and credential-bearing records are excluded.
+
+The optional `receipt_keys` field in the download request contains at most
+128 distinct fingerprints from this preview. Each fingerprint binds the
+workspace, thread, task, plan, step, attempt, Run, record and displayed content.
+The server recomputes them only for the selected steps. Unknown, stale,
+duplicate or unrelated keys fail the entire download with HTTP 409. Keys
+confer no access and never appear in the file. The appendix preserves
+plan order and renders user content literally before the cited sources.
+
 Studio checks the IDs, the last completed attempt and the exact summary prefix before enabling quotes. If that fails, the reader labels the preview and offers a retry. Quoting from a result uses the same server-verified message pointers as chat. Opening an earlier step or adding an excerpt never starts a Run.
+
+In the Evidence tab, **View reply** is available for applied guidance only when the task, step, final completed attempt and linked Run match the delivery record. Any explicit recipient must match that step. For a completed task, the saved result must also match. The reader shares the result loading and citation checks, limits the view to the matched reply, and opens the original instruction alongside it. **Back to guidance** and Escape on the focused reply return to the originating record. A retry that inherited earlier instructions does not create a new delivery receipt.
+
+Operator thread detail and message pages may include a display-only `task_step` on a completed assistant message. The API resolves `task_id`, `step_id`, zero-based `ordinal` and a redacted `title` in one workspace- and thread-scoped lookup. The completed task's saved step must match its final attempt, Run and output message. Legacy results can omit the message ID when the Run uniquely identifies its assistant output. Embed responses omit this projection. Message reference inputs and saved quote snapshots remain unchanged.
+
+Studio matches a quote to an output in the same thread. It retrieves older tasks on demand, verifies the step and Run again, then checks the excerpt at the saved Unicode offsets before highlighting the rendered Markdown. The temporary reader keeps the current task and canvas mounted. Returning cancels pending reads and restores focus to the quote. Unverified origins retain the ordinary message link.
+
+For a conversation citation on a finished answer, Studio checks the citation's owning Run and its saved user input before linking to a task step. The original thread, assistant Run, Unicode range and exact excerpt must match a saved message reference. A pending draft, a cross-thread quote or conflicting snapshots cannot supply a step link. Following a nested retrieval keeps the quoted result mounted so the reader can return through the original citation marker or expanded source row. This navigation creates no Runs and changes no saved pointers.
+
+The same saved-reference check identifies reusable assistant excerpts even when no task exists. The citation preview, source list and sent quote use the chat composer's existing preview endpoint to verify the original pointer and text before staging a message reference. The draft retains the original assistant Run and range across repeated follow-ups. Closing a source, switching citations or leaving the draft scope cancels pending verification. In the step reader, a verified range also initializes the quote picker. Explicit text selection takes precedence. An unavailable exact range requires a fresh selection. The actions appear only when the composer accepts chat quotes.
+
+The quote picker displays inline citation markers as source numbers and maps their boundaries back to the original Unicode offsets. A selection that cuts through a marker cannot be submitted. Code samples and escaped markers keep their original spelling.
 
 Studio treats Task Artifact evidence, checkpoint changes, and terminal status as scoped refresh hints for the thread's canonical Artifact resources. Background refreshes merge resources without resetting an open editor or changing the selected Canvas tab. Steps, evidence groups, and the result can link directly to generated documents. Opening a document loads the canonical resource by ID and checks its workspace and thread. Returning restores the originating task tab, step, and document row. Repeated updates to the same artifact produce one document entry per step. When historical events omit ownership fields, the coordinator checks the persisted resource against the producing run and thread before attaching a link. Unresolved evidence remains readable as text.
 
@@ -332,6 +628,18 @@ qualification survives compaction while canonical stored text and existing
 summary digests stay intact.
 
 In a streaming Studio chat, typing a second message leaves it in the thread draft.
+**Send after reply** arms a one-time action in the open Studio view for that
+thread, predecessor Run, event cursor and unchanged draft. No background
+worker receives the draft. Navigation, reload, editing, cancellation, a
+failed Run or a new human checkpoint disarms it. Studio checks for requests
+even when a single stream batch also contains the final event. Only a
+successful completion can trigger submission. An ambiguous network response
+causes a readback without an automatic retry.
+After submission the open tab tracks the pending draft revision across
+conversation switches until Run creation settles. A late acknowledgement
+cannot erase newer text. Neither the intent nor this pending marker is
+written to browser storage.
+
 **Stop and send** requests cancellation, waits for a confirmed terminal receipt,
 and submits the unchanged draft to the same conversation. A lost stop response,
 navigation, a pending human decision, or an edited draft leaves sending to the
@@ -340,7 +648,10 @@ The operator-only `followup_to_run_id` option on the ordinary Run creation
 endpoint is checked under the Thread row lock against the latest persisted
 user turn. A stale predecessor returns 409. A successful follow-up stores a
 `followup` pointer in its user Message so readers can reopen the earlier
-reply. The pointer stays out of the model prompt.
+reply. Supplying `followup_delivery: "after_reply"` (SDK `followupDelivery`)
+requires this pointer and narrows the accepted status to `completed`.
+The server records `delivery: "after_reply"` on the saved pointer in that
+case. The pointer and delivery mode stay out of the model prompt.
 
 An operator may also submit an explicitly revised question with
 `POST /v1/threads/{thread_id}/runs`, passing the new `input` and the
@@ -365,11 +676,102 @@ When the assistant has changed, Studio resolves the conversation's original
 model binding before offering alternatives. An unavailable binding can be
 retried without resending the question.
 
+**Correct passage** creates a new Run in the same Thread. The operator sends
+`input` (1–2,000 characters) and `corrects_reply` (SDK `correctsReply`) with
+`thread_id`, `run_id`, `role: "assistant"`, `start`, `end` and `excerpt`.
+The half-open range counts Unicode code points in the saved reply, up to
+1,200 characters. The server resolves the selected text and checks the
+completed source again under the Thread lock. Task steps, embedded turns,
+explicit tool requests and combinations with other actions or materials
+are ineligible. An unavailable passage returns HTTP 422 with code
+`reply_correction_unavailable` before a new message is stored.
+
+The new user Message contains the instruction, a `reply_correction` part
+pointing to the original Run and a server-resolved `message_reference`.
+Threads with corrections require a workspace operator. The model receives
+the selected words and as much surrounding text as the context budget allows,
+even after history compaction. This reference carries no action authority.
+Its conversation citation identifies what the assistant previously said.
+Claims in the revised reply still require their own evidence. Studio uses
+the saved range to reopen the exact occurrence and the Run ID to compare
+the two replies. Both Messages remain intact.
+
+Studio derives **Correction history** from the active Thread’s saved messages.
+Each completed correction points to one earlier completed assistant reply.
+The index rejects ambiguous Run IDs and mismatched source text. Counts include
+descendants. Comparison follows each entry’s direct parent, including when
+several corrections start from the same reply. A compact before-and-after
+preview requires identical text on both sides of the selected range.
+
+Draft notices use only directly intersecting selections on that exact Run.
+Positions never transfer across a chain of edited replies. If the draft covers
+the whole change and the surrounding text matches, Studio can preselect the
+corresponding words in the new reply. The reader confirms or adjusts the range.
+Studio verifies it with the message preview endpoint, checks the original draft
+row again and persists the replacement pointer before publishing the change.
+A duplicate, failed verification or storage failure leaves the old row intact.
+
+For a quote from another Thread, Studio posts only its assistant message pointer
+to `POST /v1/search/messages/corrections`. This read requires a Workspace
+operator with `run:read`. The private, non-cacheable response identifies
+the verified selection and overlapping direct changes in the source Thread.
+Opening the notice fetches just the selected
+pair through the saved reply endpoint, with citation events scoped to each
+Run. Studio does not load the source Thread into the destination session.
+Choosing a replacement rechecks the direct link and the selected new words
+before saving a pointer to the new Run in the same source Thread. The
+bookmark and earlier messages keep their original ranges. Only the chosen
+excerpt goes with the user's next message.
+
+Completed questions keep their original snapshots. Studio checks a sent
+assistant quote when the reader expands it or opens the corresponding
+conversation citation. A citation must match one saved selection on the
+receiving Run by source Thread, Run, role, timestamp, range and text. A
+hover preview or collapsed message starts no correction lookup. Task steps,
+paired comparisons and correction requests retain their own review controls.
+When a reader chooses **Quote new reply**, Studio adds the selection to the
+active chat draft only after verifying the preview. For a different source
+Thread it also checks the direct correction again, including the new reply's
+timestamp. Leaving during verification cancels the request. Sending the
+follow-up creates its own citation events and leaves the previous Run intact.
+
 **Compare replies** pairs completed replies by the persisted original Run ID
 within the current Thread. Each pane reads the model and effort from its own
 execution record and resolves citations against its own Run. Matching citation
 numbers across replies do not imply matching evidence. Choosing a passage or
 source adds a verified reference to the draft and leaves submission to the user.
+
+**Compare AI replies** in answer history uses the two selected clarification
+records instead of a question revision. Both runs must have a completed,
+saved reply. A later follow-up that references a correction cannot stand in
+for the run that recorded it. A shared input ID alone is insufficient to pair
+replies. Studio verifies that both belong to one original question and receipt
+in this thread. The draft, sent quotes and citation previews retain the
+earlier and later labels even if the user selected the newer answer first.
+
+Where CSS highlights are available, the comparison aligns literal rendered
+Markdown text against source offsets. Controls and generated citation labels
+are excluded. The highlight layer leaves the original Markdown, links and
+quote offsets intact. Unsupported, very long or dissimilar replies remain
+readable side by side without word highlights.
+
+The change navigator pairs edit ranges in the rendered text with a bounded
+Myers alignment. Its limits are 32,768 UTF-16 units across the two replies
+and 256 token edits after shared edges are removed. A single insertion or
+deletion between matching edges needs no alignment search. At least 40% of
+the longer normalized text must match. Changes to citation numbers alone
+do not create a text change. The comparison makes no claim that matching
+words have the same source or meaning.
+
+Each stop tracks literal DOM ranges in both panes. Only a single eligible
+Markdown block per changed side can become a suggested passage. Studio
+converts its exact source offsets to Unicode code points and rechecks each
+passage against its own saved message before adding anything to the draft.
+A missing side of an insertion or deletion provides a scroll target only.
+The shortcut never quotes a neighbour. Ambiguous or oversized blocks retain
+manual selection. Changing stops or closing the comparison cancels pending
+verification. Compact previews compare the saved excerpts locally and leave
+the submitted pointers untouched.
 
 On narrow screens, both panes stay mounted so each retains its scroll position.
 Horizontal swipes switch panes unless a text selection, interactive control or
@@ -427,6 +829,26 @@ they do not replay an action or claim to deep-link a particular Artifact. Deskto
 uses a list/detail layout; mobile keeps one panel visible and restores list focus
 and position on return. Scoped 180ms entry motion cleans up on navigation and is
 disabled for reduced-motion preferences.
+
+## Activity for individual replies
+
+Studio selects a conversation turn by run ID inside the active workspace and
+thread. The canvas follows the latest turn until the reader selects a specific
+one. The picker searches loaded prompts, clarification exchanges and change
+requests locally. It never indexes unsent drafts, decision notes or tool arguments.
+
+The thread response carries only selected events for older turns. Opening a
+terminal turn with an incomplete history triggers a bounded read of that run.
+The panel checks ownership, status, ordered event IDs and agreement with the
+events already displayed before using the snapshot. A failed read leaves the
+partial record visible with a retry action. Switching turns cancels the pending
+read. Live turns use the existing event stream.
+
+Highlights combine a decision and its matching result. The full timeline keeps
+individual events and groups consecutive deltas without displaying their payloads.
+Review uses the same public approval fields and source records as the reply.
+Visiting the reply or its original retrieval point preserves a return anchor
+in Activity and never submits an answer or an approval.
 
 ## Explicit saved-document context
 

@@ -14,6 +14,7 @@ from alcuin_core.tasks import (
     TaskEvent,
     TaskEventType,
     TaskPlan,
+    TaskPlanProposalRequest,
     TaskPlanUpdate,
     TaskStatus,
     TaskStep,
@@ -21,6 +22,7 @@ from alcuin_core.tasks import (
     TaskStepStatus,
     can_complete_task,
     can_transition_task,
+    next_task_guidance,
     transition_task_status,
 )
 
@@ -40,6 +42,51 @@ def test_task_create_and_plan_update_are_strict_api_contracts() -> None:
         TaskCreate.model_validate({"goal": "Investigate", "unexpected": True})
     with pytest.raises(ValidationError):
         TaskCreate(goal="   ")
+
+
+def test_submission_id_is_optional_and_requires_a_uuid4() -> None:
+    assert TaskCreate(goal="Plan").submission_id is None
+    assert TaskCreate(goal="Plan", submission_id=None).submission_id is None
+    key = "acf3c793-803e-4024-b7e3-f9c7570d0684"
+    assert TaskCreate(goal="Plan", submission_id=key).submission_id == key
+    for invalid in ("", "draft", key.replace("-4024-", "-1024-"), key.replace("-b7e3-", "-17e3-")):
+        with pytest.raises(ValidationError):
+            TaskCreate(goal="Plan", submission_id=invalid)
+
+
+def test_refinement_is_optional_and_normalizes_only_the_instruction() -> None:
+    assert TaskPlanProposalRequest(goal="Plan").refinement is None
+    assert TaskPlanProposalRequest(goal="Plan", refinement=None).refinement is None
+    draft = TaskPlanProposalRequest.model_validate(
+        {
+            "goal": "Plan",
+            "refinement": {
+                "instruction": " " + "改" * 2_000 + "\n",
+                "steps": [{"title": " Read "}] * 8,
+            },
+        }
+    ).refinement
+    assert draft is not None
+    assert draft.instruction == "改" * 2_000
+    assert draft.steps == [TaskStepDraft(title=" Read ", description="")] * 8
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"instruction": " \n "},
+        {"instruction": "x" * 2_001},
+        {"goal": "Override"},
+        {"steps": []},
+        {"steps": [{"title": "Read"}] * 9},
+        {"steps": [{"title": " "}]},
+        {"steps": [{"title": "Read", "id": "persisted"}]},
+    ],
+)
+def test_refinement_requires_a_valid_instruction_and_draft(overrides: dict) -> None:
+    refinement = {"instruction": "Split", "steps": [{"title": "Read"}], **overrides}
+    with pytest.raises(ValidationError):
+        TaskPlanProposalRequest.model_validate({"goal": "Plan", "refinement": refinement})
 
 
 def test_task_status_vocabulary_is_stable() -> None:
@@ -289,3 +336,63 @@ def test_public_task_schemas_do_not_expose_private_reasoning_fields() -> None:
             timestamp="2026-08-30T00:00:00Z",
             payload={"nested": {"raw_reasoning": "never public"}},
         )
+
+
+def test_approval_labels_only_describe_visible_fields() -> None:
+    from alcuin_core.tasks import approval_display_labels
+
+    preview = {"item_id": "A-1", "token": "hidden", "other": {"private": True}, "unsafe": "sk-example"}
+    labels = {
+        "zh": {"title": "更新记录", "fields": {"item_id": "编号", "missing": "不存在"}, "extra": "hidden"},
+        "en": {"fields": {"item_id": "Item ID", "token": "Key", "other": "Extra", "unsafe": "Unsafe"}},
+        "fr": {"title": "Modifier"},
+    }
+    assert approval_display_labels(labels, preview) == {
+        "zh": {"title": "更新记录", "fields": {"item_id": "编号"}},
+        "en": {"fields": {"item_id": "Item ID"}},
+    }
+    assert preview["item_id"] == "A-1" and "编号" not in preview
+    assert approval_display_labels(labels, None) == {"zh": {"title": "更新记录"}}
+    assert approval_display_labels(None, preview) == {}
+    assert approval_display_labels({"en": [], "zh": {"fields": "invalid"}}, preview) == {}
+
+
+@pytest.mark.parametrize("unsafe", [
+    "Line\nbreak", "Tab\t", "Title\u202e", "a" * 49, "<b>Run</b>", "[Run](url)", "  ", "密码",
+    "API key", "Bearer example", "sk-example", "ghp_example", "AKIAexample", "abc123" * 5, {}, None,
+])
+def test_approval_labels_reject_unsafe_text(unsafe: Any) -> None:
+    from alcuin_core.tasks import approval_display_labels
+
+    labels = {"en": {"title": unsafe, "fields": {"name": unsafe}}}
+    assert approval_display_labels(labels, {"name": "Example"}) == {}
+
+
+def test_requested_step_is_only_valid_for_guidance() -> None:
+    payload = {
+        "idempotency_key": "guide-1",
+        "expected_revision": 3,
+        "message": "Use a table",
+        "requested_step_id": "step_2",
+    }
+    for name in ("queue", "steer"):
+        assert TaskCommand(command=name, **payload).requested_step_id == "step_2"
+    for invalid in (
+        {"command": "queue", "requested_step_id": " "},
+        {"command": "interrupt"},
+        {"command": "retry", "step_id": "step_1"},
+        {"command": "withdraw", "message": None, "intervention_id": "tint_1"},
+    ):
+        with pytest.raises(ValidationError, match="requested_step_id"):
+            TaskCommand.model_validate({**payload, **invalid})
+
+
+def test_next_guidance_prioritizes_assignment_then_request_then_fifo() -> None:
+    first = {"kind": "queue", "status": "pending"}
+    later = {**first, "kind": "steer"}
+    reserved = {**first, "requested_step_id": "step_2"}
+    assigned = {**first, "target_step_id": "step_2"}
+    assert next_task_guidance([reserved, assigned], "step_1") is None
+    assert next_task_guidance([reserved, first, later], "step_1") is first
+    assert next_task_guidance([first, later, reserved], "step_2") is reserved
+    assert next_task_guidance([first, reserved, assigned], "step_2") is assigned

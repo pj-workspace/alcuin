@@ -1,5 +1,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { ExecutionEvent } from "@alcuin/contracts";
+import { displayCitations } from "./citation-selection.ts";
+import { sourceSelectionMap } from "../message-source-selection.ts";
 
 import { citationIdFromHref, citationPageLabel, collectCitationSources, isInternalCitationUrl, resolveCitationSource, type CitationSource } from "./citation-model.ts";
 
@@ -46,13 +48,13 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
   function visit(node: MarkdownNode) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
-    if (start === undefined || end === undefined || ["code", "inlineCode", "html", "image", "imageReference"].includes(node.type)) return;
+    if (start === undefined || end === undefined || ["code", "inlineCode", "html"].includes(node.type)) return;
     if (node.type === "definition") {
       if (node.url && (citationIdFromHref(node.url) || isInternalCitationUrl(node.url))) definitions.push({ start, end, text: "" });
       return;
     }
-    if (node.type === "link" || node.type === "linkReference") {
-      const href = node.type === "link" ? node.url : definitionsById.get(node.identifier ?? "");
+    if (["link", "linkReference", "image", "imageReference"].includes(node.type)) {
+      const href = node.url ?? definitionsById.get(node.identifier ?? "");
       if (href && (citationIdFromHref(href) || isInternalCitationUrl(href))) references.push({ start, end, href, label: plainText(node) });
       return;
     }
@@ -74,6 +76,15 @@ function referencesInMarkdown(content: string): { references: Reference[]; defin
   return { references, definitions };
 }
 
+// The picker displays a short citation number. Its two edges still identify
+// the entire saved marker, including after CRLF and non-BMP characters.
+export function replyPickerSource(content: string, sources: CitationSource[], zh: boolean) {
+  const raw = sourceSelectionMap("", "", content);
+  if (!raw.text.includes("[[cite:")) return raw;
+  const spans = referencesInMarkdown(raw.text).references.filter(marker => marker.label === undefined);
+  return displayCitations(raw, spans, sources, zh);
+}
+
 // The collapsed preview is plain text. Keep the original source for range
 // checks and the expanded view, especially for code and partial selections.
 export function replyExcerptPreview(content: string): string {
@@ -86,9 +97,18 @@ export function replyExcerptPreview(content: string): string {
   return plain || content;
 }
 
+function isPrivateSource(source: CitationSource): boolean {
+  return source.kind === "answer_quote" || source.kind === "human_answer";
+}
+
+function privateSourceLabel(source: CitationSource, zh: boolean): string | undefined {
+  if (source.kind === "answer_quote") return zh ? "回答时引用的 AI 回复" : "AI reply quoted with the answer";
+  if (source.kind === "human_answer") return zh ? "已确认的回答" : "Confirmed answer";
+}
+
 function portableSource(href: string, sources: CitationSource[]): CitationSource | null {
   const source = resolveCitationSource(href, sources);
-  if (source?.kind === "human_answer") return source;
+  if (source && isPrivateSource(source)) return { ...source, url: null };
   if (source && (source.kind === "attachment") !== source.locator.startsWith("attachment://")) return null;
   if (source && (source.kind === "conversation_message") !== source.locator.startsWith("conversation://")) return null;
   return source;
@@ -96,6 +116,39 @@ function portableSource(href: string, sources: CitationSource[]): CitationSource
 
 export function hasUnresolvedPortableCitations(content: string, sources: CitationSource[]): boolean {
   return referencesInMarkdown(content).references.some((reference) => !portableSource(reference.href, sources));
+}
+
+/** A single-step preview uses local numbers. Only the downloaded document can
+ * number the sources across all steps. No source excerpts or private locators. */
+export function stepReportPreview(content: string, sources: CitationSource[], zh: boolean) {
+  const { references, definitions } = referencesInMarkdown(content);
+  const used = new Map<string, number>();
+  const cited: { title: string; url: string | null; detail: string }[] = [];
+  const edits = references.map(({ start, end, href, label }) => {
+    const source = portableSource(href, sources);
+    if (!source) return { start, end, text: zh ? "（来源无法核对）" : " (source unavailable)" };
+    const privateLabel = privateSourceLabel(source, zh);
+    if (!used.has(source.key)) {
+      used.set(source.key, used.size + 1);
+      const title = privateLabel ?? (source.kind === "conversation_message" ? (zh ? "此前的对话" : "Earlier conversation")
+        : source.title && source.title !== source.locator ? source.title
+        : source.publisher || (zh ? "引用来源" : "Source"));
+      const url = source.kind === "web" ? source.url : null;
+      const detail = privateLabel ? "" : url ? new URL(url).hostname : citationPageLabel(source, zh);
+      cited.push({ title, url, detail: title !== detail ? detail : "" });
+    }
+    const name = label && !privateLabel && !isInternalCitationUrl(label) &&
+      !source.ids.includes(label) ? escapeLabel(label) + " " : "";
+    return { start, end, text: name + "\\[" + used.get(source.key) + "\\]" };
+  });
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const edit of [...edits, ...definitions].sort((a, b) => a.start - b.start)) {
+    parts.push(content.slice(cursor, edit.start), edit.text);
+    cursor = edit.end;
+  }
+  parts.push(content.slice(cursor));
+  return { markdown: parts.join(""), cited };
 }
 
 /** Resolve evidence only for the copied Run; an unavailable history is not fabricated. */
@@ -127,7 +180,10 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   const edits: Edit[] = [...definitions];
   for (const reference of references) {
     const source = portableSource(reference.href, sources);
-    const label = source?.kind !== "human_answer" && !reference.href.startsWith("answer://") && reference.label && !isInternalCitationUrl(reference.label) && !source?.ids.includes(reference.label) ? escapeLabel(reference.label) : undefined;
+    const hideLabel = (source && isPrivateSource(source)) ||
+      reference.href.startsWith("answer://") || reference.href.startsWith("conversation://answer-quote/");
+    const label = !hideLabel && reference.label && !isInternalCitationUrl(reference.label) &&
+      !source?.ids.includes(reference.label) ? escapeLabel(reference.label) : undefined;
     let replacement: string;
     if (!source) {
       replacement = locale === "zh" ? "（引用来源未核验）" : "(unverified source)";
@@ -148,7 +204,8 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
   const excerptNotes = usedSources.filter((source) => !source.url || includeExcerpts);
   if (excerptNotes.length) {
     const notes = excerptNotes.sort((a, b) => a.number - b.number).map((source) => {
-      if (source.kind === "human_answer") return locale === "zh" ? `来源 ${source.number}: 已确认的回答` : `Source ${source.number}: Confirmed answer`;
+      const privateLabel = privateSourceLabel(source, locale === "zh");
+      if (privateLabel) return `${locale === "zh" ? "来源" : "Source"} ${source.number}: ${privateLabel}`;
       const conversation = source.kind === "conversation_message";
       const role = source.messageReference?.role;
       const messageRole = role === "user" ? (locale === "zh" ? "用户" : "User") : role === "assistant" ? (locale === "zh" ? "助手" : "Assistant") : "";
@@ -163,7 +220,7 @@ export function portableCitationMarkdown(content: string, sources: CitationSourc
       const excerpt = source.snippet ? `\n\n${source.snippet.split(/\r?\n/).map((line) => `> ${source.kind === "attachment" || conversation ? quotedExcerptLine(line) : escapeLabel(line)}`).join("\n")}` : "";
       return `${locale === "zh" ? "来源" : "Source"} ${source.number}: ${title}${location ? ` — ${location}` : ""}${excerpt}`;
     });
-    const heading = excerptNotes.every(source => source.kind === "human_answer")
+    const heading = excerptNotes.every(isPrivateSource)
       ? (locale === "zh" ? "引用来源" : "Sources")
       : usedSources.some((source) => source.kind === "attachment" || source.kind === "conversation_message")
       ? (locale === "zh" ? "引用来源（已保存的摘录）" : "Sources (saved excerpts)")

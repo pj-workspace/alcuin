@@ -7,6 +7,9 @@ const thread = { id: "thr_1", workspace_id: "ws_1", agent_id: "agt_1", agent_ver
 
 test("legacy placeholders localize while explicit user titles stay intact", () => {
   assert.equal(threadTitleText(thread, "zh"), "新会话");
+  assert.equal(threadTitleText(thread, "zh", "周末计划"), "周末计划");
+  assert.equal(threadTitleText({ ...thread, display_title: "原有对话" }, "zh", "周末计划"), "原有对话");
+  assert.equal(threadTitleText({ title: "Saved", title_status: "ready" }, "en", "Local plan"), "Saved");
   assert.equal(threadTitleText({ title: "New agent thread" }, "en"), "New thread");
   assert.equal(threadTitleStatus({ title: "Working session", title_status: "ready" }), "ready");
   assert.equal(threadTitleText({ title: "Working session", title_status: "ready" }, "zh"), "Working session");

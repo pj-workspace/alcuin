@@ -262,8 +262,10 @@ def test_context_bounds_unicode_and_stops_at_nearest_credential(monkeypatch):
             preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
             assert result.status_code == preview.status_code == 200
             assert "no-store" in result.headers["cache-control"]
-            assert result.json() == dict(reference=preview.json(), before=before, after=after, citation_markers=[],
-                                         has_earlier=len(left) > len(before), has_later=len(right) > len(after))
+            assert result.json() == dict(
+                reference=preview.json(), before=before, after=after, citation_markers=[], context_markers=[],
+                has_earlier=len(left) > len(before), has_later=len(right) > len(after),
+            )
             assert preview.json()["excerpt"] == selected
             assert "ababa" not in result.text
 
@@ -325,6 +327,12 @@ def test_context_returns_only_complete_assistant_citations_relative_to_the_selec
         assert result.json()["citation_markers"] == [
             {"start": len(prefix), "end": len(selected), "citation_id": "s1"},
         ]
+        markers = [
+            {"start": 0, "end": len("[[cite:before]]"), "citation_id": "before"},
+            {"start": len(before + prefix), "end": pointer["end"], "citation_id": "s1"},
+            {"start": pointer["end"] + 1, "end": len(text), "citation_id": "after"},
+        ]
+        assert result.json()["context_markers"] == markers
         preview = client.post("/v1/search/messages/preview", json=pointer, headers=headers)
         assert preview.json() == result.json()["reference"]
         assert "citation_markers" not in preview.json()
@@ -332,6 +340,7 @@ def test_context_returns_only_complete_assistant_citations_relative_to_the_selec
             response = client.post(context, json={**pointer, **change}, headers=headers)
             assert response.status_code == 200
             assert response.json()["citation_markers"] == []
+            assert response.json()["context_markers"] == ([] if change.get("role") == "user" else markers)
 
 
 def test_quoted_code_without_its_fence_keeps_literal_markers_in_model_input():

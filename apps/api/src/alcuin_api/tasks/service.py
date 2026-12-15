@@ -21,7 +21,8 @@ from alcuin_storage import ControlPlaneRepository, RepositoryConflict
 
 from ..config import Settings
 from ..run_profile import resolve_run_model_controls
-from ..security import redact_text, thread_title_secrets
+from ..security import answer_update_contains_credentials, redact_text, thread_title_secrets
+from .activity import ActivityScope, TaskActivityPage, activity_page
 from .planning import TaskPlanner
 
 
@@ -84,6 +85,15 @@ class TaskService:
         thread_id: str,
         payload: TaskCreate,
     ) -> dict[str, Any]:
+        task, _ = self.submit(workspace_id, thread_id, payload)
+        return task
+
+    def submit(
+        self,
+        workspace_id: str,
+        thread_id: str,
+        payload: TaskCreate,
+    ) -> tuple[dict[str, Any], bool]:
         thread = self.repository.get_thread(workspace_id, thread_id)
         if thread is None:
             raise TaskNotFound("Thread not found")
@@ -92,44 +102,31 @@ class TaskService:
         )
         if definition_record is None:
             raise TaskNotFound("Task Agent definition not found")
-        # Validate before creating any durable resource. These same controls are
-        # revalidated for every Step, including retries and restart recovery.
-        resolve_run_model_controls(
-            self.settings,
-            AgentDefinition.model_validate(definition_record["definition"]),
-            RunCreate(
-                input=payload.goal,
-                provider_override=payload.provider_override,
-                model_override=payload.model_override,
-                reasoning_effort=payload.reasoning_effort,
-            ),
-            operator_thread=(self.repository, workspace_id, thread["agent_id"]),
-        )
-        try:
-            task = self.repository.create_task(
-                workspace_id,
-                thread_id,
-                payload.goal.strip(),
-                provider_override=payload.provider_override,
-                model_override=payload.model_override,
-                reasoning_effort=(
-                    payload.reasoning_effort.value
-                    if payload.reasoning_effort is not None
-                    else None
+
+        def validate_model() -> None:
+            # Validate before creating any durable resource. These same controls are
+            # revalidated for every Step, including retries and restart recovery.
+            resolve_run_model_controls(
+                self.settings,
+                AgentDefinition.model_validate(definition_record["definition"]),
+                RunCreate(
+                    input=payload.goal,
+                    provider_override=payload.provider_override,
+                    model_override=payload.model_override,
+                    reasoning_effort=payload.reasoning_effort,
                 ),
+                operator_thread=(self.repository, workspace_id, thread["agent_id"]),
             )
-            if payload.steps:
-                task = self.repository.replace_task_plan(
-                    workspace_id,
-                    str(task["id"]),
-                    expected_revision=int(task["revision"]),
-                    steps=[step.model_dump(mode="json") for step in payload.steps],
-                )
+
+        try:
+            task, created = self.repository.submit_task(
+                workspace_id, thread_id, payload, validate_model=validate_model,
+            )
         except RepositoryConflict as exc:
             raise TaskStateConflict(str(exc)) from exc
-        if self._name_thread is not None:
+        if created and self._name_thread is not None:
             self._name_thread(workspace_id, thread_id)
-        return self._public_task(task)
+        return self._public_task(task), created
 
     def _public_task(self, task: dict[str, Any]) -> dict[str, Any]:
         # Legacy continuations also copied messages into titles, descriptions
@@ -151,16 +148,44 @@ class TaskService:
                     result[name] = clean(item)
             return result
 
-        return clean(task)
+        public = clean(task)
+        # A newly configured secret can invalidate a saved quote. Rewriting
+        # the excerpt in place would invalidate offsets and marker positions.
+        for receipt in public.get("clarifications", []):
+            if reference := receipt.get("step_reference"):
+                if answer_update_contains_credentials(reference["excerpt"], secrets):
+                    receipt["step_reference"] = None
+                else:
+                    reference["thread_title"] = redact_text(reference["thread_title"], secrets)[:300]
+        return public
 
     def public_event(self, event: dict[str, Any]) -> dict[str, Any]:
         return {**event, "payload": self._public_task(event["payload"])}
+
+    def submitted_task(self, workspace_id: str, thread_id: str, submission_id: str) -> str | None:
+        try:
+            return self.repository.task_submission_id(workspace_id, thread_id, submission_id)
+        except RepositoryConflict as exc:
+            raise TaskNotFound("Thread not found") from exc
 
     def get(self, workspace_id: str, task_id: str) -> dict[str, Any]:
         task = self.repository.get_task(workspace_id, task_id)
         if task is None:
             raise TaskNotFound("Task not found")
         return self._public_task(task)
+
+    def activity(
+        self,
+        workspace_id: str,
+        *,
+        scope: ActivityScope,
+        before: tuple[str, str] | None,
+        limit: int,
+    ) -> TaskActivityPage:
+        count, rows = self.repository.task_activity(
+            workspace_id, scope=scope, before=before, limit=limit + 1,
+        )
+        return activity_page(count, rows, limit, thread_title_secrets(self.settings))
 
     def list(
         self,
@@ -169,12 +194,14 @@ class TaskService:
         thread_id: str | None = None,
         statuses: tuple[str, ...] = (),
         limit: int = 50,
+        current_first: bool = False,
     ) -> list[dict[str, Any]]:
         tasks = self.repository.list_tasks(
             workspace_id,
             thread_id=thread_id,
             statuses=statuses,
             limit=limit,
+            current_first=current_first,
         )
         return [self._public_task(task) for task in tasks]
 

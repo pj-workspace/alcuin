@@ -11,11 +11,12 @@ import math
 import re
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Literal, Mapping
+from typing import Annotated, Any, Literal, Mapping
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
+from typing_extensions import TypedDict
 
-from .contracts import ReasoningEffort, StrictModel
+from .contracts import ReasoningEffort, SavedMessageReference, StrictModel
 
 
 class TaskStatus(StrEnum):
@@ -129,6 +130,10 @@ class TaskStepDraft(StrictModel):
 
 
 class TaskCreate(StrictModel):
+    submission_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+    )
     goal: str = Field(min_length=1, max_length=4_000)
     steps: list[TaskStepDraft] = Field(default_factory=list, max_length=64)
     provider_override: Literal["deepseek", "openai-compatible"] | None = None
@@ -147,10 +152,18 @@ class TaskCreate(StrictModel):
         return self
 
 
+class TaskPlanRefinement(StrictModel):
+    instruction: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)
+    ]
+    steps: list[TaskStepDraft] = Field(min_length=1, max_length=8)
+
+
 class TaskPlanProposalRequest(StrictModel):
     """Request an ephemeral plan; creating or starting a Task is a separate action."""
 
     goal: str = Field(min_length=1, max_length=4_000)
+    refinement: TaskPlanRefinement | None = None
     provider_override: Literal["deepseek", "openai-compatible"] | None = None
     model_override: str | None = Field(
         default=None,
@@ -269,6 +282,7 @@ class TaskIntervention(StrictModel):
     kind: TaskInterventionKind
     status: TaskInterventionStatus = TaskInterventionStatus.PENDING
     message: str = Field(min_length=1, max_length=40_000)
+    requested_step_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_step_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_attempt_id: str | None = Field(default=None, min_length=1, max_length=160)
     target_run_id: str | None = Field(default=None, min_length=1, max_length=160)
@@ -283,6 +297,25 @@ class TaskIntervention(StrictModel):
         return self
 
 
+def next_task_guidance(
+    interventions: Iterable[dict[str, Any]], step_id: str
+) -> dict[str, Any] | None:
+    """Choose from chronological history without consuming another step's reservation."""
+    reserved = generic = None
+    for item in interventions:
+        if item["status"] != "pending" or item["kind"] not in {"queue", "steer"}:
+            continue
+        if item.get("target_step_id"):
+            if item["target_step_id"] == step_id:
+                return item
+        elif item.get("requested_step_id"):
+            if item["requested_step_id"] == step_id and reserved is None:
+                reserved = item
+        elif generic is None:
+            generic = item
+    return reserved or generic
+
+
 class TaskCommand(StrictModel):
     command: TaskCommandName
     idempotency_key: str = Field(
@@ -293,6 +326,7 @@ class TaskCommand(StrictModel):
     expected_revision: int = Field(ge=0)
     expected_status: TaskStatus | None = None
     step_id: str | None = Field(default=None, min_length=1, max_length=160)
+    requested_step_id: str | None = Field(default=None, min_length=1, max_length=160)
     intervention_id: str | None = Field(default=None, min_length=1, max_length=160)
     message: str | None = Field(default=None, max_length=40_000)
 
@@ -302,6 +336,11 @@ class TaskCommand(StrictModel):
             raise ValueError("retry commands require step_id")
         if self.command is not TaskCommandName.RETRY and self.step_id is not None:
             raise ValueError("step_id is only valid for retry commands")
+        if self.requested_step_id is not None:
+            if self.command not in {TaskCommandName.QUEUE, TaskCommandName.STEER}:
+                raise ValueError("requested_step_id is only valid for queue and steer commands")
+            if not self.requested_step_id.strip():
+                raise ValueError("requested_step_id cannot be blank")
         if self.command is TaskCommandName.WITHDRAW:
             if not self.intervention_id or not self.intervention_id.strip():
                 raise ValueError("withdraw commands require intervention_id")
@@ -329,6 +368,21 @@ class TaskClarification(StrictModel):
     answer: str | None
     created_at: str
     answered_at: str | None
+    step_reference: SavedMessageReference | None = None
+
+
+_PREVIEW_CREDENTIAL = re.compile(
+    r"(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|AIza|Bearer\s+|eyJ[A-Za-z0-9_-]{10,})", re.I
+)
+
+
+def _sensitive_preview_name(key: str) -> bool:
+    canonical = re.sub(r"[\W_]", "", key.casefold())
+    return canonical in {"pin", "otp", "passcode"} or any(part in canonical for part in (
+        "secret", "token", "credential", "password", "authorization", "apikey", "privatekey",
+        "cookie", "signature", "transcript", "content", "payload", "body", "prompt", "script",
+        "密码", "口令", "密钥", "秘钥", "私钥", "令牌", "凭据", "验证码", "授权码", "正文",
+    ))
 
 
 def approval_preview_fields(arguments: Any) -> dict[str, Any]:
@@ -341,22 +395,57 @@ def approval_preview_fields(arguments: Any) -> dict[str, Any]:
             break
         if not isinstance(key, str) or not re.fullmatch(r"[\w.-]{1,64}", key):
             continue
-        canonical = re.sub(r"[\W_]", "", key.casefold())
-        if canonical in {"pin", "otp", "passcode"} or any(part in canonical for part in (
-            "secret", "token", "credential", "password", "authorization", "apikey", "privatekey",
-            "cookie", "signature", "transcript", "content", "payload", "body", "prompt", "script",
-            "密码", "口令", "密钥", "秘钥", "私钥", "令牌", "凭据", "验证码", "授权码", "正文",
-        )):
+        if _sensitive_preview_name(key):
             continue
         if isinstance(value, str):
-            if not re.fullmatch(r"[\w .,'’()\-]{1,96}", value) or re.search(
-                r"(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|AIza|Bearer\s+|eyJ[A-Za-z0-9_-]{10,})", value, re.I
-            ):
+            if not re.fullmatch(r"[\w .,'’()\-]{1,96}", value) or _PREVIEW_CREDENTIAL.search(value):
                 continue
         elif type(value) not in (int, float, bool) or (type(value) is float and not math.isfinite(value)):
             continue
         preview[key] = value
     return preview
+
+
+class ApprovalLabel(TypedDict, total=False):
+    title: str
+    fields: dict[str, str]
+
+
+ApprovalLabels = dict[Literal["zh", "en"], ApprovalLabel]
+
+
+def _approval_label_text(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9\u3400-\u9fff .,'’()（）·\-]{1,48}", value):
+        return ""
+    text = value.strip()
+    if not re.search(r"[A-Za-z\u3400-\u9fff]", text) or _sensitive_preview_name(text):
+        return ""
+    if re.search(r"[A-Za-z0-9]{24,}|\d{8,}", text) or _PREVIEW_CREDENTIAL.search(text):
+        return ""
+    return text
+
+
+def approval_display_labels(labels: Any, preview: Any) -> ApprovalLabels:
+    """Keep only display text for the visible preview. Never merge labels into arguments."""
+    result: ApprovalLabels = {}
+    if not isinstance(labels, dict):
+        return result
+    visible = approval_preview_fields(preview)
+    for locale in ("zh", "en"):
+        raw = labels.get(locale)
+        if not isinstance(raw, dict):
+            continue
+        entry: ApprovalLabel = {}
+        if title := _approval_label_text(raw.get("title")):
+            entry["title"] = title
+        fields = raw.get("fields")
+        if isinstance(fields, dict):
+            names = {key: name for key in visible if (name := _approval_label_text(fields.get(key)))}
+            if names:
+                entry["fields"] = names
+        if entry:
+            result[locale] = entry
+    return result
 
 
 class TaskApproval(StrictModel):
@@ -370,10 +459,13 @@ class TaskApproval(StrictModel):
     description: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     arguments_partial: bool = False
+    approval_labels: ApprovalLabels = Field(default_factory=dict)
     state: Literal["pending", "approved", "denied", "succeeded", "failed", "unavailable"]
     decision: Literal["approved", "denied"] | None = None
     note: str | None = None
+    requested_at: str | None = None
     decided_at: str | None = None
+    completed_at: str | None = None
 
 
 class Task(StrictModel):

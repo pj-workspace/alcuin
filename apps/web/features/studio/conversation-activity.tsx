@@ -1,8 +1,25 @@
 "use client";
 
-import type { ExecutionEvent } from "@alcuin/contracts";
-import { BookOpen, Check, ChevronRight, CircleAlert, FileText, MessageSquare, Wrench } from "lucide-react";
+import { ArrowUpLeft, BookOpen, Check, ChevronRight, CircleAlert, FileText, ListChecks, MessageSquare, RotateCcw, ShieldCheck, Wrench } from "lucide-react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnswerHistoryContext } from "./questions/answer-history-context";
+import { answerTitle } from "./questions/answer-history";
 import { useI18n } from "@/shared/lib/i18n";
+import type { ConversationTurn } from "./thread-session-reducer";
+import { TurnPicker } from "./activity/turn-picker";
+import { activityHighlights, activityRows, type ActivityRow } from "./activity/activity-model";
+import { useActivityTurn } from "./activity/use-activity-turn";
+import { ApprovalReview } from "./approvals/approval-review";
+import { CorrectionContext } from "./approvals/correction-context";
+import { CorrectionSources } from "./approvals/correction-sources";
+import { ActionValue } from "./approvals/approval-changes";
+import { actionFields, approvalPreviewTitle } from "./approvals/approval-model";
+import { ProposalState } from "./approvals/proposal-navigation";
+import { AnswerQuoteEvidence } from "./citations/answer-quote-evidence";
+import { SourceActions } from "./citations/citation-response";
+import { citationPageLabel, receiptSource, scopeAnswerEvidence, type CitationSource } from "./citations/citation-model";
+import { AddCitationReference } from "./citations/citation-followup";
+import { activeRunDuration } from "./run-duration";
 import styles from "./conversation-activity.module.css";
 
 const labels: Record<string, [string, string]> = {
@@ -27,42 +44,149 @@ const labels: Record<string, [string, string]> = {
   "run.cancelled": ["已停止回复", "Stopped the reply"],
 };
 
-function steps(events: ExecutionEvent[]) {
-  const rows: { first: ExecutionEvent; last: ExecutionEvent }[] = [];
-  for (const event of events) {
-    const previous = rows.at(-1);
-    if (previous && previous.first.type === event.type && previous.first.run_id === event.run_id
-      && (event.type === "message.delta" || event.type === "reasoning.delta")) {
-      previous.last = event;
-    } else {
-      rows.push({ first: event, last: event });
-    }
+function headline({ first, question, approval, citation }: ActivityRow, zh: boolean) {
+  if (first.type === "approval.required" && approval) {
+    return approval.labels?.[zh ? "zh" : "en"]?.title || approvalPreviewTitle(approval.title, approval.tool)
+      || (zh ? "请求确认操作" : "Requested confirmation");
   }
-  return rows;
+  if (citation?.kind === "answer_quote") return zh ? "将你选的 AI 回复列为来源" : "Added the AI reply you quoted";
+  if (citation?.kind === "human_answer") return zh ? "将你的回答列为来源" : "Added your answer as a source";
+  if (first.type === "input.answered" && question) {
+    if (question.state === "skipped") return zh ? "你跳过了提问" : "You skipped the question";
+    if (question.state === "answered") return zh ? "你的回答" : "Your answer";
+  }
+  if (first.type === "approval.decided" && approval) {
+    if (approval.correction) return zh ? "你要求调整" : "You requested a change";
+    if (approval.decision === "denied") return zh ? "你拒绝了操作" : "You declined the action";
+    if (approval.decision === "approved") return zh ? "你允许了这次操作" : "You allowed the action";
+  }
+  if (first.type === "tool.completed") {
+    if (first.payload.status === "denied") return zh ? "未执行操作" : "Action declined";
+    if (first.payload.status === "failed") return zh ? "工具执行失败" : "Tool failed";
+  }
+  return labels[first.type]?.[zh ? 0 : 1] ?? (zh ? "记录了一项活动" : "Recorded an activity");
 }
 
-export function ConversationActivity({ events }: { events: ExecutionEvent[] }) {
-  const { locale } = useI18n();
-  const zh = locale === "zh";
-  if (!events.length) return <p className={styles.empty}>{zh ? "这轮对话还没有执行记录。" : "No activity has been recorded for this turn yet."}</p>;
-  return <ol className={styles.list} aria-label={zh ? "本轮执行过程" : "Activity for this turn"}>
-    {steps(events).map(({ first, last }) => {
-      const label = labels[first.type]?.[zh ? 0 : 1] ?? (zh ? "记录了一项活动" : "Recorded an activity");
-      const detail = first.type === "citation.created" ? first.payload.label
-        : first.type.startsWith("tool.") ? first.payload.result_summary ?? first.payload.summary ?? first.payload.tool
-        : undefined;
-      const Icon = first.type.startsWith("tool.") ? Wrench
-        : first.type.startsWith("input.") || first.type.startsWith("approval.") ? MessageSquare
-        : first.type === "citation.created" ? BookOpen : first.type === "artifact.updated" ? FileText
-        : first.type === "run.completed" ? Check : first.type === "run.failed" ? CircleAlert : null;
-      return <li key={first.id} data-event={first.type}>
-        <span className={styles.node} aria-hidden>{Icon && <Icon size={13} />}</span>
-        <details>
-          <summary><span className={styles.title}>{label}</span><time dateTime={first.timestamp}>{new Date(first.timestamp).toLocaleTimeString(zh ? "zh-CN" : "en", { hour: "2-digit", minute: "2-digit" })}</time><ChevronRight size={14} aria-hidden /></summary>
-          {typeof detail === "string" && detail.trim() && <p>{detail}</p>}
-          <code>{first.type} · #{first.sequence}{first !== last && `–${last.sequence}`}</code>
-        </details>
-      </li>;
-    })}
-  </ol>;
+function Step({ row, threadId, original, zh, all, receipt }: { row: ActivityRow; all: boolean; threadId: string; original?: string; zh: boolean; receipt?: CitationSource }) {
+  const { first, last, approval, question } = row;
+  const type = first.type;
+  const source = row.citation && scopeAnswerEvidence(row.citation, threadId);
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const history = useContext(AnswerHistoryContext);
+  const answer = source?.answerReference ?? receipt?.answerReference;
+  const title = answer && answerTitle(answer, history, zh);
+  const pages = source && citationPageLabel(source, zh);
+  const proposal = approval && type === "approval.required" ? approval : null;
+  const locale = zh ? "zh" : "en";
+  const fields = proposal && actionFields(proposal, locale);
+  const field = fields?.find(item => item.change) ?? fields?.find(item => proposal?.labels?.[locale]?.fields?.[item.key]);
+  const note = type === "input.required" ? question?.question : type === "input.answered" && question?.state === "answered" ? question.answer
+    : type === "approval.decided" ? approval?.correction
+    : type === "citation.created" && source?.kind !== "human_answer" ? source?.title : null;
+  const detail = type.startsWith("tool.") ? first.payload.result_summary ?? first.payload.summary : undefined;
+  const Icon = type.startsWith("tool.") ? Wrench : type.startsWith("input.") ? MessageSquare
+    : type.startsWith("approval.") ? ShieldCheck : type === "citation.created" ? BookOpen
+    : type === "artifact.updated" ? FileText : type === "run.completed" ? Check : type === "run.failed" ? CircleAlert : null;
+  const date = new Date(first.timestamp);
+  return <li data-event={type}>
+    <span className={styles.node} aria-hidden>{Icon && <Icon size={13} />}</span>
+    <details onToggle={source?.quoteReference ? event => setQuoteOpen(event.currentTarget.open) : undefined}>
+      <summary>
+        <span className={styles.title}>{title && source
+          ? (zh ? `将${title}列为来源` : `Added ${title.toLowerCase()} as a source`)
+          : title ?? headline(row, zh)}</span>
+        {Number.isFinite(date.getTime()) && <time dateTime={first.timestamp}>
+          {date.toLocaleTimeString(zh ? "zh-CN" : "en", { hour: "2-digit", minute: "2-digit" })}
+        </time>}
+        <ChevronRight size={14} aria-hidden />
+      </summary>
+      {typeof detail === "string" && detail.trim() && <p dir="auto">{detail}</p>}
+      {source && <>
+        {source.answerReference && <p dir="auto">{source.answerReference.question}</p>}
+        {source.snippet && <p dir="auto">{source.snippet}</p>}
+        {quoteOpen && source.quoteReference && <AnswerQuoteEvidence pointer={source.quoteReference} zh={zh} />}
+        <SourceActions source={source} />
+      </>}
+      <code>{type} · #{first.sequence}{first !== last && `–${last.sequence}`}</code>
+    </details>
+    {note && <p className={styles.note} dir="auto">{note}{pages && <span> · {pages}</span>}</p>}
+    {receipt && <AddCitationReference source={receipt} />}
+    {field && <div className={styles.field}><span>{field.label}</span><ActionValue field={field} /></div>}
+    {proposal && <div className={styles.action}>
+      {!all && proposal.decision === "approved" && <span className={styles.allowed}>{zh ? "你已允许" : "You allowed this"}</span>}
+      {(!all || !proposal.decision) && <ProposalState record={proposal} />}
+      <ApprovalReview record={proposal} origin={!proposal.source && original ? { message: original } : undefined} />
+    </div>}
+  </li>;
+}
+
+type ActivityProps = {
+  workspaceId: string;
+  threadId: string;
+  turns: ConversationTurn[];
+  selectedRunId: string | null;
+  waiting?: { runId: string; label: string };
+  onSelect(runId: string): void;
+  onShowInChat(runId: string, anchor: HTMLElement): void;
+};
+
+export function ConversationActivity({ turns, selectedRunId, onSelect, ...props }: ActivityProps) {
+  const zh = useI18n().locale === "zh";
+  const available = useMemo(() => turns.filter(turn => turn.runId), [turns]);
+  const selected = available.findIndex(turn => turn.runId === selectedRunId);
+  const index = selected < 0 ? available.length - 1 : selected;
+  const current = available[index];
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    root.current?.parentElement?.scrollTo({ top: 0, behavior: "instant" });
+  }, [current?.runId]);
+  if (!current?.runId) return <p className={styles.empty}>{zh ? "还没有执行记录。" : "No activity yet."}</p>;
+  return <div className={styles.root} ref={root} data-activity-run={current.runId}>
+    <TurnPicker turns={available} index={index} onSelect={i => onSelect(available[i].runId!)} />
+    <CorrectionSources.Provider value={available}>
+      <ActivityBody key={current.runId} {...props} current={current} />
+    </CorrectionSources.Provider>
+  </div>;
+}
+
+function ActivityBody({ current, workspaceId, threadId, onShowInChat, waiting }: Pick<ActivityProps, "workspaceId" | "threadId" | "onShowInChat" | "waiting"> & {
+  current: ConversationTurn;
+}) {
+  const zh = useI18n().locale === "zh";
+  const { turn, loading, failed, retry } = useActivityTurn(current, workspaceId, threadId);
+  const rows = useMemo(() => activityRows(turn), [turn]);
+  const [all, setAll] = useState(false);
+  const highlights = useMemo(() => activityHighlights(rows), [rows]);
+  const showFilter = highlights.length < rows.length;
+  const context = rows.find(row => row.first.type === "context.assembled" &&
+    (row.first.payload.approval_corrections || row.first.payload.answer_updates))?.first;
+  const duration = useMemo(() => !failed && !loading && ["completed", "failed", "cancelled"].includes(turn.status)
+    ? activeRunDuration(turn.events) : 0, [failed, loading, turn]);
+  return <div className={styles.body}>
+    <div className={styles.tools}>
+      <button type="button" onClick={event => onShowInChat(turn.runId!, event.currentTarget)}>
+        <ArrowUpLeft size={15} aria-hidden />{waiting && waiting.runId === turn.runId ? waiting.label : zh ? "定位到回复" : "Show in chat"}
+      </button>
+      {showFilter && <button type="button" aria-pressed={all} onClick={() => setAll(!all)}>
+        <ListChecks size={15} aria-hidden />{zh ? "全部步骤" : "All steps"}
+      </button>}
+    </div>
+    {loading && <div className={styles.info} role="status"><span className="micro-loader" />{zh ? "正在读取执行记录…" : "Loading activity…"}</div>}
+    {failed && <div className={styles.info} role="status">
+      <span>{zh ? "未能读取完整记录" : "Some activity couldn’t be loaded"}</span>
+      <button type="button" onClick={retry}><RotateCcw size={14} aria-hidden />{zh ? "重试" : "Retry"}</button>
+    </div>}
+    {!rows.length && !loading && !failed && <p className={styles.empty}>{zh ? "这轮对话还没有执行记录。" : "No activity for this turn yet."}</p>}
+    {context && <CorrectionContext key={context.id} event={context} threadId={threadId} />}
+    <ol className={styles.list} aria-label={zh ? "本轮执行过程" : "Activity for this turn"}>
+      {(all ? rows : highlights).map(row => <Step key={row.first.id} row={row} all={all}
+        receipt={row.first.type === "input.answered" && row.question
+          ? receiptSource(row.question, turn.events, threadId, turn.runId) : undefined}
+        zh={zh} threadId={threadId} original={turn.confirmedInput} />)}
+    </ol>
+    {duration > 0 ? <p className={styles.duration}>
+      {zh ? "处理用时" : "Active time"} {duration < 0.1 ? "<0.1" : +duration.toFixed(1)}{zh ? " 秒" : "s"}
+      {rows.some(row => row.question || row.approval) && (zh ? "，不含等待你的时间" : ", excluding time waiting for you")}
+    </p> : null}
+  </div>;
 }

@@ -31,21 +31,32 @@ def reply_title(content: str, locale: Locale) -> str:
     return title
 
 
-def download_reply(
-    content: str, output_format: str, locale: Locale, status: str,
-    citations: Sequence[Mapping[str, Any]],
-) -> Response:
+def reply_text(message: Mapping[str, Any]) -> str:
+    return "".join(part["text"] for part in message["parts"]
+                   if part.get("type") == "text" and isinstance(part.get("text"), str))
+
+
+def public_reply_sources(citations: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     public_sources = []
     for citation in citations:
         metadata = citation.get("metadata")
         locator = str(citation.get("locator") or citation.get("url") or "")
-        if ((isinstance(metadata, Mapping) and metadata.get("kind") in ("conversation_message", "human_answer"))
+        if (citation.get("source") == "answer_quote"
+                or (isinstance(metadata, Mapping) and metadata.get("kind") in ("conversation_message", "human_answer", "answer_quote"))
                 or locator.lower().startswith(("conversation:", "answer:"))) and "snippet" in citation:
             citation = dict(citation)
             excerpt = citation.pop("snippet")
             # Keep conflicting snapshots distinguishable without giving the renderer their text.
             citation["_excerpt_digest"] = hashlib.sha256(str(excerpt).encode("utf-8")).hexdigest()
         public_sources.append(citation)
+    return public_sources
+
+
+def download_reply(
+    content: str, output_format: str, locale: Locale, status: str,
+    citations: Sequence[Mapping[str, Any]],
+) -> Response:
+    public_sources = public_reply_sources(citations)
     title = reply_title(content, locale)
     notice = None
     if status in {"cancelled", "failed"}:
@@ -56,15 +67,20 @@ def download_reply(
     if output_format == "docx":
         data = export_artifact_docx(title=title, content=content, media_type="text/markdown",
                                     citations=public_sources, locale=locale, incomplete_notice=notice)
-        media_type = DOCX_MEDIA_TYPE
     else:
         data = export_artifact_markdown(content, citations=public_sources, locale=locale, incomplete_notice=notice).encode("utf-8")
-        media_type = "text/markdown; charset=utf-8"
-    basename = title.strip(" .")
+    return attachment_response(data, title, output_format, "alcuin-reply")
+
+
+def attachment_response(data: bytes, title: str, output_format: str, fallback: str) -> Response:
+    media_type = DOCX_MEDIA_TYPE if output_format == "docx" else "text/markdown; charset=utf-8"
+    basename = re.sub(r'[<>:"/\\|?*]', "-", title).strip(" .")
+    if not basename or len(basename.encode("utf-8")) > 240:
+        basename = fallback
     if re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", basename, re.I):
         basename = f"Alcuin {basename}"
     filename = quote(f"{basename}.{output_format}", safe="")
     return Response(data, media_type=media_type, headers={
-        "Content-Disposition": f"attachment; filename=\"alcuin-reply.{output_format}\"; filename*=UTF-8''{filename}",
+        "Content-Disposition": f"attachment; filename=\"{fallback}.{output_format}\"; filename*=UTF-8''{filename}",
         "Cache-Control": "private, no-store",
     })

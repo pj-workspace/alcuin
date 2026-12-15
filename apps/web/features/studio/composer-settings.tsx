@@ -5,6 +5,7 @@ import { Check, ChevronLeft, ChevronRight, RotateCcw } from "lucide-react";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { useI18n } from "@/shared/lib/i18n";
 import { effortNames } from "./run-profile-model";
+import { useComposerPickerPosition } from "./use-composer-picker-position";
 import styles from "./composer-settings.module.css";
 
 export type ComposerSettingsHandle = { openImageModels(): void };
@@ -35,8 +36,6 @@ export function ComposerSettings({ modelLabel, model, defaultModel, effort, mode
     },
   }), []);
   const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
   const modelButton = useRef<HTMLButtonElement>(null);
   const slider = useRef<HTMLInputElement>(null);
   const modelList = useRef<HTMLDivElement>(null);
@@ -64,58 +63,24 @@ export function ComposerSettings({ modelLabel, model, defaultModel, effort, mode
     trigger.current?.focus({ preventScroll: true });
   }
 
-  useLayoutEffect(() => {
-    const menu = panel.current;
-    const anchor = trigger.current;
-    const pane = anchor?.closest(".conversation-pane");
-    if (!open || !menu || !pane || !anchor) return;
-    const page = menu.querySelector<HTMLElement>('[data-active="true"]');
-    const viewport = window.visualViewport;
-    function place() {
-      if (!menu || !pane || !anchor) return;
-      if (page) menu.style.setProperty("--picker-height", Math.ceil(page.offsetHeight + 2) + "px");
-      const bounds = pane.getBoundingClientRect();
-      const target = anchor.getBoundingClientRect();
-      const top = viewport?.offsetTop ?? 0;
-      const viewportLeft = viewport?.offsetLeft ?? 0;
-      const viewportRight = viewportLeft + (viewport?.width ?? window.innerWidth);
-      menu.style.setProperty("--picker-room", target.top - Math.max(bounds.top, top) - 8 + "px");
-      const right = Math.min(target.right, bounds.right - 8, viewportRight - 8);
-      const left = Math.max(bounds.left + 8, viewportLeft + 8, right - menu.offsetWidth);
-      menu.style.right = (target.right - left - menu.offsetWidth) + "px";
-    }
-    place();
-    const observer = new ResizeObserver(place);
-    observer.observe(pane);
-    observer.observe(anchor);
-    const composer = anchor.closest(".studio-composer");
-    if (composer) observer.observe(composer);
-    if (page) observer.observe(page);
-    viewport?.addEventListener("resize", place);
-    viewport?.addEventListener("scroll", place);
-    return () => {
-      observer.disconnect();
-      viewport?.removeEventListener("resize", place);
-      viewport?.removeEventListener("scroll", place);
-    };
-  }, [open, view, selected]);
+  const { trigger, panel } = useComposerPickerPosition(open, view);
 
   useLayoutEffect(() => {
     if (!open) return;
-    if (panel.current) panel.current.scrollTop = 0;
+    panel.current?.scrollTo({ top: 0, behavior: "instant" });
     if (view === "models") {
       const item = modelList.current?.querySelector<HTMLButtonElement>('[tabindex="0"]');
       (item ?? panel.current)?.focus({ preventScroll: true });
       if (item && panel.current) {
         const bottom = item.getBoundingClientRect().bottom - panel.current.getBoundingClientRect().bottom;
-        if (bottom > 0) panel.current.scrollTop += bottom + 8;
+        if (bottom > 0) panel.current.scrollBy({ top: bottom + 8, behavior: "instant" });
       }
     }
     if (view === "effort") {
       const first = modelButton.current?.disabled ? panel.current : modelButton.current;
       first?.focus({ preventScroll: true });
     }
-  }, [open, view, focusOption]);
+  }, [open, view, focusOption, panel]);
 
   useEffect(() => {
     if (!open) return;

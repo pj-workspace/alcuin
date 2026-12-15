@@ -1,0 +1,189 @@
+.entry, .dialog :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ink);
+  background: transparent;
+  font: 500 13px/1.4 var(--font-ui);
+  text-decoration: none;
+  cursor: pointer;
+}
+button.entry[data-correction-history] {
+  color: var(--ultramarine);
+}
+button.entry[data-sent] {
+  min-height: 36px;
+  gap: 5px;
+  padding-inline: 8px;
+  background: var(--ultramarine-soft);
+  border-radius: 9px;
+}
+button.entry[data-sent]:not([data-correction-history]) { color: var(--muted); background: transparent; }
+button.entry[data-draft] {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin: -4px 0 0 20px;
+  padding: 3px 8px;
+}
+.entry svg, .dialog svg { flex: none; }
+.entry svg:last-child { opacity: .65; margin-inline-start: -3px; }
+.entry:focus-visible, .dialog :is(button, a):focus-visible {
+  outline: 2px solid var(--ultramarine);
+  outline-offset: -2px;
+}
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  box-sizing: border-box;
+  width: min(540px, calc(100vw - 36px));
+  max-width: none;
+  max-height: none;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 18px 72px rgb(0 0 0 / 18%);
+  overflow: hidden;
+  font: 400 15px/1.6 var(--font-ui);
+}
+.dialog::backdrop { background: rgb(15 18 24 / 30%); }
+/* The modal on top makes history inert. Keep the previous button focusable
+   as soon as that modal closes, before React commits the state change. */
+.dialog[open]:is([data-comparing], :has([data-choosing])) { opacity: 0; animation: none; }
+.dialog:is([data-comparing], :has([data-choosing]))::backdrop { background: transparent; }
+.sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82dvh, 660px);
+  --gutter: 22px;
+}
+.sheet header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 var(--gutter);
+  padding: 10px 0 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.sheet h2 { margin: 0; font: 590 17px/1.5 var(--font-ui); }
+.sheet header button { width: 40px; height: 40px; margin: 0 -10px 0 auto; color: var(--muted); }
+.hint { margin: 12px var(--gutter) 0; font-size: 14px; color: var(--muted); }
+.source, .pager, .pending { display: flex; align-items: center; gap: 7px; }
+.source { margin: 14px var(--gutter) 0; font-size: 14px; color: var(--muted); }
+.source strong { font-weight: 550; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.source + .hint { margin-top: 5px; }
+.pager { flex: none; gap: 1px; margin-inline: auto -9px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pager button { min-width: 36px; }
+.pager button:disabled { opacity: .35; cursor: default; }
+.pending {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 0 var(--gutter);
+  padding-block: 16px;
+  min-height: min(14dvh, 120px);
+  color: var(--muted);
+  font-size: 14px;
+}
+.dialog .pending button { color: var(--ultramarine); }
+.sheet ol {
+  list-style: none;
+  padding: 18px var(--gutter) 15px;
+  margin: 0;
+  overflow-y: auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.sheet li { position: relative; padding-inline-start: 23px; min-width: 0; }
+.sheet li:not(:last-child) { padding-bottom: 19px; }
+.sheet li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset: 18px auto -2px 4px;
+  width: 1px;
+  background: var(--line);
+}
+.sheet li::after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  left: 0;
+  top: 6px;
+  border: 1.5px solid var(--muted);
+  box-sizing: border-box;
+}
+.sheet li:last-child::after { border-color: var(--ultramarine); background: var(--ultramarine); }
+.meta { display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: var(--muted); }
+.meta span { color: var(--ink); font-weight: 560; }
+.meta span + time { margin-inline-start: auto; font-size: 12px; }
+.sheet small { color: var(--muted); font-size: 12px; }
+.sheet li p { margin: 5px 0 6px; font-weight: 500; overflow-wrap: anywhere; white-space: pre-wrap; }
+.sheet blockquote {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.sheet blockquote svg { margin: 0 4px; vertical-align: -.14em; }
+.change { display: inline-block; max-width: 100%; }
+.sheet :is(del, ins, mark) {
+  padding: 1px 2px;
+  border-radius: 4px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ultramarine) 15%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.sheet del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.sheet ins { background: color-mix(in srgb, var(--success) 18%, transparent); text-decoration: none; font-weight: 550; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; margin: 2px -9px 0; }
+.actions a { color: var(--muted); }
+.actions :is(a, button) + button { margin-inline-start: auto; color: var(--ultramarine); background: var(--ultramarine-soft); }
+@media (hover: hover) {
+  button.entry:hover, .dialog :is(button, a):hover { color: var(--ultramarine); background: var(--panel-hover); }
+}
+@media (pointer: coarse) {
+  button.entry, button.entry[data-sent], .dialog :is(button, a) { min-height: 44px; }
+}
+@media (max-width: 600px) {
+  .dialog { width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0; }
+  .sheet { --gutter: 17px; max-height: 87dvh; }
+  .sheet header { padding-block: 6px; }
+  .sheet ol { padding-block: 15px max(12px, env(safe-area-inset-bottom)); }
+  .sheet li { padding-inline-start: 19px; }
+  .actions a + button { width: 100%; margin-inline: 8px; }
+  .actions:has(button + button) { gap: 8px; margin: 12px 0 4px; }
+  .actions:has(button + button) button { flex: 1 1 110px; padding-inline: 5px; }
+  .actions:has(button + button) button:first-child { background: var(--panel); }
+  .pager button { min-width: 44px; }
+}
+@media (max-height: 450px) {
+  .sheet { max-height: 96dvh; }
+  .sheet header { padding-block: 2px; }
+  .source { margin-top: 4px; }
+  .source + .hint { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .entry, .dialog :is(a, button) { transition: color 150ms ease, background-color 150ms ease, transform 150ms var(--ease-out); }
+  .entry svg:last-child { transition: transform 160ms var(--ease-out); }
+  .entry:hover svg:last-child { transform: translateX(2px); }
+  .entry:active, .dialog :is(button, a):active { transform: scale(.97); }
+  .entry, .sheet li { animation: reveal 180ms var(--ease-out) backwards; }
+  .pending span:only-child { animation: waiting 1.2s ease-in-out infinite alternate; }
+  .change ins { animation: highlight 210ms 85ms var(--ease-out) backwards; }
+  @keyframes highlight { from { background-color: transparent; } }
+  @keyframes waiting { to { opacity: .6; } }
+  .sheet li:nth-child(2) { animation-delay: 35ms; }
+  .sheet li:nth-child(n+3) { animation-delay: 60ms; }
+  @keyframes reveal { from { opacity: 0; transform: translateY(4px); } }
+}

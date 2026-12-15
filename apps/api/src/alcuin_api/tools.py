@@ -46,6 +46,8 @@ class ToolDefinition:
     max_calls_per_run: int = 4
     available: bool = True
     interaction: str | None = None
+    # Display metadata only. Keep it outside the provider's function schema.
+    approval_labels: dict[str, Any] | None = None
 
     @property
     def provider_name(self) -> str:

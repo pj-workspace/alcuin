@@ -19,6 +19,29 @@ function fixture() {
   return { contents, store: createComposerDraftStore(storage), reload: () => createComposerDraftStore(storage) };
 }
 
+test("a pending follow-up guards only that thread and draft until the creation response", () => {
+  const { store, contents, reload } = fixture();
+  store.writeText(thread, "same draft");
+  store.writeText(key, "same draft");
+  const revision = store.read(thread).revision;
+  const before = contents.get(thread);
+  const release = store.beginFollowup(thread, revision)!;
+  assert.equal(store.read(thread).pendingFollowup, revision);
+  assert.equal(store.beginFollowup(thread, revision), null);
+  assert.equal(store.read(key).pendingFollowup, undefined);
+  assert.equal(contents.get(thread), before);
+  assert.equal(reload().read(thread).pendingFollowup, undefined);
+  store.writeText(thread, "next draft");
+  const next = store.read(thread).revision;
+  const releaseNext = store.beginFollowup(thread, next)!;
+  release();
+  assert.equal(store.acceptText(thread, revision), false);
+  assert.equal(store.read(thread).pendingFollowup, next);
+  releaseNext();
+  assert.equal(store.read(thread).pendingFollowup, undefined);
+  assert.equal(store.read(thread).text, "next draft");
+});
+
 test("promoting a draft retains media and CAS identity, then isolates new edits", () => {
   const { store } = fixture();
   let notifications = 0;
@@ -124,6 +147,27 @@ test("voice reviews follow only their conversation, retain independent selection
   assert.equal(store.read(thread).voiceReviews.length, 0);
 });
 
+test("a re-cited answer and its original occupy one source slot and persist only the first pointer", () => {
+  for (const reversed of [false, true]) {
+    const { store, contents, reload } = fixture();
+    const original = { run_id: "original", event_id: "event-1" };
+    store.addCitation(thread, original);
+    store.addCitation(thread, { run_id: "later", event_id: "event-2" });
+    const selections = [...store.read(thread).citations];
+    if (reversed) selections.reverse();
+    for (const item of selections) {
+      store.resolveCitation(thread, item, {
+        ...item.pointer, type: "citation_reference", citation_id: "s1", source: "human_answer",
+        label: "private question", locator: "answer://thread/original/q1", snippet: "private answer",
+        retrieved_at: "2026-12-01T00:12:00Z", metadata: { kind: "human_answer" },
+      });
+    }
+    assert.deepEqual(store.read(thread).citations.map(item => item.pointer), [original]);
+    assert.doesNotMatch(contents.get(thread)!, /answer:|private|human_answer|event-2/);
+    assert.deepEqual(reload().read(thread).citations, [{ pointer: original, snapshot: null, failed: false }]);
+  }
+});
+
 test("citation drafts save only ordered event pointers and ignore stale lookups and acknowledgements", () => {
   const { store, contents, reload } = fixture();
   const pointer = { run_id: "old-run", event_id: "evt-1" };
@@ -149,6 +193,63 @@ test("citation drafts save only ordered event pointers and ignore stale lookups 
   assert.deepEqual(JSON.parse(contents.get(thread)!).citations, ["evt-1", "evt-2", "evt-3", "evt-4"].map(event_id => ({ ...pointer, event_id })));
   assert.doesNotMatch(contents.get(thread)!, /operator-only|example.org|retrieved_at/);
   assert.equal(reload().read(thread).citations.every(item => !item.snapshot && !item.failed), true);
+});
+
+test("replacing a corrected answer publishes once in a full draft and persists only ordered pointers", () => {
+  const { store, contents, reload } = fixture();
+  store.writeText(thread, "Keep my question");
+  const pointers = ["first", "original", "third", "last"].map(run_id => ({ run_id, event_id: "evt" }));
+  for (const pointer of pointers) store.addCitation(thread, pointer);
+  const pointer = { run_id: "updated", event_id: "new-event" };
+  const snapshot = {
+    ...pointer, type: "citation_reference" as const, citation_id: "s1", source: "human_answer",
+    label: "private question", locator: "answer://thread/updated/q1", snippet: "private correction",
+    retrieved_at: "2026-12-12T08:00:00Z", metadata: { kind: "human_answer" },
+  };
+  store.resolveCitation(thread, store.read(thread).citations[1]!, {
+    ...snapshot, ...pointers[1]!, locator: "answer://thread/original/q1", snippet: "original",
+  });
+  const before = store.read(thread).citations;
+  const expected = before[1]!;
+  let changes = 0;
+  store.subscribe(() => changes++);
+  assert.equal(store.replaceCitation(thread, expected, snapshot), true);
+  store.removeCitations(thread, [expected]);
+  assert.equal(changes, 1);
+  const draft = store.read(thread);
+  assert.equal(draft.text, "Keep my question");
+  for (const index of [0, 2, 3]) assert.equal(draft.citations[index], before[index]);
+  assert.deepEqual(draft.citations[1], { pointer, snapshot, failed: false });
+  pointers[1] = pointer;
+  assert.deepEqual(JSON.parse(contents.get(thread)!).citations, pointers);
+  assert.deepEqual(reload().read(thread).citations, pointers.map(pointer => ({ pointer, snapshot: null, failed: false })));
+});
+
+test("a stale answer replacement or a duplicate pointer or locator leaves every citation untouched", () => {
+  const { store } = fixture();
+  const original = { run_id: "original", event_id: "evt" };
+  const sibling = { run_id: "other", event_id: "evt" };
+  const snapshot = {
+    run_id: "updated", event_id: "evt", type: "citation_reference" as const, citation_id: "s1",
+    source: "human_answer", label: "question", locator: "answer://thread/updated/q1", snippet: "correction",
+    retrieved_at: "2026-12-12T08:00:00Z", metadata: { kind: "human_answer" },
+  };
+  store.addCitation(thread, original);
+  const stale = store.read(thread).citations[0]!;
+  store.removeCitations(thread, [stale]);
+  store.addCitation(thread, original);
+  store.addCitation(thread, sibling);
+  const locator = "answer://thread/other/q1";
+  store.resolveCitation(thread, store.read(thread).citations[1]!, { ...snapshot, ...sibling, locator });
+  const before = store.read(thread);
+  const expected = before.citations[0]!;
+  let changes = 0;
+  store.subscribe(() => changes++);
+  assert.equal(store.replaceCitation(thread, stale, snapshot), false);
+  assert.equal(store.replaceCitation(thread, expected, { ...snapshot, ...sibling }), false);
+  assert.equal(store.replaceCitation(thread, expected, { ...snapshot, locator }), false);
+  assert.equal(store.read(thread), before);
+  assert.equal(changes, 0);
 });
 
 test("blocked session storage leaves a usable memory draft and exposes its status", () => {
@@ -439,12 +540,45 @@ test("message excerpts keep ordered scoped pointers across promotion, reload and
   assert.deepEqual(restored.read(thread).messages.map(item => item.pointer), [first, second]);
   const pending = restored.read(thread).messages[0]!;
   restored.resolveMessage(thread, pending, { ...part, end: 10 });
-  assert.equal(restored.read(thread).messages[0]!.failed, true);
+  assert.equal(restored.read(thread).messages[0]!.failure, "unavailable");
   restored.retryMessage(thread, restored.read(thread).messages[0]!);
   restored.removeMessages(thread, [pending]);
-  assert.equal(restored.read(thread).messages[0]!.failed, false);
+  assert.equal(restored.read(thread).messages[0]!.failure, null);
   assert.equal(restored.addMessages(thread, [10, 20, 30].map(start => ({ ...first, start, end: start + 7 }))), false);
   assert.equal(restored.read(thread).messages.length, 2);
+});
+
+test("retrying one restored excerpt preserves order and ignores late previews without persisting content", () => {
+  const { store, contents, reload } = fixture();
+  const first = { thread_id: "source", run_id: "r", role: "assistant" as const, start: 2, end: 4 };
+  const second = { ...first, role: "user" as const };
+  store.writeText(thread, "Keep this draft");
+  store.addMessages(thread, [first, second]);
+  const saved = contents.get(thread);
+  const restored = reload();
+  const [left, right] = restored.read(thread).messages;
+  assert.ok(left && right);
+  const part = { ...second, type: "message_reference" as const, excerpt: "🌿好", thread_title: "Private", created_at: "2026-12-01T00:00:00Z" };
+  restored.resolveMessage(thread, left, null, "temporary");
+  restored.resolveMessage(thread, right, { ...part, excerpt: "🌿" });
+  const [temporary, unavailable] = restored.read(thread).messages;
+  assert.ok(temporary && unavailable);
+  assert.equal(temporary.failure, "temporary");
+  assert.equal(unavailable.failure, "unavailable");
+  assert.equal(unavailable.snapshot, null);
+  restored.retryMessage(thread, unavailable);
+  const retry = restored.read(thread).messages[1]!;
+  assert.equal(retry.failure, null);
+  restored.resolveMessage(thread, right, null);
+  assert.equal(restored.read(thread).messages[1], retry);
+  restored.resolveMessage(thread, retry, part);
+  const ready = restored.read(thread);
+  assert.equal(ready.messages[0], temporary);
+  assert.equal(ready.messages[1]!.rowId, right.rowId);
+  assert.equal(ready.messages[1]!.snapshot, part);
+  assert.equal(ready.messages[1]!.failure, null);
+  assert.equal(ready.text, "Keep this draft");
+  assert.equal(contents.get(thread), saved);
 });
 
 test("adjusting a quote keeps its order and draft, and persists only its new range", () => {
@@ -744,4 +878,244 @@ test("two verified replies are staged atomically by source, including across rel
   ]), "full");
   assert.equal(store.read(thread), full);
   assert.deepEqual(store.read(key).messages, []);
+});
+
+function answerSnapshot(run_id: string) {
+  const retrieved_at = "2026-12-12T08:00:00Z";
+  return {
+    type: "citation_reference" as const, run_id, event_id: `event-${run_id}`, citation_id: null,
+    source: "human_answer", label: "Private question", snippet: "Private answer",
+    locator: `answer://thread/${run_id}/input`, retrieved_at,
+    metadata: { kind: "human_answer", thread_id: "thread", run_id, input_id: "input",
+      question: "Private question", answered_at: retrieved_at },
+  };
+}
+
+test("answer snapshots append in selection order with one edit and persist only pointers", () => {
+  const { store, contents, reload } = fixture();
+  store.writeText(thread, "Compare these");
+  store.setReference(thread, part);
+  const existing = { ...answerSnapshot("web"), source: "web", locator: "https://example.org", metadata: {} };
+  store.addCitation(thread, { run_id: existing.run_id, event_id: existing.event_id });
+  store.resolveCitation(thread, store.read(thread).citations[0]!, existing);
+  const before = store.read(thread);
+  let changes = 0;
+  store.subscribe(() => changes++);
+  const answers = ["original", "update-1", "update-2"].map(answerSnapshot);
+  assert.ok(store.addAnswerSnapshots(thread, answers));
+  const after = store.read(thread);
+  assert.equal(changes, 1);
+  assert.equal(after.citations[0], before.citations[0]);
+  assert.deepEqual(after.citations.map(item => item.snapshot), [existing, ...answers]);
+  assert.equal(after.text, before.text);
+  assert.equal(after.reference, part);
+  const pointers = [existing, ...answers].map(({ run_id, event_id }) => ({ run_id, event_id }));
+  assert.deepEqual(JSON.parse(contents.get(thread)!).citations, pointers);
+  assert.deepEqual(reload().read(thread).citations, pointers.map(pointer => ({ pointer, snapshot: null, failed: false })));
+});
+
+test("invalid, duplicate and oversized answer selections leave the entire draft untouched", () => {
+  const { store, contents } = fixture();
+  const first = answerSnapshot("first");
+  const second = answerSnapshot("second");
+  const third = answerSnapshot("third");
+  assert.ok(store.addAnswerSnapshots(thread, [first]));
+  const before = store.read(thread);
+  const saved = contents.get(thread);
+  let changes = 0;
+  store.subscribe(() => changes++);
+  for (const invalid of [
+    { ...third, source: "web" }, { ...third, snippet: " " }, { ...third, event_id: "" },
+    { ...third, retrieved_at: "" }, { ...third, locator: "answer://other/third/input" },
+    { ...third, metadata: { ...third.metadata, kind: "web" } },
+    ...[first, second].flatMap(answer => [
+      { ...third, run_id: answer.run_id, event_id: answer.event_id },
+      { ...answer, event_id: "repeated-locator" },
+    ]),
+  ]) assert.equal(store.addAnswerSnapshots(thread, [second, invalid]), false);
+  assert.equal(store.addAnswerSnapshots(thread, []), false);
+  const four = [second, third, answerSnapshot("fourth"), answerSnapshot("fifth")];
+  assert.equal(store.addAnswerSnapshots(thread, four), false);
+  assert.equal(store.addAnswerSnapshots(composerDraftKey("workspace", "agent", "other"), four), false);
+  assert.equal(changes, 0);
+  assert.equal(store.read(thread), before);
+  assert.equal(contents.get(thread), saved);
+  assert.ok(fixture().store.addAnswerSnapshots(thread, four));
+});
+
+test("pending or failed citation previews block adding answers until resolved", () => {
+  const { store } = fixture();
+  const answer = answerSnapshot("new");
+  store.addCitation(thread, { run_id: "old", event_id: "old" });
+  const pending = store.read(thread);
+  assert.equal(store.addAnswerSnapshots(thread, [answer]), false);
+  assert.equal(store.read(thread), pending);
+  store.resolveCitation(thread, pending.citations[0]!, null);
+  const failed = store.read(thread);
+  assert.equal(store.addAnswerSnapshots(thread, [answer]), false);
+  assert.equal(store.read(thread), failed);
+});
+
+test("a guidance target persists by ID alone before typing and stays with its conversation", () => {
+  const { store, contents, reload } = fixture();
+  const destination = { taskId: "task", stepId: "step", title: "private title" };
+  assert.ok(store.setGuidanceTarget(thread, destination));
+  assert.doesNotMatch(contents.get(thread)!, /private title/);
+  const restored = reload();
+  assert.deepEqual(restored.read(thread).guidanceTarget, { taskId: "task", stepId: "step" });
+  assert.equal(restored.read(key).guidanceTarget, null);
+  restored.writeText(thread, "instruction");
+  restored.writeText(thread, "");
+  assert.deepEqual(reload().read(thread).guidanceTarget, restored.read(thread).guidanceTarget);
+  restored.setGuidanceTarget(thread, null);
+  assert.equal(contents.has(thread), false);
+});
+
+test("accepting guidance requires the submitted text and destination to still match", () => {
+  const { store, reload } = fixture();
+  store.writeText(thread, "instruction");
+  store.setAttachmentNames(thread, ["report.pdf"]);
+  const target = { taskId: "task", stepId: "first" };
+  for (const next of [target, { ...target, taskId: "other" }, { taskId: "other", stepId: "second" }, null]) {
+    const revision = store.read(thread).revision;
+    store.setGuidanceTarget(thread, next);
+    assert.equal(store.acceptText(thread, revision), false);
+    const draft = store.read(thread);
+    store.setGuidanceTarget(thread, next);
+    assert.equal(store.read(thread), draft);
+    assert.equal(draft.text, "instruction");
+    assert.deepEqual(reload().read(thread).guidanceTarget, next);
+  }
+  store.setGuidanceTarget(thread, target);
+  const revision = store.read(thread).revision;
+  store.writeText(thread, "new instruction");
+  assert.equal(store.acceptText(thread, revision), false);
+  assert.deepEqual(reload().read(thread).guidanceTarget, target);
+  assert.ok(store.acceptText(thread, store.read(thread).revision));
+  const restored = reload().read(thread);
+  assert.equal(restored.guidanceTarget, null);
+  assert.equal(restored.text, "");
+  assert.deepEqual(restored.missingSources, ["report.pdf"]);
+});
+
+test("damaged guidance targets never restore as ordinary messages", () => {
+  const { contents, reload } = fixture();
+  const draft = { text: "instruction", sources: [], mode: "chat" };
+  contents.set(thread, JSON.stringify(draft));
+  assert.equal(reload().read(thread).guidanceTarget, null);
+  for (const guidanceTarget of [false, "bad", {}, { taskId: "task", stepId: 3 }, { taskId: " ", stepId: "step" }]) {
+    contents.set(thread, JSON.stringify({ ...draft, guidanceTarget }));
+    const restored = reload();
+    const target = restored.read(thread).guidanceTarget;
+    assert.ok(target && (!target.taskId || !target.stepId));
+    assert.equal(restored.read(thread).text, draft.text);
+    restored.writeText(thread, "edited");
+    assert.deepEqual(reload().read(thread).guidanceTarget, target);
+    restored.setGuidanceTarget(thread, null);
+    assert.equal(reload().read(thread).text, "edited");
+    assert.equal(reload().read(thread).guidanceTarget, null);
+  }
+});
+
+test("question revision and step guidance cannot take over one another's drafts", () => {
+  const { store } = fixture();
+  const target = { taskId: "task", stepId: "step" };
+  const question = { runId: "run", originalText: "question" };
+  store.writeText(thread, "instruction");
+  store.setGuidanceTarget(thread, target);
+  assert.equal(store.beginQuestionRevision(thread, question), false);
+  assert.equal(store.read(thread).text, "instruction");
+  store.setGuidanceTarget(thread, null);
+  assert.ok(store.beginQuestionRevision(thread, question));
+  assert.equal(store.setGuidanceTarget(thread, target), false);
+  assert.equal(store.read(thread).text, "question");
+  assert.equal(store.read(thread).guidanceTarget, null);
+});
+
+test("correcting a quoted reply replaces only its verified row and requires a durable draft", () => {
+  const contents = new Map<string, string>();
+  let blocked = false;
+  const storage = () => ({
+    getItem: (k: string) => contents.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (blocked) throw new Error("quota");
+      contents.set(k, v);
+    },
+    removeItem: (k: string) => { contents.delete(k); },
+  });
+  const store = createComposerDraftStore(storage);
+  const original = { type: "message_reference" as const, role: "assistant" as const, thread_id: "thread", run_id: "old",
+    start: 0, end: 2, excerpt: "旧答", thread_title: "Title", created_at: "2026-12-02T08:00:00Z" };
+  const revised = { ...original, run_id: "new", start: 3, end: 6, excerpt: "🌿新答" };
+  const other = { ...original, run_id: "other" };
+  store.writeText(thread, "Keep me");
+  store.stageVerifiedMessages(thread, [original, other]);
+  const before = store.read(thread);
+  const [row, sibling] = before.messages;
+  const saved = contents.get(thread);
+  let published = 0;
+  store.subscribe(() => { published++; });
+  assert.equal(store.replaceMessage(thread, row!, revised), false);
+  for (const invalid of [original, other, { ...revised, thread_id: "different" },
+    { ...revised, role: "user" as const }, { ...revised, end: 7 }, { ...revised, created_at: "invalid" }]) {
+    assert.equal(store.replaceMessage(thread, row!, invalid, "correction"), false);
+  }
+  blocked = true;
+  assert.equal(store.replaceMessage(thread, row!, revised, "correction"), false);
+  assert.equal(store.read(thread), before);
+  assert.equal(contents.get(thread), saved);
+  assert.equal(published, 0);
+  blocked = false;
+  store.writeText(thread, "Edited during verification");
+  assert.equal(store.replaceMessage(thread, row!, revised, "correction"), true);
+  assert.equal(store.replaceMessage(thread, row!, { ...revised, start: 4, end: 7 }, "correction"), false);
+  assert.equal(published, 2);
+  const after = store.read(thread);
+  assert.equal(after.messages[0]!.rowId, row!.rowId);
+  assert.equal(after.messages[0]!.snapshot, revised);
+  assert.equal(after.messages[1], sibling);
+  assert.doesNotMatch(contents.get(thread)!, /旧答|新答|Title/);
+  const restored = createComposerDraftStore(storage).read(thread);
+  assert.equal(restored.text, "Edited during verification");
+  assert.deepEqual(restored.messages.map(item => item.pointer), after.messages.map(item => item.pointer));
+  store.stageVerifiedMessage(key, original);
+  assert.equal(store.replaceMessage(key, store.read(key).messages[0]!, revised, "correction"), false);
+});
+
+test("a correction in a different chat needs an exact current lookup even for an unsent chat", () => {
+  const { store, contents, reload } = fixture();
+  const original = { type: "message_reference" as const, role: "assistant" as const, thread_id: "source", run_id: "A",
+    start: 8, end: 10, excerpt: "两点", thread_title: "周末安排", created_at: "2026-12-02T08:00:00Z" };
+  const revised = { ...original, run_id: "B", excerpt: "四点", created_at: "2026-12-02T08:05:00Z" };
+  const hit = { run_id: "B", created_at: revised.created_at, start: 8, end: 9, instruction: "改到下午四点" };
+  const lookup = { reference: original, corrections: [hit] };
+  for (const destination of [key, thread]) {
+    store.writeText(destination, "Keep my text");
+    store.stageVerifiedMessage(destination, original);
+    const before = store.read(destination);
+    const [row] = before.messages;
+    for (const stale of [
+      { ...lookup, corrections: [] }, { ...lookup, reference: { ...original, thread_id: "another" } },
+      { ...lookup, reference: { ...original, start: 1, end: 3 } },
+      { ...lookup, corrections: [{ ...hit, instruction: "changed" }] },
+      { ...lookup, corrections: [{ ...hit, start: 7 }] },
+      { ...lookup, corrections: [{ ...hit, created_at: original.created_at }] },
+    ]) {
+      assert.equal(store.replaceMessage(destination, row!, revised, { lookup: stale, hit }), false);
+    }
+    for (const changed of [{ thread_id: "other" }, { run_id: "other" }, { role: "user" as const }]) {
+      assert.equal(store.replaceMessage(destination, row!, { ...revised, ...changed }, { lookup, hit }), false);
+    }
+    assert.equal(store.read(destination), before);
+    assert.equal(store.replaceMessage(destination, row!, revised, { lookup, hit }), true);
+    assert.equal(store.read(destination).messages[0]?.rowId, row?.rowId);
+    assert.equal(store.read(destination).messages[0]?.snapshot, revised);
+    assert.equal(store.replaceMessage(destination, row!, revised, { lookup, hit }), false);
+    assert.doesNotMatch(contents.get(destination)!, /两点|四点|周末安排/);
+    const restored = reload().read(destination);
+    assert.equal(restored.text, "Keep my text");
+    assert.deepEqual(restored.messages.map(m => m.pointer), [
+      { thread_id: "source", run_id: "B", role: "assistant", start: 8, end: 10 },
+    ]);
+  }
 });

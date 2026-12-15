@@ -1,0 +1,105 @@
+.dialog {
+  position: fixed;
+  inset: 0 0 var(--visible-bottom, 0px);
+  margin: auto;
+  box-sizing: border-box;
+  width: min(464px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(var(--visible-height, 100dvh) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: var(--ink);
+  background: var(--surface-strong);
+  box-shadow: 0 16px 64px rgb(0 0 0 / 16%);
+  font: 400 14px/1.6 var(--font-ui);
+}
+.dialog::backdrop { background: rgb(15 18 24 / 28%); }
+.dialog form { padding: 22px; }
+.dialog h2, .dialog footer, .dialog button, .hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dialog h2 { margin: 0; font: 590 17px/1.5 var(--font-ui); }
+.dialog h2 svg { color: var(--ultramarine); }
+.preview {
+  margin: 16px 0 20px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line);
+  font-size: 15px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: min(24dvh, 168px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  color: var(--muted);
+}
+.preview mark {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  color: var(--ink);
+  font-weight: 540;
+  background: color-mix(in srgb, var(--ultramarine) 16%, transparent);
+  border-radius: 3px;
+  padding: 2px 1px;
+}
+.dialog label { display: block; margin-bottom: 7px; font-weight: 550; }
+.dialog textarea {
+  width: 100%;
+  box-sizing: border-box;
+  display: block;
+  padding: 11px 13px;
+  min-height: 70px;
+  max-height: 30dvh;
+  resize: vertical;
+  color: var(--ink);
+  font: 400 16px/1.5 var(--font-ui);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.dialog textarea:focus { outline: 0; border-color: var(--ultramarine); box-shadow: 0 0 0 3px var(--ultramarine-soft); }
+.hint { margin-top: 8px; flex-wrap: wrap; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.hint [data-over=true], .dialog [role=alert] { color: var(--danger); }
+.dialog [role=alert] { margin: 6px 0 0; }
+.dialog footer { justify-content: end; margin-top: 20px; }
+.dialog button {
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  font: 520 14px/1.4 var(--font-ui);
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+}
+.dialog button[type=submit] { background: var(--ink); color: var(--surface-strong); }
+.dialog button[type=button]:enabled:hover { background: var(--panel-hover); }
+.dialog button[type=submit]:enabled:hover { background: var(--ultramarine); }
+.dialog button:disabled { opacity: .46; }
+.dialog button:focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .dialog { width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0; max-height: calc(var(--visible-height, 100dvh) - 8px); }
+  .dialog form { padding: 18px 16px calc(14px + env(safe-area-inset-bottom)); }
+  .dialog button { min-height: 44px; }
+  .dialog button[type=submit] { flex: 1; }
+  .dialog textarea { resize: none; }
+}
+.dialog[data-short] form { padding-block: 10px; }
+.dialog[data-short] .preview { max-height: 58px; margin: 8px 0; }
+.dialog[data-short] textarea { height: 64px; min-height: 0; }
+.dialog[data-short] footer { margin-top: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .dialog button { transition: background 160ms ease, opacity 160ms ease, transform 160ms var(--ease-out); }
+  .dialog button:active:enabled { transform: scale(.97); }
+  .dialog textarea { transition: box-shadow 150ms ease, border-color 150ms ease; }
+  .dialog [aria-busy=true] button svg { animation: spin 850ms linear infinite; }
+  .preview mark { animation: reveal 210ms 60ms ease-out backwards; }
+  @keyframes reveal { from { background: transparent; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+}

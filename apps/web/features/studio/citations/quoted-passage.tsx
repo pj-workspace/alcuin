@@ -33,12 +33,35 @@ function sourceName(source: CitationSource, zh: boolean) {
     (zh ? "未命名来源" : "Untitled source");
 }
 
-function sourceProps(source: CitationSource, zh: boolean, show: (record: OpenRecord) => void) {
+export function quotedSourceProps(source: CitationSource, zh: boolean, show: (record: OpenRecord) => void) {
   return {
     type: "button" as const, "aria-haspopup": "dialog" as const,
     "aria-label": (zh ? "查看原回答来源 " : "Open cited source ") + source.number + " · " + sourceName(source, zh),
     onClick: (event: React.MouseEvent<HTMLButtonElement>) => show({ trigger: event.currentTarget, source }),
   };
+}
+
+export function QuoteSourceList({ sources, show, open }: {
+  sources: CitationSource[]; show: (record: OpenRecord) => void; open: boolean;
+}) {
+  const zh = useI18n().locale === "zh";
+  if (!sources.length) return null;
+  const label = zh ? "这段话的来源" : "Cited in this passage";
+  return <div className={styles.sources} role="group" aria-label={label}
+    data-origin-open={open ? "true" : undefined}>
+    <small>{label}</small>
+    {sources.map(source => {
+      const detail = source.kind === "web" ? source.publisher :
+        [source.kind === "attachment" ? (zh ? "对话文件" : "File") : (zh ? "知识库" : "Knowledge"),
+          citationPageLabel(source, zh)].filter(Boolean).join(" · ");
+      const name = sourceName(source, zh);
+      return <button key={source.eventId} {...quotedSourceProps(source, zh, show)} className={styles.row}>
+        <span className={styles.number}>{source.number}</span>
+        <span className={styles.name}>{name}{detail && detail !== name && <small>{detail}</small>}</span>
+        <ChevronRight aria-hidden size={15}/>
+      </button>;
+    })}
+  </div>;
 }
 
 // Keep the original inline button mounted while the source dialog owns focus.
@@ -50,7 +73,7 @@ const PassageText = memo(function PassageText({ result, zh, show }: {
     components={{ a: ({ children, node, href }) => {
       const source = result.links.get(node?.position?.start.offset ?? -1);
       return source && href === "#quoted-source-" + source.number
-        ? <button {...sourceProps(source, zh, show)} className={styles.marker}>{source.number}</button>
+        ? <button {...quotedSourceProps(source, zh, show)} className={styles.marker}>{source.number}</button>
         : <>{children}</>;
     } }}>{result.markdown}</ReactMarkdown>;
 });
@@ -107,26 +130,11 @@ function TraceablePassage({ pointer, text, className, onLeave }: Props) {
   </>;
   if (!result.sources.length && !result.missing) return <blockquote className={className}>{text}</blockquote>;
 
-  const label = zh ? "这段话的来源" : "Cited in this passage";
   return <>
     <blockquote className={[className, styles.quote].filter(Boolean).join(" ")}>
       <PassageText result={result} zh={zh} show={setOpen}/>
     </blockquote>
-    {result.sources.length > 0 && <div className={styles.sources} role="group" aria-label={label}
-      data-origin-open={open ? "true" : undefined}>
-      <small>{label}</small>
-      {result.sources.map(source => {
-        const detail = source.kind === "web" ? source.publisher :
-          [source.kind === "attachment" ? (zh ? "对话文件" : "File") : (zh ? "知识库" : "Knowledge"),
-            citationPageLabel(source, zh)].filter(Boolean).join(" · ");
-        const name = sourceName(source, zh);
-        return <button key={source.eventId} {...sourceProps(source, zh, setOpen)} className={styles.row}>
-          <span className={styles.number}>{source.number}</span>
-          <span className={styles.name}>{name}{detail && detail !== name && <small>{detail}</small>}</span>
-          <ChevronRight aria-hidden size={15}/>
-        </button>;
-      })}
-    </div>}
+    <QuoteSourceList sources={result.sources} show={setOpen} open={!!open}/>
     {result.missing && <div className={styles.status} role="status">{unavailable}</div>}
     {open && <CitationOriginDialog threadId={thread_id} trigger={open.trigger} onClose={() => setOpen(null)}
       pointer={{ run_id, event_id: open.source.eventId }} attachment={open.source.kind === "attachment"} direct={!open.source.reused}

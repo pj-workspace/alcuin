@@ -100,7 +100,7 @@ export function shouldPollRecord(snapshot: RecordSnapshot, following: boolean): 
 export type PendingRequest = { kind: "question" | "approval"; id: string; title?: string; taskId?: string };
 
 /** In-app request preview. Keep user-provided questions outside the portable receipt. */
-export function pendingRequests(run: Run, events: readonly ExecutionEvent[]): PendingRequest[] {
+export function pendingRequests(run: Run, events: readonly ExecutionEvent[], locale: "en" | "zh" = "en"): PendingRequest[] {
   if (run.status !== "waiting_for_input" && run.status !== "waiting_for_approval") return [];
   const owned = ownedEvents(run, events);
   if (owned.some((event) => ["run.cancel_requested", "run.cancelled", "run.failed", "run.completed"].includes(event.type))) return [];
@@ -111,7 +111,7 @@ export function pendingRequests(run: Run, events: readonly ExecutionEvent[]): Pe
   const taskIds = new Map(owned.filter(event => event.type === "approval.required").map(event =>
     [id(event.payload.approval_id), id(event.payload.task_id)]));
   return approvalRecords(owned, run.status).filter((record) => record.id && record.state === "pending")
-    .map((record) => ({ kind: "approval", id: record.id, title: approvalPreviewTitle(record.title, record.tool),
+    .map((record) => ({ kind: "approval", id: record.id, title: record.labels?.[locale]?.title || approvalPreviewTitle(record.title, record.tool),
       ...(taskIds.get(record.id) ? { taskId: taskIds.get(record.id) } : {}) }));
 }
 

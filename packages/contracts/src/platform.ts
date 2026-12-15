@@ -1,3 +1,5 @@
+import type { MessageReferencePart } from "./index";
+
 export const AGENT_SCHEMA_VERSION = "2026-08-28" as const;
 
 export const EXECUTION_EVENT_TYPES = [
@@ -40,6 +42,27 @@ export const TASK_STATUSES = [
 ] as const;
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export type TaskActivityScope = "all" | "open" | "finished";
+
+export interface TaskActivityItem {
+  task_id: string;
+  thread_id: string;
+  title: string;
+  status: TaskStatus;
+  /** Resolved steps in the current plan, including skipped steps. */
+  completed_steps: number;
+  total_steps: number;
+  current_step_title: string | null;
+  updated_at: string;
+}
+
+export interface TaskActivityPage {
+  /** Workspace total, independent of filter and page position. */
+  open_count: number;
+  items: TaskActivityItem[];
+  next_cursor: string | null;
+}
 
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -124,6 +147,8 @@ export interface TaskStepDraft {
 }
 
 export interface TaskCreate {
+  /** UUID v4 scoped to this workspace and thread. Reuse only for identical retries. */
+  submission_id?: string | null;
   goal: string;
   steps?: TaskStepDraft[];
   provider_override?: string | null;
@@ -132,7 +157,10 @@ export interface TaskCreate {
 }
 
 /** Planning is read-only: a proposal does not create or start a Task. */
-export type TaskPlanProposalRequest = Pick<TaskCreate, "goal" | "provider_override" | "model_override" | "reasoning_effort">;
+export type TaskPlanProposalRequest = Pick<TaskCreate, "goal" | "provider_override" | "model_override" | "reasoning_effort"> & {
+  /** Only the explicitly submitted draft and request are used, never earlier conversation turns. */
+  refinement?: { instruction: string; steps: TaskStepDraft[] } | null;
+};
 
 export interface TaskPlanProposal {
   goal: string;
@@ -148,6 +176,11 @@ export interface TaskPlanUpdate {
   steps: TaskStepDraft[];
 }
 
+export type ApprovalLabels = Partial<Record<"zh" | "en", {
+  title?: string;
+  fields?: Record<string, string>;
+}>>;
+
 export interface TaskApproval {
   id: string;
   run_id: string;
@@ -159,10 +192,13 @@ export interface TaskApproval {
   description: string;
   arguments: Record<string, unknown>;
   arguments_partial?: boolean;
+  approval_labels?: ApprovalLabels;
   state: "pending" | "approved" | "denied" | "succeeded" | "failed" | "unavailable";
   decision?: "approved" | "denied" | null;
   note?: string | null;
+  requested_at?: string | null;
   decided_at?: string | null;
+  completed_at?: string | null;
 }
 
 export interface TaskClarification {
@@ -175,6 +211,8 @@ export interface TaskClarification {
   question: string;
   options: string[];
   answer: string | null;
+  /** The original excerpt attached by the person, verified separately from their own answer. */
+  step_reference?: MessageReferencePart | null;
   created_at: string;
   answered_at: string | null;
 }
@@ -224,6 +262,28 @@ export interface TaskPlan {
   updated_at: string;
 }
 
+/** Only the display fields eligible for the optional report appendix. */
+export interface TaskReportReceipt {
+  key: string;
+  step_id: string;
+  run_id: string;
+  status: "answered" | "skipped" | "approved" | "denied" | "succeeded" | "failed";
+  prompt: string;
+  answer: string | null;
+  at: string | null;
+}
+
+/** The server resolves each full reply and its cited sources from the selected plan. */
+export interface TaskReportRequest {
+  plan_id: string;
+  steps: { step_id: string; run_id: string }[];
+  /** Omit to keep answers and decisions out of the document. */
+  receipt_keys?: string[];
+  title: string;
+  format: "docx" | "md";
+  locale: "en" | "zh";
+}
+
 export interface TaskCheckpoint {
   id: string;
   task_id: string;
@@ -242,6 +302,8 @@ export interface TaskIntervention {
   kind: TaskInterventionKind;
   status: TaskInterventionStatus;
   message: string;
+  /** The user's choice, before assignment. A request alone is not proof of delivery. */
+  requested_step_id?: string | null;
   target_step_id?: string | null;
   target_attempt_id?: string | null;
   target_run_id?: string | null;
@@ -256,10 +318,12 @@ export type TaskCommand = {
   expected_revision: number;
   expected_status?: TaskStatus | null;
 } & (
-  | { command: "withdraw"; intervention_id: string; step_id?: never; message?: never }
+  | { command: "withdraw"; intervention_id: string; step_id?: never; message?: never; requested_step_id?: never }
+  | { command: "queue" | "steer"; message: string; requested_step_id?: string | null; intervention_id?: never; step_id?: never }
   | {
-      command: Exclude<TaskCommandName, "withdraw">;
+      command: Exclude<TaskCommandName, "withdraw" | "queue" | "steer">;
       intervention_id?: never;
+      requested_step_id?: never;
       step_id?: string | null;
       message?: string | null;
     }

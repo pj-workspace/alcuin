@@ -3,17 +3,20 @@
 import { preinit } from "react-dom";
 import { useSearchParams } from "next/navigation";
 import { createContext, useEffect, useRef, useState, type RefObject } from "react";
-import { matchedWords, quotedWords, takeMessageMatch, type MessageReturnLocation } from "./message-search-location";
+import { matchedWords, quotedWords, takeMessageMatch, type MessageReturnLocation, type QuestionReturnLocation } from "./message-search-location";
 import { takeBranchVisit, type BranchVisit } from "./branch-navigation";
+import { resumeResponseFocus } from "./request-draft-focus";
 import "./studio-location.css";
 
 export const PositionedMessageContext = createContext<string | null>(null);
 
-export type StudioLocation = { threadId: string; runId: string } & (
-  { kind: "question"; inputId: string; taskId?: string; returnTo?: MessageReturnLocation } |
-  { kind: "approval"; approvalId: string; taskId?: string } |
-  { kind: "message"; branchVisit?: BranchVisit; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation }
+type ConversationLocation = { threadId: string; runId: string } & (
+  { kind: "question"; inputId: string; taskId?: string; returnTo?: MessageReturnLocation; visit?: number } |
+  { kind: "approval"; approvalId: string; taskId?: string; visit?: number } |
+  { kind: "message"; branchVisit?: BranchVisit; speaker: "user" | "assistant"; visit: number; citation?: MessageReturnLocation["citation"]; quote?: { start: number; end: number }; returnTo?: MessageReturnLocation | QuestionReturnLocation }
 );
+
+export type StudioLocation = ConversationLocation | { kind: "task"; threadId: string; taskId: string };
 
 function citationLocation(id: string | null, occurrence: string | null) {
   if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || (occurrence !== null && !/^\d{1,6}$/.test(occurrence))) return;
@@ -33,34 +36,53 @@ export function StudioRouteReader({ onRoute }: {
   const speaker = params.get("speaker");
   const start = params.get("start"), end = params.get("end");
   const fromThread = params.get("fromThread"), fromRun = params.get("fromRun"), fromSpeaker = params.get("fromSpeaker");
+  const fromQuestion = params.get("fromQuestion");
   const cite = params.get("cite"), occurrence = params.get("occurrence");
   const fromCite = params.get("fromCite"), fromOccurrence = params.get("fromOccurrence");
   const visit = useRef(0);
   useEffect(() => {
-    if (thread && question !== null) {
-      const returnTo: MessageReturnLocation | undefined = fromThread === thread && fromRun && fromSpeaker === "assistant"
-        ? { threadId: thread, runId: fromRun, speaker: "assistant", citation: citationLocation(fromCite, fromOccurrence) } : undefined;
-      onRoute(thread, { kind: "question", returnTo, threadId: thread, runId: run ?? "", inputId: question, ...(task ? { taskId: task } : {}) });
-    } else if (thread && approval !== null) {
-      onRoute(thread, { kind: "approval", threadId: thread, runId: run ?? "", approvalId: approval, ...(task ? { taskId: task } : {}) });
+    if (thread && (question !== null || approval !== null)) {
+      const returnTo: MessageReturnLocation | undefined = fromThread === thread && fromRun && (fromSpeaker === "assistant" || fromSpeaker === "user")
+        ? { threadId: thread, runId: fromRun, speaker: fromSpeaker,
+          citation: fromSpeaker === "assistant" ? citationLocation(fromCite, fromOccurrence) : undefined } : undefined;
+      const reveal = () => {
+        const target = { threadId: thread, runId: run ?? "", ...(task ? { taskId: task } : {}), visit: ++visit.current };
+        if (question !== null) onRoute(thread, { kind: "question", ...target, returnTo, inputId: question });
+        else if (approval !== null) onRoute(thread, { kind: "approval", ...target, approvalId: approval });
+      };
+      reveal();
+      window.addEventListener("alcuin:reveal-request", reveal);
+      return () => window.removeEventListener("alcuin:reveal-request", reveal);
     } else if (thread && run && (speaker === "assistant" || speaker === "user")) {
       const validRange = start !== null && end !== null && /^\d{1,10}$/.test(start) && /^\d{1,10}$/.test(end)
         && Number(end) > Number(start) && Number(end) - Number(start) <= 1200;
-      const returnTo: MessageReturnLocation | undefined = fromThread && fromRun && (fromSpeaker === "assistant" || fromSpeaker === "user")
-        ? { threadId: fromThread, runId: fromRun, speaker: fromSpeaker, citation: citationLocation(fromCite, fromOccurrence) } : undefined;
+      let returnTo: MessageReturnLocation | QuestionReturnLocation | undefined;
+      if (fromQuestion !== null) {
+        if (speaker === "assistant" && validRange && cite === null && task === null && fromSpeaker === null &&
+            fromThread === thread && fromRun && fromRun !== run && fromQuestion.trim() && fromQuestion.length <= 512) {
+          returnTo = { threadId: thread, runId: fromRun, inputId: fromQuestion };
+        }
+      } else if (fromThread && fromRun && (fromSpeaker === "assistant" || fromSpeaker === "user")) {
+        returnTo = { threadId: fromThread, runId: fromRun, speaker: fromSpeaker, citation: citationLocation(fromCite, fromOccurrence) };
+      }
       const branchVisit = takeBranchVisit(thread, run, speaker);
       const reveal = () => onRoute(thread, { kind: "message", branchVisit, threadId: thread, runId: run, speaker, visit: ++visit.current,
         citation: citationLocation(cite, occurrence), quote: validRange ? { start: Number(start), end: Number(end) } : undefined, returnTo });
       reveal();
       window.addEventListener("alcuin:reveal-message", reveal);
       return () => window.removeEventListener("alcuin:reveal-message", reveal);
+    } else if (thread && task !== null) {
+      const reveal = () => onRoute(thread, { kind: "task", threadId: thread, taskId: task });
+      reveal();
+      window.addEventListener("alcuin:reveal-task", reveal);
+      return () => window.removeEventListener("alcuin:reveal-task", reveal);
     } else onRoute(thread, null, agentId);
-  }, [thread, agentId, run, speaker, question, task, approval, start, end, fromThread, fromRun, fromSpeaker, cite, occurrence, fromCite, fromOccurrence, onRoute]);
+  }, [thread, agentId, run, speaker, question, task, approval, start, end, fromThread, fromRun, fromSpeaker, fromQuestion, cite, occurrence, fromCite, fromOccurrence, onRoute]);
   return null;
 }
 
 export function StudioLocationLanding({ destination, ready, history, holdPosition, showConversation, rawText, zh }: {
-  destination: StudioLocation;
+  destination: ConversationLocation;
   rawText?: string;
   ready: boolean;
   history: RefObject<HTMLDivElement | null>;
@@ -138,6 +160,7 @@ export function StudioLocationLanding({ destination, ready, history, holdPositio
       const area = words[0]?.getClientRects()[0] ?? focus.getBoundingClientRect();
       surface.scrollTo({ top: surface.scrollTop + area.top - surface.getBoundingClientRect().top - 16, behavior: "instant" });
       focus.focus({ preventScroll: true });
+      if (destination.kind !== "message") resumeResponseFocus(target);
       timer = window.setTimeout(clearHighlight, destination.kind === "message" ? 3500 : 180);
     });
     return () => {
