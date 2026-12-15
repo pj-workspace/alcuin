@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PendingRequestItem } from "@alcuin/contracts";
+import { filterRequests, readRequestPages } from "./request-inbox-model.ts";
 import { nextRequest, originHref, readRequestOrigin, requestHref, type RequestOrigin } from "./request-trip.ts";
 
 const question: PendingRequestItem = {
@@ -8,6 +9,40 @@ const question: PendingRequestItem = {
 };
 const action: PendingRequestItem = { ...question, kind: "approval", task_id: "task" };
 const target = requestHref(action);
+
+test("an inbox scan restarts on a changed total and never combines two snapshots", async () => {
+  const pages = [
+    { items: [question], total: 2 }, { items: [action], total: 1 }, { items: [action], total: 1 },
+  ];
+  const cursors: (PendingRequestItem | undefined)[] = [];
+  const result = await readRequestPages(async after => {
+    cursors.push(after);
+    return pages.shift()!;
+  }, new AbortController().signal, () => {});
+  assert.deepEqual(result, { items: [action], total: 1 });
+  assert.deepEqual(cursors, [undefined, question, undefined]);
+});
+
+test("a repeated page or a closed inbox stops the scan", async () => {
+  const controller = new AbortController();
+  const page = { items: [question], total: 2 };
+  await assert.rejects(readRequestPages(async () => page, controller.signal, () => {}), /Repeated/);
+  await assert.rejects(readRequestPages(async () => {
+    controller.abort();
+    return page;
+  }, controller.signal, () => assert.fail("published a cancelled response")), { name: "AbortError" });
+});
+
+test("local title search combines normalized terms with the current draft filter", () => {
+  const rows = [
+    { title: "Friday Ａ组", item: question, draft: "answer" },
+    { title: "Friday A组", item: action, draft: null },
+  ];
+  assert.deepEqual(filterRequests(rows, "draft", "a组 FRIDAY"), [rows[0]]);
+  assert.deepEqual(filterRequests(rows, "approval", "Friday"), [rows[1]]);
+  assert.deepEqual(filterRequests(rows, "all", "answer"), []);
+});
+
 const origin: RequestOrigin = {
   workspaceId: "ws", agentId: "a&b", threadId: null, explicitAssistant: true,
   selection: { start: 1, end: 3, length: 8, direction: "backward" },

@@ -8,24 +8,27 @@ import { questionDraftStore } from "@/features/studio/questions/question-draft";
 import { prepareResponseFocus, type ResponseField } from "@/features/studio/request-draft-focus";
 import { requestHref } from "./request-trip";
 
+export function requestDraft(workspaceId: string, item: PendingRequestItem): ResponseField | "both" | null {
+  const { thread_id: threadId, run_id: runId, request_id: inputId } = item;
+  if (item.kind === "question") {
+    return questionDraftStore.hasDraft({ workspaceId, threadId, runId, inputId }) ? "answer" : null;
+  }
+  const key = responseDraftKey(workspaceId, threadId, runId, inputId);
+  const reason = approvalDrafts.hasDraft(key);
+  const change = !item.task_id && correctionDrafts.hasDraft(key);
+  if (change) return reason ? "both" : "correction";
+  return reason ? "reason" : null;
+}
+
 export function useRequestDraft(workspaceId: string, item: PendingRequestItem) {
-  const { thread_id: threadId, run_id: runId, request_id: inputId, kind, task_id: taskId } = item;
+  const { thread_id: threadId, run_id: runId, request_id: inputId, kind } = item;
   const subscribe = useCallback((notify: () => void) => {
     if (kind === "question") return questionDraftStore.subscribe({ workspaceId, threadId, runId, inputId }, notify);
     const reason = approvalDrafts.subscribe(notify);
     const change = correctionDrafts.subscribe(notify);
     return () => { reason(); change(); };
   }, [kind, workspaceId, threadId, runId, inputId]);
-  return useSyncExternalStore(subscribe, (): ResponseField | "both" | null => {
-    if (kind === "question") {
-      return questionDraftStore.hasDraft({ workspaceId, threadId, runId, inputId }) ? "answer" : null;
-    }
-    const key = responseDraftKey(workspaceId, threadId, runId, inputId);
-    const reason = approvalDrafts.hasDraft(key);
-    const change = !taskId && correctionDrafts.hasDraft(key);
-    if (change) return reason ? "both" : "correction";
-    return reason ? "reason" : null;
-  }, () => null);
+  return useSyncExternalStore(subscribe, () => requestDraft(workspaceId, item), () => null);
 }
 
 export function resumeLabel(field: ResponseField, zh: boolean) {

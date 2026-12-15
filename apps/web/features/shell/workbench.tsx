@@ -560,8 +560,8 @@ export function Workbench({ surface }: { surface: Surface }) {
               }} />}
           </nav>
           <PendingRequestsSidebar index={pendingRequests} refresh={refreshPendingRequests} workspaceId={data?.workspace.id} threads={data?.threads ?? []}
-            onNavigate={item => {
-              if (item) trip.follow(item);
+            onNavigate={(item, position) => {
+              trip.follow(item, position);
               if (window.matchMedia("(max-width: 820px)").matches) setSidebarOpen(false);
             }} />
           <nav aria-label={historyLabel} className={clsx("sidebar-section", "threads-section", styles.history)}>
@@ -615,7 +615,7 @@ export function Workbench({ surface }: { surface: Surface }) {
 
         <section className="surface">
           {trip.current && <RequestTripBar trip={trip} index={pendingRequests} threads={data?.threads ?? []}
-            visitingTask={studioLocation?.kind === "task"} />}
+            refresh={refreshPendingRequests} visitingTask={studioLocation?.kind === "task"} />}
           {!data && loading && <div className="loading-state" role="status"><AlcuinMark className="pulse" size={36} /><p>{locale === "zh" ? "正在打开…" : "Opening…"}</p></div>}
           {!data && !loading && error && <div className={styles.offline} role="status">
             <WifiOff size={24} strokeWidth={1.5} aria-hidden />

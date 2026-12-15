@@ -34,6 +34,7 @@
 .trip svg { flex: none; }
 .trip span { min-width: 0; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-weight: 420; }
 .trip button { flex: none; justify-content: center; width: 34px; padding: 0; color: var(--muted); }
+.trip .list { width: auto; color: var(--ultramarine); padding-inline: 6px; }
 .trip :is(a,button):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: -2px; }
 @media (hover: hover) {
   .trip :is(a,button):hover { background-color: var(--panel-hover); }
@@ -54,6 +55,8 @@
   .trip a { font-size: 12px; padding-inline: 3px; }
   .trip a svg { width: 14px; }
   .trip [data-next-request] svg { display: none; }
+  .trip .list { font-size: 12px; padding-inline: 3px; }
+  .trip .list svg { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .trip a, .trip button { transition: background-color 150ms ease; }

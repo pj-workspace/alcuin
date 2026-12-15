@@ -174,6 +174,8 @@ Open **Runs → Needs attention** to find conversations waiting for you. Select 
 
 If you’re writing in Studio, open **Waiting for you** in the sidebar. Select the eye icon to preview a question or proposed action alongside your message or the task goal and step. Use the arrows to browse requests without leaving your draft. Press Escape to close the preview.
 
+With more than one request, choose **View all** to see the full list, including requests beyond the first five. Search by chat title or filter by **Questions**, **Actions** or **Drafts**. Open a request to check its source. **Back to list** keeps your filter and search while you move between the list and the conversation. Search terms stay in this page and clear on refresh.
+
 Choose **Go to question** or **Review action** to open the request in its original conversation. Choose **Back to draft** to keep writing where you left off. Without a draft, choose **Back to chat**. Close the return bar to stay in the current conversation.
 
 If you leave a response unfinished, choose **Resume answer**, **Resume reason** or **Resume edit** in **Waiting for you**. When an action has **2 drafts**, select it to choose which one to keep writing. The preview shows the original request and keeps your drafts private. Opening a draft never sends it or approves an action.

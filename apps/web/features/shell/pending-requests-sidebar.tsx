@@ -9,13 +9,15 @@ import { threadTitleText } from "./thread-title-model";
 import { requestHref } from "./request-trip";
 import { resumeLabel, useRequestDraft, visitRequest } from "./request-draft";
 import { RequestPreview } from "./request-preview";
+import { RequestInbox } from "./request-inbox";
+import type { InboxPosition } from "./request-inbox-model";
 import styles from "./pending-requests-sidebar.module.css";
 
 export function PendingRequestsSidebar({ workspaceId, index, threads, onNavigate, refresh }: {
   workspaceId?: string;
   index: PendingRequestIndex | null;
   threads: Thread[];
-  onNavigate: (item?: PendingRequestItem) => void;
+  onNavigate: (item: PendingRequestItem, position?: InboxPosition) => void;
   refresh: () => void;
 }) {
   if (!workspaceId || !index?.items) return null;
@@ -27,13 +29,14 @@ function PendingList({ workspaceId, index, threads, onNavigate, refresh }: {
   workspaceId: string;
   index: PendingRequestIndex;
   threads: Thread[];
-  onNavigate: (item?: PendingRequestItem) => void;
+  onNavigate: (item: PendingRequestItem, position?: InboxPosition) => void;
   refresh: () => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
   const name = zh ? "等你回应" : "Waiting for you";
   const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
   const [selected, setSelected] = useState<PendingRequestItem>();
   const id = useId();
   const items = index.items.slice(0, 5);
@@ -54,13 +57,16 @@ function PendingList({ workspaceId, index, threads, onNavigate, refresh }: {
           <ul className={styles.list}>
             {items.map(item => <PendingRow key={requestHref(item)} item={item} title={titleOf(item)}
               workspaceId={workspaceId} onNavigate={onNavigate} onPreview={setSelected} />)}
-            {index.total > items.length && <li><Link href="/runs?filter=needs_attention" className={styles.all} onNavigate={() => onNavigate()}>
-              {zh ? "查看全部" : "View all"}
-            </Link></li>}
           </ul>
+          {index.total > 1 && <button type="button" className={styles.all} aria-haspopup="dialog"
+            onClick={event => { event.currentTarget.focus({ preventScroll: true }); setAll(true); }}>
+            {zh ? "查看全部" : "View all"}
+          </button>}
         </div>
       </div>
     </div>}
+    {all && <RequestInbox workspaceId={workspaceId} index={index} threads={threads} onNavigate={onNavigate}
+      onClose={() => setAll(false)} refresh={refresh} />}
     {selected && <RequestPreview workspaceId={workspaceId} item={selected} title={titleOf(selected)} items={items}
       onSelect={setSelected} onClose={() => setSelected(undefined)} onNavigate={onNavigate} refresh={refresh} />}
   </>;

@@ -2,9 +2,9 @@
 
 import type { PendingRequestItem, PendingRequestPreview } from "@alcuin/contracts";
 import { AlcuinApiError, createAlcuinClient } from "@alcuin/sdk";
-import { ArrowRight, ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, NotebookPen, PencilLine, RotateCw, ShieldQuestion, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, NotebookPen, PencilLine, RotateCw, ShieldQuestion, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { approvalPreviewTitle } from "@/features/studio/approvals/approval-model";
 import { API_URL } from "@/shared/lib/api";
 import { useI18n } from "@/shared/lib/i18n";
@@ -35,7 +35,29 @@ function PreviewText({ data, title, hint }: { data: PendingRequestPreview; title
   </div>;
 }
 
-export function RequestPreview({ workspaceId, item, items, title, onSelect, onClose, onNavigate, refresh }: {
+export function RequestDialog({ list, onClose, onBack, children }: {
+  list?: boolean;
+  onClose: () => void;
+  onBack?: () => void;
+  children: (close: () => void) => ReactNode;
+}) {
+  const zh = useI18n().locale === "zh";
+  const [modal, setModal] = useState<HTMLDialogElement | null>(null);
+  useLayoutEffect(() => { modal?.showModal(); }, [modal]);
+  function close() {
+    if (!modal?.open) return;
+    modal.close();
+    void Promise.allSettled(modal.getAnimations().map(animation => animation.finished)).then(onClose);
+  }
+  return <dialog className={styles.dialog} ref={setModal} data-list={list || undefined}
+    aria-label={list ? (zh ? "全部待办" : "All requests") : (zh ? "待办预览" : "Request preview")}
+    onCancel={event => { event.preventDefault(); (onBack ?? close)(); }}
+    onClick={event => { if (event.target === event.currentTarget) close(); }}>
+    {children(close)}
+  </dialog>;
+}
+
+type PreviewProps = {
   workspaceId: string;
   item: PendingRequestItem;
   items: PendingRequestItem[];
@@ -44,10 +66,18 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
   onClose: () => void;
   onNavigate: (item: PendingRequestItem) => void;
   refresh: () => void;
-}) {
+};
+
+export function RequestPreview(props: PreviewProps) {
+  return <RequestDialog onClose={props.onClose}>
+    {close => <RequestPreviewPanel {...props} onClose={close} />}
+  </RequestDialog>;
+}
+
+export function RequestPreviewPanel({ workspaceId, item, items, title, onSelect, onClose, onNavigate, refresh, onBack }:
+  PreviewProps & { onBack?: () => void }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
-  const dialog = useRef<HTMLDialogElement>(null);
   const dismiss = useRef<HTMLButtonElement>(null);
   const pending = useRef<AbortController | null>(null);
   const [result, setResult] = useState<Result>();
@@ -72,9 +102,8 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
       : "Review the details in the original chat before you decide.") : undefined;
   const date = new Date(item.requested_at);
 
-  useLayoutEffect(() => { dialog.current?.showModal(); }, []);
   useLayoutEffect(() => {
-    if (missing && dialog.current?.open) dismiss.current?.focus({ preventScroll: true });
+    if (missing) dismiss.current?.focus({ preventScroll: true });
   }, [missing]);
   useEffect(() => {
     if (missing) return;
@@ -98,11 +127,8 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
   }, [workspaceId, item, attempt, missing, refresh]);
 
   function close() {
-    const modal = dialog.current;
-    if (!modal?.open) return;
     pending.current?.abort();
-    modal.close();
-    void Promise.allSettled(modal.getAnimations().map(animation => animation.finished)).then(onClose);
+    onClose();
   }
 
   function follow(event: { preventDefault(): void }, target?: typeof field) {
@@ -121,7 +147,7 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
     onSelect(items[(position + delta + items.length) % items.length]);
   }
 
-  function navigate(event: KeyboardEvent<HTMLDialogElement>) {
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     if (items.length < 2 || missing) return;
@@ -130,11 +156,10 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
     move(event.key === "ArrowLeft" ? -1 : 1);
   }
 
-  return <dialog className={styles.dialog} ref={dialog} aria-label={zh ? "待办预览" : "Request preview"}
-    onKeyDown={navigate} onCancel={event => { event.preventDefault(); close(); }}
-    onClick={event => { if (event.target === event.currentTarget) close(); }}>
-    <div className={styles.panel}>
+  return <div className={styles.panel} onKeyDown={navigate}>
       <header className={styles.header}>
+        {onBack && <button type="button" className={styles.back} onClick={onBack} autoFocus
+          aria-label={zh ? "返回列表" : "Back to list"}><ArrowLeft size={18} aria-hidden /></button>}
         <Icon data-kind={item.kind} size={17} aria-hidden />
         <span>{label}</span>
         {Number.isFinite(date.getTime()) && <time dateTime={item.requested_at}>{date.toLocaleString(zh ? "zh-CN" : "en-US", {
@@ -189,6 +214,5 @@ export function RequestPreview({ workspaceId, item, items, title, onSelect, onCl
           {field ? resumeLabel(field, zh) : action}<ArrowRight size={15} aria-hidden />
         </Link>}
       </footer>
-    </div>
-  </dialog>;
+    </div>;
 }

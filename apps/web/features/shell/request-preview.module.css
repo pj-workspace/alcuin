@@ -13,9 +13,10 @@
   background: var(--surface-strong);
   box-shadow: 0 14px 65px rgb(0 0 0 / 16%), 0 3px 14px rgb(0 0 0 / 5%);
 }
+@media (min-width: 581px) { .dialog[data-list] { width: min(520px, calc(100vw - 32px)); } }
 .dialog::backdrop { background: rgb(15 16 14 / 32%); }
 .panel { display: flex; flex-direction: column; max-height: 82dvh; }
-.header, .footer, .pager, .visit, .dialog button, .notice {
+.header, .footer, .pager, .visit, .panel button, .notice {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -25,7 +26,7 @@
 .header > svg { color: var(--ultramarine); }
 .header > [data-kind="approval"] { color: var(--warning); }
 .header time { font-weight: 400; font-size: 12px; color: var(--quiet); margin-left: 4px; }
-.dialog button {
+.panel button {
   justify-content: center;
   min-width: 34px;
   min-height: 34px;
@@ -35,6 +36,8 @@
   color: var(--quiet);
 }
 .header button, .visit { margin-inline-start: auto; }
+.header .back { margin-inline-start: -11px; }
+.header:has(.back) time { margin-inline-start: 0; }
 .dialog :is(button, a):focus-visible { outline: 2px solid var(--ultramarine); outline-offset: 1px; }
 .body {
   min-height: 0;
@@ -89,13 +92,13 @@
   background: var(--ink);
 }
 @media (hover: hover) {
-  .dialog button:hover, .choices a:hover { color: var(--ink); background: var(--panel-hover); }
+  .panel button:hover, .choices a:hover { color: var(--ink); background: var(--panel-hover); }
   .choices a:hover svg:last-child { transform: translateX(2px); color: var(--ink); }
   .visit:hover { background: color-mix(in srgb, var(--ink) 86%, var(--surface-strong)); }
   .visit:hover svg { transform: translateX(2px); }
 }
 @media (max-width: 820px), (pointer: coarse) {
-  .dialog button { min-width: 44px; min-height: 44px; }
+  .panel button { min-width: 44px; min-height: 44px; }
   .visit { min-height: 44px; font-size: 14px; }
 }
 @media (max-width: 580px) {
